@@ -1,0 +1,606 @@
+{% extends 'base.html' %}
+{% block title %}Interactive Shell{% endblock %}
+{% block container_class %}container-full{% endblock %}
+
+{% block content %}
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css" />
+    <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
+
+    <style>
+        .tab-dropdown {
+            position: relative;
+            display: inline-block;
+        }
+        .tab-dropdown-content {
+            display: none;
+            position: absolute;
+            background-color: #2c2f33;
+            min-width: 160px;
+            box-shadow: 0px 8px 16px 0px rgba(0,0,0,0.5);
+            z-index: 102;
+            border-radius: 4px;
+            top: 28px;
+            right: 0;
+            overflow: hidden;
+        }
+        .tab-dropdown-content div {
+            padding: 7px 10px;
+            color: white;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            cursor: pointer;
+            border-bottom: 1px solid #444;
+            font-size: 12px;
+        }
+        .tab-dropdown-content div:hover { background-color: #23272a; }
+        .tab-dropdown-content div.active {
+            background-color: #28a745;
+            color: #fff;
+            border-left: 4px solid #fff;
+        }
+        .close-tab-btn {
+            background: none; border: none; color: #ff5555; cursor: pointer; padding: 5px; border-radius: 5px;
+        }
+        .close-tab-btn:hover { color: #ff0000; background: rgba(255,255,255,0.1); }
+        .tab-dropdown.show .tab-dropdown-content { display: block; }
+        .xterm-viewport { overflow-y: auto !important; }
+        #terminals-wrapper { position: relative; }
+        .terminal-mobile-input {
+            position:absolute; bottom:8px; left:8px; width:2px; height:2px;
+            padding:0; border:0; opacity:0.01; font-size:16px;
+            color:transparent; caret-color:transparent; background:transparent;
+            resize:none; overflow:hidden; pointer-events:none;
+        }
+    </style>
+
+    <!-- Toolbar -->
+    <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center; padding:2px 6px;
+                background:#1e1e1e; border-radius:6px 6px 0 0; border-bottom:1px solid #333;">
+        <button onclick="showCopyModal()" class="theme-btn"
+            style="padding:3px 8px; font-size:11px; background:#17a2b8; border-radius:3px; margin-right:auto;"
+            title="Kiểu Text thuần để bôi đen/copy">
+            <i class="fas fa-copy"></i> Select
+        </button>
+
+        <button onclick="createNewTab('admin')" class="theme-btn"
+            style="padding:3px 8px; font-size:11px; background:#007acc; border-radius:3px; color:#fff;"
+            title="Tạo Tab PowerShell Server Mới">
+            <i class="fas fa-plus"></i> Tab
+        </button>
+        <div class="tab-dropdown" id="tabDropdown">
+            <button onclick="toggleTabMenu()" class="theme-btn"
+                style="padding:3px 8px; font-size:11px; background:#28a745; border-radius:3px; min-width:70px;"
+                title="Quản lý Tab">
+                <i class="fas fa-list"></i> Tabs (<span id="tab-count">0</span>)
+            </button>
+            <div class="tab-dropdown-content" id="tabMenuList"></div>
+        </div>
+    </div>
+
+    <!-- Terminal container -->
+    <div id="terminals-wrapper"
+         style="flex:1; display:flex; flex-direction:column; background:#000;
+                border-radius:0 0 8px 8px; overflow:hidden; padding:8px;
+                box-shadow:inset 0 0 10px rgba(0,0,0,0.8); position:relative;">
+    </div>
+
+    <!-- Copy Modal -->
+    <div id="copyModal" style="display:none; position:absolute; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.8); z-index:9999; flex-direction:column; padding:10px;">
+        <div style="background:#fff; flex:1; border-radius:5px; display:flex; flex-direction:column; overflow:hidden;">
+            <div style="padding:10px; background:#e0e0e0; display:flex; justify-content:space-between; align-items:center; color:#000;">
+                <span style="font-weight:bold;">Select</span>
+                <button onclick="document.getElementById('copyModal').style.display='none'" style="background:#dc3545; color:#fff; border:none; padding:5px 15px; border-radius:3px; font-weight:bold; cursor:pointer;">Đóng</button>
+            </div>
+            <textarea id="copyTextarea" style="flex:1; width:100%; border:none; padding:10px; font-family:'Fira Code', Consolas, monospace; font-size:13px; resize:none; color:#333;" readonly></textarea>
+        </div>
+    </div>
+
+
+<script>
+    window.onclick = function(e) {
+        if (!e.target.closest('.tab-dropdown button')) {
+            document.querySelectorAll('.tab-dropdown.show').forEach(el => el.classList.remove('show'));
+        }
+    };
+    function toggleTabMenu() { document.getElementById('tabDropdown').classList.toggle('show'); }
+
+    let tabs = {};
+    let activeTabId = null;
+
+    const prefersMobileKeyboard = () => navigator.maxTouchPoints > 0 &&
+        window.matchMedia('(pointer: coarse)').matches;
+
+    // Keep the browser's editable text intact while an IME replaces its current
+    // word. InputEvent.data alone is only the latest intermediate fragment.
+    function createTerminalInputBridge(input, send) {
+        let committed = '';
+        let composing = false;
+        let compositionTimer = null;
+        let handledKey = null;
+        let ignoredInput = null;
+        const listeners = [];
+        function listen(name, handler) {
+            input.addEventListener(name, handler);
+            listeners.push([name, handler]);
+        }
+        function reset() {
+            committed = '';
+            input.value = '';
+            input.setSelectionRange(0, 0);
+        }
+        function commit(force = false) {
+            if (composing && !force) return false;
+            const next = input.value.replace(/\r\n?/g, '\n').normalize('NFC');
+            const previous = Array.from(committed);
+            const current = Array.from(next);
+            let common = 0;
+            while (common < previous.length && common < current.length &&
+                   previous[common] === current[common]) common++;
+            const data = '\x7f'.repeat(previous.length - common) +
+                current.slice(common).join('').replace(/\n/g, '\r');
+            if (data && !send(data)) return false;
+            committed = next;
+            // Once a complete line is sent, it must not become the replacement
+            // context for the next command. Retain only text after its newline.
+            if (next.includes('\n')) {
+                const suffix = next.slice(next.lastIndexOf('\n') + 1);
+                input.value = suffix;
+                committed = suffix;
+            } else if (current.length > 8192) {
+                // Bound the mobile editing context without cutting a surrogate
+                // pair. Normal words stay available to Telex/VNI/autocorrection.
+                const suffix = current.slice(-4096).join('');
+                input.value = suffix;
+                committed = suffix;
+            }
+            input.setSelectionRange(input.value.length, input.value.length);
+            return true;
+        }
+        function control(data, resetContext = true) {
+            if (!commit()) return false;
+            if (!send(data)) return false;
+            if (resetContext) reset();
+            return true;
+        }
+        function isComposing(event) {
+            return composing || event.isComposing || event.keyCode === 229;
+        }
+        function inputAction(type) {
+            if (type === 'insertLineBreak' || type === 'insertParagraph') return 'enter';
+            if (type === 'deleteContentBackward') return 'backspace';
+            if (type === 'deleteContentForward') return 'delete';
+            return null;
+        }
+        listen('compositionstart', () => {
+            clearTimeout(compositionTimer);
+            composing = true;
+            handledKey = null;
+            ignoredInput = null;
+        });
+        listen('compositionend', () => {
+            composing = false;
+            // Some browsers dispatch the final input before compositionend,
+            // others after it. Coalesce both orders against the textarea value.
+            clearTimeout(compositionTimer);
+            compositionTimer = setTimeout(() => commit(), 0);
+        });
+        listen('beforeinput', event => {
+            if (isComposing(event)) return;
+            const action = inputAction(event.inputType);
+            if (ignoredInput !== event.inputType) ignoredInput = null;
+            if (!action || !event.cancelable) return;
+            // A physical keydown already handled this same edit. Mobile IMEs
+            // often provide beforeinput alone, including data=null deletions.
+            if (handledKey === action) {
+                event.preventDefault();
+                ignoredInput = event.inputType;
+                return;
+            }
+            if (action === 'enter') {
+                event.preventDefault();
+                ignoredInput = event.inputType;
+                control('\r');
+            } else if (!input.value) {
+                event.preventDefault();
+                ignoredInput = event.inputType;
+                control(action === 'backspace' ? '\x7f' : '\x1b[3~');
+            }
+        });
+        listen('input', event => {
+            if (isComposing(event)) return;
+            if (ignoredInput === event.inputType || (handledKey && handledKey === inputAction(event.inputType))) {
+                ignoredInput = null;
+                input.value = committed;
+                input.setSelectionRange(input.value.length, input.value.length);
+                return;
+            }
+            ignoredInput = null;
+            // Non-cancelable mobile beforeinput must be handled after mutation.
+            if (inputAction(event.inputType) === 'enter' && !input.value.includes('\n')) {
+                control('\r');
+            } else if (inputAction(event.inputType) === 'backspace' &&
+                       !input.value && !committed) {
+                control('\x7f');
+            } else {
+                commit();
+            }
+        });
+        listen('keydown', event => {
+            if (isComposing(event)) return;
+            ignoredInput = null;
+            if (event.key === 'Enter') {
+                event.preventDefault();
+                handledKey = 'enter';
+                control('\r');
+                return;
+            }
+            if ((event.key === 'Backspace' || event.key === 'Delete') && !input.value) {
+                event.preventDefault();
+                handledKey = event.key === 'Backspace' ? 'backspace' : 'delete';
+                control(event.key === 'Backspace' ? '\x7f' : '\x1b[3~');
+                return;
+            }
+            // Hardware keyboards on tablets retain normal terminal controls.
+            const keys = {
+                ArrowUp:'\x1b[A', ArrowDown:'\x1b[B', ArrowRight:'\x1b[C', ArrowLeft:'\x1b[D',
+                Home:'\x1b[H', End:'\x1b[F', PageUp:'\x1b[5~', PageDown:'\x1b[6~',
+                Escape:'\x1b', Tab:event.shiftKey ? '\x1b[Z' : '\t'
+            };
+            let data = keys[event.key];
+            if (event.ctrlKey && !event.altKey && !event.metaKey && /^[a-z]$/i.test(event.key)) {
+                data = String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64);
+            }
+            if (data !== undefined) {
+                event.preventDefault();
+                control(data);
+            }
+        });
+        listen('keyup', () => { handledKey = null; });
+        listen('blur', () => {
+            composing = false;
+            clearTimeout(compositionTimer);
+            compositionTimer = setTimeout(() => commit(), 0);
+            handledKey = null;
+        });
+        return {
+            input, commit,
+            clearContext() {
+                composing = false;
+                clearTimeout(compositionTimer);
+                commit();
+                reset();
+            },
+            focus() {
+                input.focus({ preventScroll:true });
+                input.setSelectionRange(input.value.length, input.value.length);
+            },
+            dispose() {
+                clearTimeout(compositionTimer);
+                listeners.forEach(([name, handler]) => input.removeEventListener(name, handler));
+                input.remove();
+            }
+        };
+    }
+
+    function sendTerminalData(tab, data) {
+        if (!data) return true;
+        const ws = tab.ws;
+        if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+        // Split large pastes below the server's 64 KiB message limit, preserving
+        // Unicode scalar boundaries even for emoji and Vietnamese combining text.
+        let chunk = '';
+        let bytes = 0;
+        for (const character of data) {
+            const point = character.codePointAt(0);
+            const size = point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+            if (bytes + size > 32768) {
+                ws.send(chunk);
+                chunk = '';
+                bytes = 0;
+            }
+            chunk += character;
+            bytes += size;
+        }
+        if (chunk) ws.send(chunk);
+        return true;
+    }
+
+    function focusTerminal(tab, mobile = tab.mobileInputMode) {
+        if (tab.mobileInputMode !== mobile) tab.inputBridge.clearContext();
+        tab.mobileInputMode = mobile;
+        if (tab.term.textarea) tab.term.textarea.readOnly = mobile;
+        if (mobile) tab.inputBridge.focus();
+        else tab.term.focus();
+    }
+
+    function toggleKeyboard() {
+        if (activeTabId && tabs[activeTabId]) focusTerminal(tabs[activeTabId], true);
+    }
+
+    function showCopyModal() {
+        if (!activeTabId || !tabs[activeTabId]) return;
+        const term = tabs[activeTabId].term;
+        let lines = [];
+        const buffer = term.buffer.active;
+        for (let i = 0; i < buffer.length; i++) {
+            lines.push(buffer.getLine(i)?.translateToString(true) || '');
+        }
+        let text = lines.join('\n').replace(/\n+$/, '');
+        const modal = document.getElementById('copyModal');
+        const textarea = document.getElementById('copyTextarea');
+        textarea.value = text;
+        modal.style.display = 'flex';
+        setTimeout(() => { textarea.scrollTop = textarea.scrollHeight; textarea.focus(); }, 50);
+    }
+
+
+    // ─── Connect WebSocket to a server-side persistent session ──────────────
+    function fileRunCommand(path) {
+        // Native Unix filenames may contain quotes, dollar signs and backticks.
+        // A single quoted shell word prevents them from becoming shell syntax.
+        return (path.startsWith('/') ? "'" + path.replace(/'/g, "'\"'\"'") + "'" : `"${path}"`) + '\r';
+    }
+    function connectWS(tabId) {
+        const t = tabs[tabId];
+        if (!t) return;
+
+        // Close old WS if any
+        if (t.ws) { try { t.ws.onclose = null; t.ws.close(); } catch(e){} }
+
+        const ws = new WebSocket(buildWsUrl(`/ws/shell?sid=${encodeURIComponent(t.sid)}`));
+        t.ws = ws;
+        ws.binaryType = 'arraybuffer';
+        const outputDecoder = new TextDecoder('utf-8');
+
+        ws.onopen = () => {
+            ws.send('\x01' + t.term.cols + ';' + t.term.rows);
+            t.inputBridge.commit();
+            
+            // Execute run parameter if present (only once globally for the newly initiated tab)
+            if (window._runPendingTabId === t.id) {
+                const params = new URLSearchParams(window.location.search);
+                const runCmd = params.get('run');
+                if (runCmd) {
+                    setTimeout(() => {
+                        if (ws.readyState === WebSocket.OPEN) sendTerminalData(t, fileRunCommand(runCmd));
+                    }, 800); // Wait for CMD to fully initialize
+                }
+                window._runPendingTabId = null; // Clear it so it doesn't run again
+            }
+        };
+
+        ws.onmessage = (e) => {
+            if (typeof e.data === 'string') {
+                t.term.write(e.data);
+            } else {
+                t.term.write(outputDecoder.decode(new Uint8Array(e.data), { stream:true }));
+            }
+        };
+
+        ws.onerror = () => {};
+
+        ws.onclose = () => {
+            // Auto-reconnect if the tab still exists (session is alive on server)
+            if (tabs[tabId]) {
+                setTimeout(() => {
+                    if (tabs[tabId]) connectWS(tabId);
+                }, 2000);
+            }
+        };
+    }
+
+    function buildWsUrl(path) {
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const m = location.pathname.match(/^\/winmng\/([^\/]+)\/web\//);
+        if (m) {
+            const clientId = m[1];
+            const p = path.startsWith('/') ? path.slice(1) : path;
+            return `${proto}//${location.host}/winmng/${clientId}/wsp/${p}`;
+        }
+        const p = path.startsWith('/') ? path : `/${path}`;
+        return `${proto}//${location.host}${p}`;
+    }
+
+    // ─── Attach to an existing server session ───────────────────────────────
+    function attachTab(sid, type, name) {
+        const tabId = 'tab_' + sid;
+
+        const container = document.createElement('div');
+        container.style.cssText = 'width:100%; height:100%; display:none;';
+        container.id = 'container_' + tabId;
+        document.getElementById('terminals-wrapper').appendChild(container);
+
+        const term = new Terminal({
+            cursorBlink: true,
+            fontFamily: "'Fira Code', Consolas, monospace",
+            fontSize: 13,
+            allowTransparency: false,
+            scrollback: 5000,
+            theme: { background: '#0d0d0d', foreground: '#f0f0f0', cursor: '#f0f0f0' }
+        });
+        const fitAddon = new FitAddon.FitAddon();
+        term.loadAddon(fitAddon);
+        term.open(container);
+
+        const t = { id: tabId, sid, name, type, term, fitAddon, container, ws:null,
+                    mobileInputMode:prefersMobileKeyboard() };
+        const input = document.createElement('textarea');
+        input.className = 'terminal-mobile-input';
+        input.setAttribute('aria-label', 'Nhập lệnh terminal');
+        input.setAttribute('autocomplete', 'off');
+        input.setAttribute('autocorrect', 'off');
+        input.setAttribute('autocapitalize', 'off');
+        input.setAttribute('enterkeyhint', 'send');
+        input.spellcheck = false;
+        input.rows = 1;
+        container.appendChild(input);
+        t.inputBridge = createTerminalInputBridge(input, data => sendTerminalData(t, data));
+        tabs[tabId] = t;
+        if (term.textarea) {
+            term.textarea.readOnly = t.mobileInputMode;
+            term.textarea.addEventListener('focus', () => {
+                if (t.mobileInputMode) t.inputBridge.focus();
+            });
+        }
+        let touchStart = null;
+        container.addEventListener('touchstart', event => {
+            if (event.touches.length !== 1) { touchStart = null; return; }
+            touchStart = { x:event.touches[0].clientX, y:event.touches[0].clientY, at:Date.now() };
+            if (!t.mobileInputMode) t.inputBridge.clearContext();
+            t.mobileInputMode = true;
+            if (term.textarea) term.textarea.readOnly = true;
+        }, { capture:true, passive:true });
+        container.addEventListener('touchend', event => {
+            const touch = event.changedTouches[0];
+            if (!touchStart || !touch || event.touches.length || Date.now() - touchStart.at > 600 ||
+                Math.hypot(touch.clientX - touchStart.x, touch.clientY - touchStart.y) > 12) {
+                touchStart = null;
+                return;
+            }
+            touchStart = null;
+            event.preventDefault();
+            event.stopPropagation();
+            focusTerminal(t, true);
+        }, { capture:true, passive:false });
+        container.addEventListener('pointerdown', event => {
+            if (event.pointerType === 'mouse') {
+                if (t.mobileInputMode) t.inputBridge.clearContext();
+                t.mobileInputMode = false;
+                if (term.textarea) term.textarea.readOnly = false;
+            }
+        }, true);
+
+        // Forward resizes & keystrokes
+        term.onResize(size => {
+            const w = tabs[tabId]?.ws;
+            if (w && w.readyState === WebSocket.OPEN) {
+                w.send('\x01' + size.cols + ';' + size.rows);
+            }
+        });
+        term.onData(data => {
+            sendTerminalData(t, data);
+        });
+
+        connectWS(tabId);
+        switchTab(tabId);
+    }
+
+    // ─── Close tab & destroy session on server ──────────────────────────────
+    async function closeTab(tabId, event) {
+        if (event) event.stopPropagation();
+        const t = tabs[tabId];
+        if (!t) return;
+
+        // Tell server to kill the PTY
+        try { await fetch(`/api/shell/sessions/${t.sid}`, { method: 'DELETE' }); } catch(e) {}
+        // Disconnect WS
+        if (t.ws) { t.ws.onclose = null; try { t.ws.close(); } catch(e) {} }
+        t.inputBridge.dispose();
+        t.term.dispose();
+        t.container.remove();
+        delete tabs[tabId];
+
+        if (activeTabId === tabId) {
+            const keys = Object.keys(tabs);
+            if (keys.length > 0) switchTab(keys[0]);
+            else activeTabId = null;
+        }
+        updateTabMenu();
+    }
+
+    function switchTab(tabId) {
+        if (!tabs[tabId]) return;
+        Object.values(tabs).forEach(t => { t.container.style.display = 'none'; });
+        const t = tabs[tabId];
+        t.container.style.display = 'block';
+        activeTabId = tabId;
+        setTimeout(() => { t.fitAddon.fit(); focusTerminal(t); }, 50);
+        updateTabMenu();
+    }
+
+    function updateTabMenu() {
+        const menu  = document.getElementById('tabMenuList');
+        const count = document.getElementById('tab-count');
+        const keys  = Object.keys(tabs);
+        count.innerText = keys.length;
+        menu.innerHTML  = '';
+
+        if (keys.length === 0) {
+            menu.innerHTML = '<div style="color:#aaa;cursor:default;padding:10px 16px;">Chưa có tab nào</div>';
+            return;
+        }
+
+        keys.forEach(key => {
+            const t   = tabs[key];
+            const div = document.createElement('div');
+            if (key === activeTabId) div.className = 'active';
+            div.onclick = () => switchTab(key);
+
+            const icon = t.type === 'admin'
+                ? '<i class="fas fa-shield-alt" style="color:#ffcc00;margin-right:5px"></i>'
+                : '<i class="fas fa-terminal" style="margin-right:5px"></i>';
+            const txt = document.createElement('span');
+            txt.innerHTML = icon + t.name;
+
+            const btn = document.createElement('button');
+            btn.className = 'close-tab-btn';
+            btn.title     = 'Đóng tab';
+            btn.innerHTML = '<i class="fas fa-times"></i>';
+            btn.onclick   = (e) => closeTab(key, e);
+
+            div.appendChild(txt);
+            div.appendChild(btn);
+            menu.appendChild(div);
+        });
+    }
+
+    window.addEventListener('resize', () => {
+        if (activeTabId && tabs[activeTabId]) {
+            tabs[activeTabId].fitAddon.fit();
+        }
+    });
+
+    // ─── On page load: restore existing sessions from server ────────────────
+    window.onload = async () => {
+        const hasRunCmd = window.location.search.includes('run=');
+        try {
+            const resp = await fetch('/api/shell/sessions');
+            const sessions = await resp.json();
+            if (sessions.length > 0) {
+                sessions.forEach(s => attachTab(s.id, s.type, s.name));
+            } else if (!hasRunCmd) {
+                // Chỉ tự động tạo tab nếu không có lệnh run (tránh tạo 2 tab)
+                setTimeout(() => createNewTab('user'), 100);
+            }
+            
+            if (hasRunCmd) {
+                // Tạo một tab riêng để chạy lệnh
+                setTimeout(() => createNewTab('user', true), 150);
+            }
+        } catch (e) {
+            setTimeout(() => createNewTab('user', hasRunCmd), 100);
+        }
+    };
+    
+    // Sửa hàm createNewTab để hỗ trợ đánh dấu tab dùng để run
+    async function createNewTab(type, isForRun = false) {
+        try {
+            const resp = await fetch('/api/shell/sessions', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ type })
+            });
+            const data = await resp.json();
+            if (data.error) { alert('Error: ' + data.error); return; }
+            if (isForRun) {
+                window._runPendingTabId = 'tab_' + data.id;
+            }
+            attachTab(data.id, data.type, data.name);
+        } catch (e) {
+            alert('Failed to create session: ' + e);
+        }
+    }
+</script>
+{% endblock %}

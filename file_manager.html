@@ -1,0 +1,1340 @@
+{% extends 'base.html' %}
+
+{% block title %}File Manager - Quản lý VPS{% endblock %}
+
+{% block content %}
+<script src="https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ace.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ext-modelist.js"></script>
+<style>
+    .fm-card {
+        background: var(--card-bg);
+        border: 1px solid var(--card-border);
+        border-radius: 8px;
+        padding: 10px;
+        margin-top: 10px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+    }
+
+    .fm-toolbar {
+        display: flex;
+        gap: 5px;
+        margin-bottom: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+    }
+
+    .fm-path-input {
+        flex: 1;
+        padding: 6px 10px;
+        border: 1px solid var(--card-border);
+        border-radius: 4px;
+        background: var(--bg-color);
+        color: var(--text-color);
+        font-size: 13px;
+    }
+
+    .fm-btn {
+        padding: 6px 12px;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 12px;
+        color: #fff;
+        transition: background 0.2s;
+        font-weight: 500;
+    }
+
+    .fm-btn-primary {
+        background: var(--primary);
+    }
+
+    .fm-btn-primary:hover {
+        background: #0056b3;
+    }
+
+    .fm-btn-success {
+        background: #28a745;
+    }
+
+    .fm-btn-success:hover {
+        background: #218838;
+    }
+
+    .fm-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 13px;
+    }
+
+    .fm-table th,
+    .fm-table td {
+        padding: 8px 10px;
+        text-align: left;
+        border-bottom: 1px solid var(--card-border);
+    }
+
+    .fm-table th {
+        background: var(--bg-color);
+        font-weight: bold;
+    }
+
+    .fm-table tr:hover {
+        background: var(--nav-hover-bg);
+    }
+
+    .fm-icon {
+        width: 24px;
+        text-align: center;
+        color: var(--primary);
+        font-size: 14px;
+    }
+
+    .fm-folder {
+        color: #ffca28;
+    }
+
+    .fm-actions button,
+    .fm-actions a {
+        background: none;
+        border: none;
+        cursor: pointer;
+        font-size: 16px;
+        color: #666;
+        margin: 0 4px;
+        transition: color 0.2s;
+        padding: 2px 4px;
+        display: inline-block;
+    }
+
+    .fm-actions button:hover,
+    .fm-actions a:hover {
+        color: var(--primary);
+    }
+
+    .fm-actions .btn-del:hover {
+        color: #dc3545;
+    }
+
+    /* Transfer Manager Widget */
+    .transfer-widget {
+        position: fixed; bottom: 20px; right: 20px; width: 340px; max-height: 300px;
+        background: var(--card-bg); border: 1px solid var(--card-border);
+        border-radius: 10px; box-shadow: 0 4px 20px rgba(0,0,0,0.25);
+        z-index: 9999; overflow: hidden; display: none; font-size: 13px;
+    }
+    .transfer-widget-header {
+        padding: 8px 12px; background: #007acc; color: #fff; font-weight: bold;
+        display: flex; justify-content: space-between; align-items: center;
+    }
+    .transfer-widget-body { padding: 8px; max-height: 230px; overflow-y: auto; }
+    .transfer-item {
+        padding: 6px 8px; border-bottom: 1px solid var(--card-border);
+        display: flex; flex-direction: column; gap: 3px;
+    }
+    .transfer-item:last-child { border-bottom: none; }
+    .transfer-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .transfer-bar-bg {
+        width: 100%; height: 6px; background: rgba(128,128,128,0.2);
+        border-radius: 3px; overflow: hidden;
+    }
+    .transfer-bar-fill {
+        height: 100%; background: linear-gradient(90deg, #007acc, #28a745);
+        border-radius: 3px; transition: width 0.3s ease;
+    }
+    .transfer-bar-fill.error { background: #dc3545; }
+    .transfer-pct { font-size: 11px; color: #888; }
+    .fm-modal {
+        position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 10001;
+        display: none; align-items: center; justify-content: center;
+    }
+    .fm-modal-card {
+        width: min(560px, 92vw); background: var(--card-bg); border: 1px solid var(--card-border);
+        border-radius: 10px; padding: 14px;
+    }
+    .fm-modal-title { margin: 0 0 8px 0; font-size: 16px; }
+    .fm-modal-body { font-size: 13px; color: var(--text-color); }
+    .fm-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+    /* ===== File Info Modal ===== */
+    .fi-modal {
+        position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 10002;
+        display: none; align-items: center; justify-content: center;
+    }
+    .fi-card {
+        width: min(520px, 94vw);
+        background: var(--card-bg);
+        border: 1px solid var(--card-border);
+        border-radius: 14px;
+        overflow: hidden;
+        box-shadow: 0 20px 60px rgba(0,0,0,0.4);
+        animation: fiSlideIn .18s ease;
+    }
+    @keyframes fiSlideIn { from { opacity:0; transform: translateY(-16px); } to { opacity:1; transform: none; } }
+    .fi-header {
+        display: flex; align-items: center; gap: 12px;
+        padding: 16px 18px;
+        background: linear-gradient(135deg, #1a1f35 0%, #2d3561 100%);
+        color: #fff;
+        border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .fi-icon { font-size: 32px; line-height: 1; }
+    .fi-title { font-size: 15px; font-weight: 700; word-break: break-all; }
+    .fi-subtitle { font-size: 11px; color: rgba(255,255,255,0.55); margin-top: 2px; word-break: break-all; }
+    .fi-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+    .fi-section {
+        background: var(--bg-color);
+        border: 1px solid var(--card-border);
+        border-radius: 8px;
+        overflow: hidden;
+    }
+    .fi-section-title {
+        font-size: 10px; font-weight: 700; text-transform: uppercase;
+        letter-spacing: .08em; color: #888;
+        padding: 6px 12px;
+        border-bottom: 1px solid var(--card-border);
+        background: rgba(0,0,0,0.04);
+    }
+    .fi-row {
+        display: flex; align-items: flex-start;
+        padding: 7px 12px;
+        border-bottom: 1px solid var(--card-border);
+        gap: 10px;
+    }
+    .fi-row:last-child { border-bottom: none; }
+    .fi-label { font-size: 12px; color: #888; min-width: 110px; flex-shrink: 0; }
+    .fi-value { font-size: 12px; font-weight: 500; word-break: break-all; }
+    .fi-badge {
+        display: inline-block; font-size: 10px; font-weight: 600;
+        padding: 2px 7px; border-radius: 20px; margin-right: 4px;
+    }
+    .fi-badge-ok   { background: #d1fae5; color: #065f46; }
+    .fi-badge-no   { background: #fee2e2; color: #991b1b; }
+    .fi-footer { display: flex; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--card-border); }
+
+    /* ===== Editor View ===== */
+    .editor-view {
+        display: none; flex-direction: column; overflow: hidden;
+        background: var(--card-bg); border: none; border-radius: 0;
+        position: fixed; inset: 0; z-index: 100000;
+    }
+    .editor-header {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+        padding: 8px 12px; background: #1e1e1e; border-bottom: 1px solid #333; gap: 10px;
+    }
+    .editor-title { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 200px; }
+    .editor-filename { 
+        background: #2d2d2d; border: 1px solid #444; color: #fff; padding: 4px 8px; 
+        border-radius: 4px; font-size: 14px; flex: 1; min-width: 10px; max-width: 400px; 
+    }
+    .editor-body { flex: 1; display:flex; position: relative; }
+</style>
+
+<div style="display: flex; justify-content: space-between; align-items: center;">
+    <h2 style="margin: 0;"><i class="fas fa-folder-open"></i> File Explorer</h2>
+</div>
+
+<div class="fm-card" id="file-explorer-card">
+    <!-- ROW 1 TOOLBAR -->
+    <div class="fm-toolbar">
+        <button class="fm-btn fm-btn-primary" onclick="goUp()" title="Lên 1 Cấp Lùi (Back Level)"><i
+                class="fas fa-level-up-alt"></i></button>
+        <input type="text" id="current-path" class="fm-path-input" value="" style="flex: 1.5;"
+            placeholder="Đường dẫn trên server" onkeypress="if(event.key === 'Enter') loadFiles(this.value)">
+        <button class="fm-btn fm-btn-primary" onclick="loadFiles()" title="Tải lại (Refresh)"><i
+                class="fas fa-sync-alt"></i></button>
+        <input type="text" id="search-keyword" class="fm-path-input" style="flex: 1;"
+            placeholder="Search file/folder trong thư mục hiện tại..." onkeypress="if(event.key === 'Enter') searchFilesInCurrentFolder()">
+        <button class="fm-btn fm-btn-primary" style="background:#6f42c1;" onclick="searchFilesInCurrentFolder()"><i class="fas fa-search"></i> Search</button>
+        <button class="fm-btn fm-btn-primary" style="background:#495057;" onclick="clearSearchAndReload()"><i class="fas fa-times"></i> Clear</button>
+
+        <input type="text" id="wget-url" class="fm-path-input" style="flex: 2; margin-left: 10px;"
+            placeholder="Dán URL Tệp Tin Cần Tải...">
+        <button class="fm-btn fm-btn-success" onclick="wgetDownload()"><i class="fas fa-cloud-download-alt"></i>
+            Download file from URL</button>
+        <button class="fm-btn fm-btn-primary" style="background:#28a745; color:#fff; border-left: 1px solid #1e7e34;"
+            onclick="createNewFile()"><i class="fas fa-file-medical"></i> Create File</button>
+        <button class="fm-btn fm-btn-primary" style="background:#ff9800; color:#fff; border-left: 1px solid #e08e0b;"
+            onclick="document.getElementById('file-upload').click()"><i class="fas fa-upload"></i> Upload File</button>
+        <input type="file" id="file-upload" multiple style="display: none;" onchange="uploadFiles(this)">
+    </div>
+
+    <!-- ROW 2 ADVANCED ACTIONS -->
+    <div class="fm-toolbar" style="margin-top: 5px; gap: 8px;">
+        <button class="fm-btn fm-btn-primary" style="background:#6c757d;" onclick="copySelected()"><i
+                class="fas fa-copy"></i> Copy Selected</button>
+        <button class="fm-btn fm-btn-primary" style="background:#e0a800;" onclick="cutSelected()"><i
+                class="fas fa-cut"></i> Cut Selected</button>
+        <button class="fm-btn fm-btn-primary" style="background:#17a2b8;" onclick="pasteClipboard()"><i
+                class="fas fa-paste"></i> Paste (<span id="clip-count">0</span>)</button>
+        <button class="fm-btn fm-btn-primary" style="background:#5a67d8;" onclick="compressSelected()"><i
+                class="fas fa-file-archive"></i> Compress</button>
+        <button class="fm-btn fm-btn-primary" style="background:#20c997;" onclick="extractSelected()"><i
+                class="fas fa-box-open"></i> Extract</button>
+        <button class="fm-btn" style="background: #dc3545; margin-left: auto;" onclick="deleteSelected()"><i
+                class="fas fa-trash-alt"></i> Delete Selected</button>
+    </div>
+
+    <div style="overflow-x: auto; margin-top: 10px;">
+        <table class="fm-table">
+            <thead>
+                <tr>
+                    <th style="width: 30px;"><input type="checkbox" id="selectAll" onclick="toggleAll(this)"></th>
+                    <th style="width: 40px;"></th>
+                    <th>Tên Tệp Tin / Thư Mục</th>
+                    <th style="width: 100px;">Dung Lượng</th>
+                    <th style="width: 180px;">Ngày Sửa</th>
+                    <th style="width: 100px;">Thao Tác</th>
+                </tr>
+            </thead>
+            <tbody id="file-list">
+                <tr>
+                    <td colspan="6" style="text-align: center; padding: 20px;"><i class="fas fa-spinner fa-spin"></i>
+                        Đang tải dữ liệu...</td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Transfer Manager Floating Widget -->
+<div class="transfer-widget" id="transferWidget">
+    <div class="transfer-widget-header">
+        <span><i class="fas fa-exchange-alt"></i> Transfers</span>
+        <button onclick="document.getElementById('transferWidget').style.display='none'" style="background:none; border:none; color:#fff; cursor:pointer; font-size:16px;">&times;</button>
+    </div>
+    <div class="transfer-widget-body" id="transferList"></div>
+</div>
+
+<div class="fm-modal" id="actionModal">
+    <div class="fm-modal-card">
+        <h3 class="fm-modal-title" id="actionModalTitle"></h3>
+        <div class="fm-modal-body" id="actionModalBody"></div>
+        <div class="fm-modal-actions">
+            <button class="fm-btn" style="background:#6c757d;" onclick="closeActionModal()">Cancel</button>
+            <button class="fm-btn fm-btn-primary" id="actionModalNextBtn">Next</button>
+        </div>
+    </div>
+</div>
+
+<div class="fm-modal" id="confirmModal">
+    <div class="fm-modal-card">
+        <h3 class="fm-modal-title" id="confirmModalTitle">Confirm</h3>
+        <div class="fm-modal-body" id="confirmModalBody"></div>
+        <div class="fm-modal-actions">
+            <button class="fm-btn" style="background:#6c757d;" onclick="closeConfirmModal()">Cancel</button>
+            <button class="fm-btn fm-btn-primary" id="confirmModalOkBtn">Confirm</button>
+        </div>
+    </div>
+</div>
+
+<!-- File Info Modal -->
+<div class="fi-modal" id="fileInfoModal" onclick="if(event.target===this)this.style.display='none'">
+    <div class="fi-card">
+        <div class="fi-header">
+            <div class="fi-icon" id="fi-icon">📄</div>
+            <div>
+                <div class="fi-title" id="fi-name"></div>
+                <div class="fi-subtitle" id="fi-path"></div>
+            </div>
+        </div>
+        <div class="fi-body" id="fi-body"></div>
+        <div class="fi-footer">
+            <button class="fm-btn" style="background:#6c757d;" onclick="document.getElementById('fileInfoModal').style.display='none'">Đóng</button>
+        </div>
+    </div>
+</div>
+
+<!-- Editor View -->
+<div class="editor-view" id="editorView">
+    <div class="editor-header">
+        <div class="editor-title">
+            <span id="editor-icon" style="font-size:18px;">📝</span>
+            <input type="text" id="editor-filename" class="editor-filename" spellcheck="false" autocomplete="off" style="color:var(--text-color); background:var(--bg-color);">
+            <span id="editor-mode-badge" style="font-size:11px; white-space: nowrap; background:#444; padding:2px 6px; border-radius:4px; color:#aaa;"></span>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; flex-shrink:0;">
+            <!-- Editor settings -->
+                <select id="editor-font-size" onchange="getEditor().setOption('fontSize', this.value)" style="background:#2d2d2d; color:#fff; border:1px solid #444; border-radius:4px; padding:4px;">
+                    <option value="8px">8px (Min)</option>
+                    <option value="10px">10px</option>
+                    <option value="12px">12px</option>
+                    <option value="14px" selected>14px</option>
+                    <option value="16px">16px</option>
+                    <option value="18px">18px</option>
+                </select>
+                <label style="color:#ccc; font-size:13px; display:flex; align-items:center; gap:4px; cursor:pointer;" title="Tự xuống hàng nếu quá dài">
+                    <input type="checkbox" onchange="getEditor().setOption('wrap', this.checked)"> Wrap
+                </label>
+                <button class="fm-btn fm-btn-success" id="editor-save-btn" onclick="saveFileEditor()" style="padding:6px 10px; font-size:13px;"><i class="fas fa-save"></i> Save</button>
+                <button class="fm-btn" style="background:#dc3545; padding:6px 10px; font-size:13px;" onclick="closeEditor()"><i class="fas fa-level-up-alt"></i> Back</button>
+            </div>
+        </div>
+        <div class="editor-body">
+            <div id="editor-container" style="flex:1; width:100%; height:100%;"></div>
+        </div>
+</div>
+
+<script>
+    let currentPath = '';
+    let clipboardFiles = [];
+    let clipboardAction = 'copy';
+    let archiveCaps = null;
+    let _actionModalNext = null;
+    let _confirmModalOk = null;
+
+    function openActionModal(title, bodyHtml, onNext) {
+        document.getElementById('actionModalTitle').innerText = title;
+        document.getElementById('actionModalBody').innerHTML = bodyHtml;
+        _actionModalNext = onNext;
+        document.getElementById('actionModal').style.display = 'flex';
+    }
+    function closeActionModal() {
+        document.getElementById('actionModal').style.display = 'none';
+        _actionModalNext = null;
+    }
+    function openConfirmModal(title, bodyHtml, onConfirm) {
+        document.getElementById('confirmModalTitle').innerText = title;
+        document.getElementById('confirmModalBody').innerHTML = bodyHtml;
+        _confirmModalOk = onConfirm;
+        document.getElementById('confirmModal').style.display = 'flex';
+    }
+    function closeConfirmModal() {
+        document.getElementById('confirmModal').style.display = 'none';
+        _confirmModalOk = null;
+    }
+
+    function toggleAll(source) {
+        document.querySelectorAll('.file-chk').forEach(chk => chk.checked = source.checked);
+    }
+
+    function getSelectedPaths() {
+        let paths = [];
+        document.querySelectorAll('.file-chk:checked').forEach(chk => {
+            paths.push(joinPath(currentPath, chk.value));
+        });
+        return paths;
+    }
+
+    function copySelected() {
+        const selected = getSelectedPaths();
+        if (selected.length === 0) return alert("Chưa chọn file/folder nào!");
+        openActionModal(
+            'Copy Options',
+            `<div>Đã chọn <b>${selected.length}</b> mục.</div>`,
+            () => {
+                closeActionModal();
+                openConfirmModal(
+                    'Confirm Copy',
+                    `Xác nhận copy <b>${selected.length}</b> mục vào clipboard?`,
+                    () => {
+                        clipboardFiles = selected;
+                        clipboardAction = 'copy';
+                        document.getElementById('clip-count').innerText = clipboardFiles.length;
+                        closeConfirmModal();
+                    }
+                );
+            }
+        );
+    }
+
+    function cutSelected() {
+        const selected = getSelectedPaths();
+        if (selected.length === 0) return alert("Chưa chọn file/folder nào!");
+        openActionModal(
+            'Cut Options',
+            `<div>Đã chọn <b>${selected.length}</b> mục.</div>`,
+            () => {
+                closeActionModal();
+                openConfirmModal(
+                    'Confirm Cut',
+                    `Xác nhận cut <b>${selected.length}</b> mục vào clipboard?`,
+                    () => {
+                        clipboardFiles = selected;
+                        clipboardAction = 'cut';
+                        document.getElementById('clip-count').innerText = clipboardFiles.length;
+                        closeConfirmModal();
+                    }
+                );
+            }
+        );
+    }
+
+    function pasteClipboard() {
+        if (clipboardFiles.length === 0) return alert("Chưa có Copy hay Cut file nào!");
+        document.getElementById('clip-count').innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+
+        fetch('/api/files/paste', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sources: clipboardFiles, dest: currentPath, action: clipboardAction })
+        }).then(res => res.json()).then(data => {
+            if (data.error) alert("Quá trình Paste gặp lỗi: " + data.error);
+            if (clipboardAction === 'cut' && !data.error) clipboardFiles = [];
+            document.getElementById('clip-count').innerText = clipboardFiles.length;
+            loadFiles();
+        });
+    }
+
+    function deleteSelected() {
+        const paths = getSelectedPaths();
+        if (paths.length === 0) return alert("Chưa chọn file/folder nào!");
+        openActionModal(
+            'Delete Options',
+            `<div>Số mục sẽ xóa: <b>${paths.length}</b></div><div style="margin-top:6px;color:#ff6b6b;">Xóa vĩnh viễn (Shift+Delete).</div>`,
+            () => {
+                closeActionModal();
+                openConfirmModal(
+                    'Confirm Delete',
+                    `Bạn chắc chắn muốn xóa vĩnh viễn <b>${paths.length}</b> mục?`,
+                    () => {
+                        fetch('/api/files/delete', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ paths: paths })
+                        }).then(res => res.json()).then(data => {
+                            if (data.error) alert("Bot báo lỗi xóa quyền Admin: " + data.error);
+                            document.getElementById('selectAll').checked = false;
+                            loadFiles();
+                        });
+                        closeConfirmModal();
+                    }
+                );
+            }
+        );
+    }
+
+    function formatSize(bytes) {
+        if (bytes === 0) return '--';
+        const k = 1024;
+        const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
+        const i = Math.floor(Math.log(bytes) / Math.log(k));
+        return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    }
+
+    function formatDate(ts) {
+        const d = new Date(ts * 1000);
+        return d.toLocaleString('vi-VN');
+    }
+
+    function parentPath(path) {
+        if (!path) return '';
+        if (path.startsWith('/')) {
+            const normalized = path.replace(/\/+$/, '') || '/';
+            if (normalized === '/') return '';
+            return normalized.slice(0, normalized.lastIndexOf('/')) || '/';
+        }
+        const normalized = path.replace(/\//g, '\\').replace(/\\+$/, '');
+        if (/^[A-Za-z]:$/.test(normalized)) return '';
+        if (normalized.startsWith('\\\\') && normalized.split('\\').filter(Boolean).length <= 2) return '';
+        const index = normalized.lastIndexOf('\\');
+        if (index < 0) return '';
+        const parent = normalized.slice(0, index);
+        return /^[A-Za-z]:$/.test(parent) ? parent + '\\' : parent;
+    }
+
+    function goUp() {
+        const parent = parentPath(currentPath);
+        if (parent) loadFiles(parent);
+        else loadDrives();
+    }
+
+    function openDir(folderName) {
+        loadFiles(joinPath(currentPath, folderName));
+    }
+
+    function joinPath(base, name) {
+        if (!base) return name;
+        const separator = base.startsWith('/') ? '/' : '\\';
+        return base.endsWith(separator) ? base + name : base + separator + name;
+    }
+
+    function escapeHtml(value) {
+        return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[ch]));
+    }
+
+    function loadDrives() {
+        fetch('/api/files/drives')
+            .then(res => res.json())
+            .then(data => {
+                const tbody = document.getElementById('file-list');
+                tbody.innerHTML = '';
+                const drives = Array.isArray(data.drives) ? data.drives : [];
+                document.getElementById('current-path').placeholder = data.default_path || 'Đường dẫn trên server';
+                if (drives.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">Không tìm thấy ổ đĩa</td></tr>';
+                    return;
+                }
+                currentPath = '';
+                document.getElementById('current-path').value = '';
+                drives.forEach(d => {
+                    const tr = document.createElement('tr');
+                    const used = d.total > 0 ? Math.max(0, d.total - d.free) : 0;
+                    tr.innerHTML = `
+                    <td></td>
+                    <td class="fm-icon"><i class="fas fa-hdd"></i></td>
+                    <td style="cursor:pointer; font-weight:bold;"></td>
+                    <td style="color:#888;">${formatSize(used)} / ${formatSize(d.total)}</td>
+                    <td style="color:#888;">Free: ${formatSize(d.free)}</td>
+                    <td></td>`;
+                    tr.children[2].textContent = d.name;
+                    tr.children[2].onclick = () => loadFiles(d.path);
+                    tbody.appendChild(tr);
+                });
+            }).catch(() => {
+                alert('Không tải được danh sách ổ đĩa');
+            });
+    }
+
+    function loadFiles(pathOverride) {
+        let fetchPath = pathOverride ? pathOverride : currentPath;
+        if (!fetchPath) {
+            loadDrives();
+            return;
+        }
+
+        fetch('/api/files/list', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: fetchPath })
+        })
+            .then(res => res.json())
+            .then(data => {
+                if (data.error) {
+                    alert("Cảnh báo Truy xuất: Thư mục gõ sai hoặc bị cấm mở! " + data.error);
+                    document.getElementById('current-path').value = currentPath;
+                    return;
+                }
+                currentPath = data.path;
+                document.getElementById('current-path').value = currentPath;
+
+                const tbody = document.getElementById('file-list');
+                tbody.innerHTML = '';
+
+                if (data.items.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: #888;">Thư mục Trống (Empty)</td></tr>';
+                    return;
+                }
+
+                data.items.forEach(item => tbody.appendChild(fileRow(item)));
+            })
+            .catch(err => {
+                alert("Lỗi Timeout kết nối File Manager");
+            });
+    }
+
+    function fileRow(item) {
+        const fullPath = joinPath(currentPath, item.name);
+        const tr = document.createElement('tr');
+        const icon = item.is_dir ? '<i class="fas fa-folder fm-folder"></i>' : '<i class="fas fa-file-alt" style="color:var(--text-color); opacity: 0.5;"></i>';
+        tr.innerHTML = `
+            <td><input type="checkbox" class="file-chk"></td>
+            <td class="fm-icon">${icon}</td>
+            <td style="cursor:pointer;font-weight:${item.is_dir ? 'bold' : 'normal'};"></td>
+            <td style="color:#888;font-size:13px;">${item.is_dir ? '' : formatSize(item.size)}</td>
+            <td style="color:#888;font-size:13px;">${formatDate(item.mtime)}</td>
+            <td class="fm-actions">
+                <button title="Đổi tên"><i class="fas fa-i-cursor"></i></button>
+                <button title="Thuộc tính"><i class="fas fa-info-circle"></i></button>
+            </td>`;
+        tr.querySelector('.file-chk').value = item.name;
+        tr.children[2].textContent = item.name;
+        tr.children[2].onclick = () => item.is_dir ? openDir(item.name) : openFileAction(item.name, fullPath, item.size);
+        const actions = tr.querySelector('.fm-actions');
+        actions.children[0].onclick = () => renamePath(fullPath, item.name);
+        actions.children[1].onclick = () => showProperties(fullPath);
+        if (!item.is_dir) {
+            const download = document.createElement('a');
+            download.href = '/api/files/download?path=' + encodeURIComponent(fullPath);
+            download.style.cssText = 'color:#007acc;font-size:16px;';
+            download.title = 'Tải xuống Máy tính Phía Client (Download Local)';
+            download.innerHTML = '<i class="fas fa-cloud-download-alt"></i>';
+            actions.appendChild(download);
+        }
+        return tr;
+    }
+
+    function searchFilesInCurrentFolder() {
+        if (!currentPath) return alert('Hãy mở một ổ/thư mục trước');
+        const keyword = (document.getElementById('search-keyword').value || '').trim();
+        if (!keyword) return loadFiles();
+        fetch('/api/files/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: currentPath, keyword })
+        }).then(r => r.json()).then(data => {
+            if (data.error) return alert('Search lỗi: ' + data.error);
+            if (data.path) {
+                currentPath = data.path;
+                document.getElementById('current-path').value = currentPath;
+            }
+            const tbody = document.getElementById('file-list');
+            tbody.innerHTML = '';
+            if (!data.items || data.items.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">Không tìm thấy kết quả</td></tr>';
+                return;
+            }
+            data.items.forEach(item => tbody.appendChild(fileRow(item)));
+        }).catch(() => alert('Search timeout/lỗi kết nối'));
+    }
+
+    function clearSearchAndReload() {
+        document.getElementById('search-keyword').value = '';
+        loadFiles();
+    }
+
+    function createNewFile() {
+        if (!currentPath) return alert('Hãy chọn một ổ/thư mục trước');
+        openActionModal('📝 Tạo File Mới', `
+            <div style="display:flex;flex-direction:column;gap:10px;">
+                <div style="font-size:12px;color:#888;">Nơi tạo: <span style="color:#28a745">${escapeHtml(currentPath)}</span></div>
+                <div style="font-size:12px;color:#888;">Tên File Mới (kèm đuôi extension, vd: index.js, list.txt):</div>
+                <input id="new-filename-input" class="fm-path-input" value="new_file.txt" style="font-size:14px;padding:8px 10px;" autocomplete="off" spellcheck="false">
+            </div>
+        `, () => {
+            const fileName = document.getElementById('new-filename-input').value.trim();
+            if (!fileName) return alert("Không được để trống tên file");
+            const fullPath = joinPath(currentPath, fileName);
+            fetch('/api/files/write', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ path: fullPath, content: "" })
+            }).then(r=>r.json()).then(d=>{
+                if (d.error) return alert("Lỗi: " + d.error);
+                closeActionModal();
+                // Optionally open it immediately
+                openEditor(fileName, fullPath, 'edit');
+                loadFiles(); 
+            });
+        });
+    }
+
+    // ======================================
+    // FILE ACTIONS & EDITOR
+    // ======================================
+    function openFileAction(name, fullPath, size) {
+        const icon = getFileIcon(name);
+        const html = `
+            <div style="display:flex;flex-direction:column;gap:12px;">
+                <div style="display:flex;align-items:center;gap:12px;padding:12px;background:var(--bg-color);border:1px solid var(--card-border);border-radius:8px;">
+                    <div style="font-size:32px;">${icon}</div>
+                    <div>
+                        <div style="font-weight:bold;font-size:14px;word-break:break-all;">${escapeHtml(name)}</div>
+                        <div style="font-size:11px;color:#888;">${formatSize(size)}</div>
+                    </div>
+                </div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                    <button id="file-action-shell" class="fm-btn fm-btn-primary" style="background:#5a67d8;display:flex;flex-direction:column;align-items:center;padding:16px;">
+                        <i class="fas fa-terminal" style="font-size:24px;margin-bottom:8px;"></i> Run As Shell
+                    </button>
+                    ${size <= 1024 * 1024 
+                        ? `<button id="file-action-edit" class="fm-btn fm-btn-success" style="display:flex;flex-direction:column;align-items:center;padding:16px;">
+                               <i class="fas fa-edit" style="font-size:24px;margin-bottom:8px;"></i> Edit File
+                           </button>` 
+                        : `<button class="fm-btn" style="background:#6c757d;opacity:0.6;cursor:not-allowed;display:flex;flex-direction:column;align-items:center;padding:16px;" title="Kích thước > 1MB">
+                               <i class="fas fa-edit" style="font-size:24px;margin-bottom:8px;"></i> Edit (Quá lớn)
+                           </button>`
+                    }
+                </div>
+                <div>
+                    ${size <= 4.7 * 1024 * 1024 
+                        ? `<button id="file-action-read" class="fm-btn" style="background:#17a2b8;width:100%;padding:12px;">
+                               <i class="fas fa-book-open"></i> Read (Chỉ đọc)
+                           </button>`
+                        : `<button class="fm-btn" style="background:#6c757d;opacity:0.6;cursor:not-allowed;width:100%;padding:12px;" title="Kích thước > 4.7MB">
+                               <i class="fas fa-book-open"></i> Read (Quá lớn)
+                           </button>`
+                    }
+                </div>
+                <div style="margin-top:4px;">
+                    <button id="file-action-copy" class="fm-btn" style="background:#e0a800;width:100%;padding:12px;">
+                        <i class="fas fa-copy"></i> Copy Path
+                    </button>
+                </div>
+            </div>
+        `;
+        openConfirmModal('Thao tác File', html, () => closeConfirmModal());
+        document.getElementById('file-action-shell').onclick = () => runAsShell(fullPath);
+        document.getElementById('file-action-copy').onclick = () => copyTextToClipboard(fullPath);
+        const edit = document.getElementById('file-action-edit');
+        const read = document.getElementById('file-action-read');
+        if (edit) edit.onclick = () => openEditor(name, fullPath, 'edit');
+        if (read) read.onclick = () => openEditor(name, fullPath, 'read');
+        document.getElementById('confirmModalOkBtn').style.display = 'none'; // Ẩn nút confirm mặc định
+    }
+
+    // Ghi đè openConfirmModal để Reset nút khi tắt
+    const _originalCloseConfirm = closeConfirmModal;
+    closeConfirmModal = function() {
+        document.getElementById('confirmModalOkBtn').style.display = 'inline-block';
+        _originalCloseConfirm();
+    }
+
+    function copyTextToClipboard(text) {
+        if (navigator.clipboard) {
+            navigator.clipboard.writeText(text).then(() => {
+                alert('Đã copy đường dẫn: ' + text);
+                closeConfirmModal();
+            }).catch(err => alert('Lỗi copy: ' + err));
+        } else {
+            // Fallback for older browsers
+            prompt("Copy đường dẫn bên dưới:", text);
+        }
+    }
+
+    function runAsShell(fullPath) {
+        closeConfirmModal();
+        // Mở trong tab mới. Truyền query ?run=...
+        window.open('/shell?run=' + encodeURIComponent(fullPath), '_blank');
+    }
+
+    let _currentEditorInfo = {};
+    let _aceEditor = null;
+    
+    function getEditor() {
+        if (!_aceEditor) {
+            _aceEditor = ace.edit("editor-container");
+            _aceEditor.setTheme("ace/theme/github_dark");
+            _aceEditor.setOptions({
+                fontSize: "14px",
+                fontFamily: "'Consolas', monospace",
+                showPrintMargin: false,
+                displayIndentGuides: true,
+                wrap: false
+            });
+        }
+        return _aceEditor;
+    }
+
+    function openEditor(name, fullPath, mode) {
+        closeConfirmModal();
+        const editorView = document.getElementById('editorView');
+        const fileExplorerCard = document.getElementById('file-explorer-card');
+        const nameInput = document.getElementById('editor-filename');
+        const saveBtn = document.getElementById('editor-save-btn');
+        const badge = document.getElementById('editor-mode-badge');
+        
+        const editor = getEditor();
+        const modelist = ace.require("ace/ext/modelist");
+        const modeObj = modelist.getModeForPath(name);
+        editor.session.setMode(modeObj.mode);
+
+        editor.setValue(`Đang tải nội dung ${name}...\nAce Editor: Khử lag khi scroll file lớn bằng Virtual Scrolling.\nXin vui lòng chờ...`, -1);
+        editor.setReadOnly(true);
+        nameInput.value = name;
+        _currentEditorInfo = { path: fullPath, mode: mode, originalName: name };
+
+        if (mode === 'read') {
+            nameInput.readOnly = true;
+            saveBtn.style.display = 'none';
+            badge.textContent = 'READ ONLY (' + modeObj.name.toUpperCase() + ')';
+        } else {
+            nameInput.readOnly = false;
+            saveBtn.style.display = 'inline-block';
+            badge.textContent = 'EDIT (' + modeObj.name.toUpperCase() + ')';
+        }
+
+        fileExplorerCard.style.display = 'none';
+        editorView.style.display = 'flex';
+        editor.resize();
+
+        fetch('/api/files/read', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ path: fullPath, max_bytes: Math.floor(4.7 * 1024 * 1024) })
+        }).then(r=>r.json()).then(d=>{
+            if (d.error) {
+                editor.setValue(`LỖI: ${d.error}`, -1);
+                editor.setReadOnly(true);
+                saveBtn.style.display = 'none';
+                return;
+            }
+            editor.setValue(d.content, -1);
+            if (mode === 'edit') editor.setReadOnly(false);
+        }).catch(err => {
+            editor.setValue("Lỗi kết nối / mất nội dung.", -1);
+        });
+    }
+
+    function closeEditor() {
+        document.getElementById('editorView').style.display = 'none';
+        document.getElementById('file-explorer-card').style.display = 'block';
+        if (_aceEditor) _aceEditor.setValue("", -1);
+    }
+
+    function saveFileEditor() {
+        const fullPath = _currentEditorInfo.path;
+        const newName = document.getElementById('editor-filename').value.trim();
+        if (!_aceEditor) return;
+        const content = _aceEditor.getValue();
+
+        if (!newName) return alert('Tên không được bỏ trống');
+        
+        fetch('/api/files/write', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({ path: fullPath, content: content, new_name: newName })
+        }).then(r=>r.json()).then(d=>{
+            if (d.error) return alert('Lỗi khi lưu: ' + d.error);
+            // Cập nhật info nếu đổi tên
+            _currentEditorInfo.path = d.path; 
+            _currentEditorInfo.originalName = newName;
+            
+            // Xử lý auto syntax highlight lại nếu đổi đuôi
+            const modelist = ace.require("ace/ext/modelist");
+            const modeObj = modelist.getModeForPath(newName);
+            _aceEditor.session.setMode(modeObj.mode);
+            document.getElementById('editor-mode-badge').textContent = 'EDIT (' + modeObj.name.toUpperCase() + ')';
+
+            alert('Lưu thành công!');
+            loadFiles(); // reload background
+        });
+    }
+
+    function renamePath(fullPath, oldName) {
+        // --- Bước 1: Nhập tên mới ---
+        openActionModal(
+            '✏️ Đổi tên',
+            `<div style="display:flex;flex-direction:column;gap:10px;">
+                <div style="font-size:12px;color:#888;">Tên hiện tại:</div>
+                <div style="font-weight:600;word-break:break-all;padding:6px 10px;background:var(--bg-color);border-radius:6px;border:1px solid var(--card-border);">${escapeHtml(oldName)}</div>
+                <div style="font-size:12px;color:#888;">Tên mới:</div>
+                <input id="rename-input" class="fm-path-input" value="${escapeHtml(oldName)}" style="font-size:14px;padding:8px 10px;" autocomplete="off" spellcheck="false">
+            </div>`,
+            () => {
+                const newName = document.getElementById('rename-input').value.trim();
+                if (!newName || newName === oldName) { closeActionModal(); return; }
+                closeActionModal();
+                // --- Bước 2: Xác nhận ---
+                openConfirmModal(
+                    '✅ Xác nhận đổi tên',
+                    `<div style="display:flex;flex-direction:column;gap:10px;">
+                        <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 10px;font-size:13px;">
+                            <span style="color:#888;">Trước:</span>
+                            <span style="font-weight:600;word-break:break-all;">${escapeHtml(oldName)}</span>
+                            <span style="color:#888;">Sau:</span>
+                            <span style="font-weight:600;color:#28a745;word-break:break-all;">${escapeHtml(newName)}</span>
+                        </div>
+                        <p style="margin:0;font-size:12px;color:#888;">Bác có chắc muốn đổi tên file này không?</p>
+                    </div>`,
+                    () => {
+                        closeConfirmModal();
+                        fetch('/api/files/rename', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ old_path: fullPath, new_name: newName })
+                        }).then(r => r.json()).then(d => {
+                            if (d.error) {
+                                openConfirmModal('❌ Lỗi đổi tên', `<p style="color:#dc3545;">${escapeHtml(d.error)}</p>`, () => closeConfirmModal());
+                                document.getElementById('confirmModalOkBtn').textContent = 'OK';
+                                return;
+                            }
+                            loadFiles();
+                        });
+                    }
+                );
+            }
+        );
+        // Focus input sau khi modal render
+        setTimeout(() => {
+            const input = document.getElementById('rename-input');
+            if (input) { input.focus(); input.select(); }
+        }, 80);
+    }
+
+    function fmtMB(bytes) {
+        return (bytes / (1024 * 1024)).toFixed(1);
+    }
+
+    function getArchiveOptions() {
+        return {
+            format: document.getElementById('archive-format').value || 'zip',
+            level: document.getElementById('archive-level').value || 'normal',
+            overwrite: document.getElementById('archive-overwrite').value || 'skip'
+        };
+    }
+
+    function startArchiveTask(payload, onNeedConfirm) {
+        if (!payload.force) {
+            resetTransferStateForNewRun();
+        }
+        fetch('/api/files/archive/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        }).then(r => r.json()).then(d => {
+            if (d.error) return alert(d.error);
+            if (d.status === 'need_confirm') {
+                if (onNeedConfirm) onNeedConfirm(d);
+                return;
+            }
+            if (d.task_id) {
+                serverTaskIds.push(d.task_id);
+                startTransferPolling();
+            }
+        });
+    }
+
+    function showProperties(fullPath) {
+        fetch('/api/files/properties', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: fullPath })
+        }).then(r => r.json()).then(d => {
+            if (d.error) return alert('Không lấy được thuộc tính: ' + d.error);
+            const p = d.properties;
+            const isDir = p.is_dir;
+            document.getElementById('fi-icon').textContent = isDir ? '📁' : getFileIcon(p.name);
+            document.getElementById('fi-name').textContent = p.name;
+            document.getElementById('fi-path').textContent = p.path;
+
+            const perms = p.permissions || {};
+            const disk  = p.disk || {};
+            const mkBadge = (ok, yes='Có', no='Không') =>
+                `<span class="fi-badge ${ok ? 'fi-badge-ok' : 'fi-badge-no'}">${ok ? yes : no}</span>`;
+
+            document.getElementById('fi-body').innerHTML = `
+                <!-- Thông tin chung -->
+                <div class="fi-section">
+                    <div class="fi-section-title">📋 Thông tin chung</div>
+                    <div class="fi-row"><span class="fi-label">Loại</span><span class="fi-value">${isDir ? '📁 Thư mục' : '📄 File'}</span></div>
+                    <div class="fi-row"><span class="fi-label">Kích thước</span><span class="fi-value">${formatSize(p.size)}</span></div>
+                    <div class="fi-row"><span class="fi-label">Đường dẫn</span><span class="fi-value">${escapeHtml(p.path)}</span></div>
+                </div>
+                <!-- Thời gian -->
+                <div class="fi-section">
+                    <div class="fi-section-title">🕐 Thời gian</div>
+                    <div class="fi-row"><span class="fi-label">Ngày tạo</span><span class="fi-value">${formatDate(p.created)}</span></div>
+                    <div class="fi-row"><span class="fi-label">Ngày sửa</span><span class="fi-value">${formatDate(p.modified)}</span></div>
+                    ${p.accessed ? `<div class="fi-row"><span class="fi-label">Truy cập</span><span class="fi-value">${formatDate(p.accessed)}</span></div>` : ''}
+                </div>
+                <!-- Quyền -->
+                <div class="fi-section">
+                    <div class="fi-section-title">🔐 Quyền truy cập</div>
+                    <div class="fi-row"><span class="fi-label">Chế độ</span><span class="fi-value" style="font-family:monospace;">${escapeHtml(perms.mode || '—')}</span></div>
+                    <div class="fi-row">
+                        <span class="fi-label">Đọc / Ghi / Chạy</span>
+                        <span class="fi-value">
+                            ${mkBadge(perms.read,  '✔ Đọc',  '✘ Đọc')}
+                            ${mkBadge(perms.write, '✔ Ghi',  '✘ Ghi')}
+                            ${mkBadge(perms.execute,'✔ Chạy','✘ Chạy')}
+                        </span>
+                    </div>
+                    <div class="fi-row"><span class="fi-label">Chỉ đọc</span><span class="fi-value">${mkBadge(!p.readonly, 'Không', 'Chỉ đọc')}</span></div>
+                </div>
+                <!-- Ổ đĩa -->
+                ${disk.total ? `<div class="fi-section">
+                    <div class="fi-section-title">💾 Thông tin ổ đĩa</div>
+                    <div class="fi-row"><span class="fi-label">Tổng dung lượng</span><span class="fi-value">${formatSize(disk.total)}</span></div>
+                    <div class="fi-row"><span class="fi-label">Đã dùng</span><span class="fi-value">${formatSize(disk.total - disk.free)}</span></div>
+                    <div class="fi-row"><span class="fi-label">Còn trống</span><span class="fi-value" style="color:#28a745;">${formatSize(disk.free)}</span></div>
+                </div>` : ''}
+            `;
+            document.getElementById('fileInfoModal').style.display = 'flex';
+        });
+    }
+
+    function getFileIcon(name) {
+        const ext = (name.split('.').pop() || '').toLowerCase();
+        const map = { jpg:'🖼️', jpeg:'🖼️', png:'🖼️', gif:'🖼️', bmp:'🖼️', webp:'🖼️',
+                      mp4:'🎬', avi:'🎬', mkv:'🎬', mov:'🎬', mp3:'🎵', wav:'🎵', flac:'🎵',
+                      pdf:'📕', doc:'📝', docx:'📝', xls:'📊', xlsx:'📊', ppt:'📊', pptx:'📊',
+                      zip:'📦', rar:'📦', '7z':'📦', tar:'📦', gz:'📦',
+                      py:'🐍', js:'📜', ts:'📜', html:'🌐', css:'🎨', json:'📋',
+                      exe:'⚙️', dll:'⚙️', bat:'⚙️', sh:'🖥️',
+                      txt:'📄', log:'📄', md:'📄', csv:'📄' };
+        return map[ext] || '📄';
+    }
+
+    function compressSelected() {
+        const paths = getSelectedPaths();
+        if (paths.length === 0) return alert('Chưa chọn file/folder nào!');
+        const formats = (archiveCaps?.compress_formats || ['zip']).map(f => `<option value="${escapeHtml(f)}">${escapeHtml(f.toUpperCase())}</option>`).join('');
+        openActionModal(
+            'Compress Options',
+            `<div style="display:grid; gap:8px;">
+                <div>Đã chọn <b>${paths.length}</b> mục.</div>
+                <div><b>Tên file nén</b></div>
+                <input id="dlg-archive-name" class="fm-path-input" value="archive.zip" placeholder="Archive name">
+                <div><b>Định dạng nén</b></div>
+                <select id="dlg-archive-format" class="fm-path-input">${formats}</select>
+                <div><b>Mức nén</b></div>
+                <select id="dlg-archive-level" class="fm-path-input"><option value="fast">Fast</option><option value="normal" selected>Normal</option><option value="max">Max</option></select>
+                <div><b>Xử lý file đã tồn tại</b></div>
+                <select id="dlg-archive-overwrite" class="fm-path-input"><option value="all">Replace</option><option value="skip" selected>Skip</option></select>
+            </div>`,
+            () => {
+                const payload = {
+                    mode: 'compress',
+                    sources: paths,
+                    dest_dir: currentPath,
+                    archive_name: document.getElementById('dlg-archive-name').value || 'archive.zip',
+                    format: document.getElementById('dlg-archive-format').value || 'zip',
+                    level: document.getElementById('dlg-archive-level').value || 'normal',
+                    overwrite: document.getElementById('dlg-archive-overwrite').value || 'skip'
+                };
+                closeActionModal();
+                openConfirmModal(
+                    'Confirm Compress',
+                    `Nén <b>${paths.length}</b> mục với format <b>${escapeHtml(payload.format)}</b>, level <b>${escapeHtml(payload.level)}</b>?`,
+                    () => {
+                        closeConfirmModal();
+                        startArchiveTask(payload, (info) => {
+                            openConfirmModal(
+                                'Storage Check',
+                                `Cần ~<b>${fmtMB(info.needed_bytes)} MB</b>, trống ~<b>${fmtMB(info.free_bytes)} MB</b>.<br>Nhấn Confirm để Next, hoặc Cancel để bỏ.`,
+                                () => {
+                                    closeConfirmModal();
+                                    payload.force = true;
+                                    startArchiveTask(payload);
+                                }
+                            );
+                        });
+                    }
+                );
+            }
+        );
+    }
+
+    function extractSelected() {
+        const paths = getSelectedPaths();
+        if (paths.length === 0) return alert('Chưa chọn file nén nào');
+        openActionModal(
+            'Extract Options',
+            `<div style="display:grid; gap:8px;">
+                <div>Đã chọn <b>${paths.length}</b> file nén.</div>
+                <div><b>Xử lý file đã tồn tại</b></div>
+                <select id="dlg-extract-overwrite" class="fm-path-input"><option value="all">Replace</option><option value="skip" selected>Skip</option></select>
+            </div>`,
+            () => {
+                const payload = {
+                    mode: 'extract',
+                    sources: paths,
+                    dest_dir: currentPath,
+                    overwrite: document.getElementById('dlg-extract-overwrite').value || 'skip'
+                };
+                closeActionModal();
+                openConfirmModal(
+                    'Confirm Extract',
+                    `Giải nén <b>${paths.length}</b> file vào <b>${escapeHtml(currentPath)}</b>?`,
+                    () => {
+                        closeConfirmModal();
+                        startArchiveTask(payload, (info) => {
+                            openConfirmModal(
+                                'Storage Check',
+                                `Cần ~<b>${fmtMB(info.needed_bytes)} MB</b>, trống ~<b>${fmtMB(info.free_bytes)} MB</b>.<br>Nhấn Confirm để Next, hoặc Cancel để bỏ.`,
+                                () => {
+                                    closeConfirmModal();
+                                    payload.force = true;
+                                    startArchiveTask(payload);
+                                }
+                            );
+                        });
+                    }
+                );
+            }
+        );
+    }
+
+    function loadArchiveCapabilities() {
+        fetch('/api/files/archive/capabilities').then(r => r.json()).then(caps => {
+            archiveCaps = caps;
+            const sel = document.getElementById('archive-format');
+            sel.innerHTML = '';
+            (caps.compress_formats || ['zip']).forEach(f => {
+                const op = document.createElement('option');
+                op.value = f;
+                op.textContent = f.toUpperCase();
+                if (f === 'zip') op.selected = true;
+                sel.appendChild(op);
+            });
+        }).catch(() => {});
+    }
+
+    document.addEventListener('click', (e) => {
+        if (e.target.id === 'actionModal' || e.target.id === 'confirmModal') {
+            closeActionModal();
+            closeConfirmModal();
+        }
+    });
+
+    // ─── Transfer Widget Logic ─────────────────────────────
+    let localTransfers = {};  // local upload tracking
+    let serverTaskIds = [];   // server download task_ids
+    let transferPollTimer = null;
+
+    function resetTransferStateForNewRun() {
+        if (transferPollTimer) {
+            clearInterval(transferPollTimer);
+            transferPollTimer = null;
+        }
+        const staleIds = [...serverTaskIds];
+        localTransfers = {};
+        serverTaskIds = [];
+        document.getElementById('transferList').innerHTML = '';
+        document.getElementById('transferWidget').style.display = 'none';
+        fetch('/api/files/transfers/clear', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ task_ids: staleIds })
+        }).catch(() => {});
+    }
+
+    function showTransferWidget() {
+        document.getElementById('transferWidget').style.display = 'block';
+    }
+
+    function renderTransfers(serverData) {
+        const list = document.getElementById('transferList');
+        let html = '';
+
+        // Local uploads
+        for (let id in localTransfers) {
+            let t = localTransfers[id];
+            let pctText = t.error ? 'Error!' : (t.pct >= 100 ? 'Done!' : t.pct + '%');
+            let barClass = t.error ? 'transfer-bar-fill error' : 'transfer-bar-fill';
+            html += `<div class="transfer-item">
+                <div class="transfer-name"><i class="fas fa-upload" style="color:#ff9800"></i> ${escapeHtml(t.name)}</div>
+                <div class="transfer-bar-bg"><div class="${barClass}" style="width:${Math.min(t.pct,100)}%"></div></div>
+                <div class="transfer-pct">${pctText}</div>
+            </div>`;
+        }
+
+        // Server tasks: only render tasks started in this page session
+        if (serverData) {
+            for (let id in serverData) {
+                if (!serverTaskIds.includes(id)) continue;
+                let t = serverData[id];
+                let pctVal = t.pct < 0 ? '...' : t.pct + '%';
+                let barW = t.pct < 0 ? 50 : Math.min(t.pct, 100);
+                let barClass = t.error ? 'transfer-bar-fill error' : 'transfer-bar-fill';
+                if (t.error) pctVal = 'Error!';
+                else if (t.done) pctVal = 'Done!';
+                html += `<div class="transfer-item">
+                    <div class="transfer-name"><i class="fas fa-cloud-download-alt" style="color:#007acc"></i> ${escapeHtml(t.name)}</div>
+                    <div class="transfer-bar-bg"><div class="${barClass}" style="width:${barW}%"></div></div>
+                    <div class="transfer-pct">${pctVal}</div>
+                </div>`;
+            }
+        }
+
+        if (!html) html = '<div style="text-align:center; color:#888; padding:15px;">No active transfers</div>';
+        list.innerHTML = html;
+    }
+
+    function startTransferPolling() {
+        if (transferPollTimer) return;
+        showTransferWidget();
+        transferPollTimer = setInterval(() => {
+            fetch('/api/files/transfers').then(r => r.json()).then(data => {
+                renderTransfers(data);
+
+                // Check if all done
+                let allLocalDone = Object.values(localTransfers).every(t => t.pct >= 100 || t.error);
+                const trackedServer = {};
+                serverTaskIds.forEach(id => {
+                    if (data[id]) trackedServer[id] = data[id];
+                });
+                let allServerDone = Object.keys(trackedServer).length === 0
+                    ? true
+                    : Object.values(trackedServer).every(t => t.done);
+
+                // Drop completed server tasks immediately to prevent log growth
+                const doneNow = [];
+                Object.keys(trackedServer).forEach(id => {
+                    if (trackedServer[id].done) doneNow.push(id);
+                });
+                if (doneNow.length > 0) {
+                    serverTaskIds = serverTaskIds.filter(id => !doneNow.includes(id));
+                    fetch('/api/files/transfers/clear', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ task_ids: doneNow })
+                    }).catch(() => {});
+                }
+
+                if (allLocalDone && allServerDone && (Object.keys(localTransfers).length > 0 || serverTaskIds.length > 0)) {
+                    setTimeout(() => {
+                        clearInterval(transferPollTimer);
+                        transferPollTimer = null;
+                        localTransfers = {};
+                        const doneIds = [...serverTaskIds];
+                        serverTaskIds = [];
+                        document.getElementById('transferWidget').style.display = 'none';
+                        if (doneIds.length > 0) {
+                            fetch('/api/files/transfers/clear', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ task_ids: doneIds })
+                            }).catch(() => {});
+                        }
+                        loadFiles();
+                    }, 2500);
+                }
+            }).catch(() => {});
+        }, 800);
+    }
+
+    function wgetDownload() {
+        const url = document.getElementById('wget-url').value;
+        if (!url) { alert("Vui lòng nhập Link tải file!"); return; }
+        document.getElementById('wget-url').value = '';
+        resetTransferStateForNewRun();
+
+        fetch('/api/files/wget', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: url, path: currentPath })
+        }).then(r => r.json()).then(data => {
+            if (data.error) { alert('Error: ' + data.error); return; }
+            serverTaskIds.push(data.task_id);
+            startTransferPolling();
+        });
+    }
+
+    function uploadFiles(inputElement) {
+        if (inputElement.files.length === 0) return;
+        const files = Array.from(inputElement.files);
+        resetTransferStateForNewRun();
+
+        files.forEach((file, idx) => {
+            let localId = 'up_' + Date.now() + '_' + idx;
+            localTransfers[localId] = { name: file.name, pct: 0, error: false };
+
+            const formData = new FormData();
+            formData.append('path', currentPath);
+            formData.append('files', file);
+
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/files/upload');
+
+            xhr.upload.onprogress = function(e) {
+                if (e.lengthComputable) {
+                    localTransfers[localId].pct = Math.round(e.loaded * 100 / e.total);
+                    renderTransfers(null);
+                }
+            };
+
+            xhr.onload = function() {
+                localTransfers[localId].pct = 100;
+                renderTransfers(null);
+            };
+
+            xhr.onerror = function() {
+                localTransfers[localId].error = true;
+                renderTransfers(null);
+            };
+
+            xhr.send(formData);
+        });
+
+        inputElement.value = '';
+        startTransferPolling();
+    }
+
+    window.onload = () => {
+        document.getElementById('actionModalNextBtn').onclick = () => { if (_actionModalNext) _actionModalNext(); };
+        document.getElementById('confirmModalOkBtn').onclick = () => { if (_confirmModalOk) _confirmModalOk(); };
+        loadArchiveCapabilities();
+        loadDrives();
+    };
+</script>
+{% endblock %}

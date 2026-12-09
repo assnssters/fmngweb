@@ -1,0 +1,665 @@
+mod assets;
+mod auth;
+mod config;
+mod files;
+mod modules;
+mod relay;
+mod remote;
+mod shell;
+mod system;
+mod windows_agent;
+
+use axum::{
+    Router,
+    body::Body,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{StatusCode, header},
+    middleware,
+    response::{Html, IntoResponse, Response},
+    routing::get,
+};
+use minijinja::{Environment, context, value::Kwargs};
+use serde_json::json;
+use std::{path::PathBuf, sync::Arc};
+
+#[derive(Clone)]
+pub struct AppState {
+    pub root: PathBuf,
+    pub auth: Arc<auth::AuthState>,
+    pub files: Arc<files::FilesState>,
+    pub modules: Arc<modules::ModulesState>,
+    pub system: Arc<system::SystemState>,
+    pub shell: Arc<shell::ShellState>,
+    pub remote: Arc<remote::RemoteState>,
+    templates: Arc<Environment<'static>>,
+}
+
+#[derive(Debug)]
+pub struct ApiError(pub StatusCode, pub String);
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.1)
+    }
+}
+impl std::error::Error for ApiError {}
+impl From<std::io::Error> for ApiError {
+    fn from(e: std::io::Error) -> Self {
+        let status = match e.kind() {
+            std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+            std::io::ErrorKind::PermissionDenied => StatusCode::FORBIDDEN,
+            std::io::ErrorKind::AlreadyExists => StatusCode::CONFLICT,
+            std::io::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self(status, e.to_string())
+    }
+}
+impl From<serde_json::Error> for ApiError {
+    fn from(e: serde_json::Error) -> Self {
+        Self(StatusCode::BAD_REQUEST, e.to_string())
+    }
+}
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, axum::Json(json!({"error":self.1}))).into_response()
+    }
+}
+
+pub fn random_id() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("operating system random number generator unavailable");
+    hex(&bytes)
+}
+pub fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(DIGITS[(byte >> 4) as usize] as char);
+        out.push(DIGITS[(byte & 15) as usize] as char);
+    }
+    out
+}
+pub fn now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+
+fn templates() -> Result<Environment<'static>, Box<dyn std::error::Error>> {
+    let mut env = Environment::new();
+    env.add_function(
+        "url_for",
+        |endpoint: String, kwargs: Kwargs| -> Result<String, minijinja::Error> {
+            if endpoint == "static" {
+                let file: String = kwargs.get("filename")?;
+                kwargs.assert_all_used()?;
+                Ok(format!("/static/{file}"))
+            } else {
+                Ok(format!("/{endpoint}"))
+            }
+        },
+    );
+    env.add_function("get_flashed_messages", |state: &minijinja::State| {
+        state.lookup("messages").unwrap_or_default()
+    });
+    for (name, source) in assets::TEMPLATES {
+        env.add_template(name, source)?;
+    }
+    Ok(env)
+}
+
+pub fn render(
+    state: &AppState,
+    name: &str,
+    data: minijinja::Value,
+) -> Result<Html<String>, ApiError> {
+    state
+        .templates
+        .get_template(name)
+        .and_then(|t| t.render(data))
+        .map(Html)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Template: {e}")))
+}
+async fn index(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
+    render(&s, "index.html", context! {})
+}
+async fn file_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
+    render(&s, "file_manager.html", context! {})
+}
+async fn shell_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
+    render(&s, "shell.html", context! {})
+}
+async fn monitor_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
+    render(&s, "monitor.html", context! {})
+}
+async fn modules_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
+    render(&s, "app_modules.html", context! {})
+}
+async fn module_page(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Html<String>, ApiError> {
+    render(&s, "app_module_detail.html", context! {module_id=>id})
+}
+
+async fn static_file(
+    State(_s): State<AppState>,
+    Path(path): Path<String>,
+) -> Result<Response, ApiError> {
+    let path = path.trim_start_matches('/');
+    let Some((mime, body)) = assets::static_asset(path) else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "Static asset not found".into(),
+        ));
+    };
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, body.len())
+        .body(Body::from(body))
+        .unwrap())
+}
+
+fn router(s: AppState) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/login", get(auth::login_page).post(auth::login))
+        .route("/logout", get(auth::logout))
+        .route("/static/{*path}", get(static_file))
+        .route("/file_manager", get(file_page))
+        .route("/shell", get(shell_page))
+        .route("/monitor", get(monitor_page))
+        .route("/app_modules", get(modules_page))
+        .route("/app_modules/{id}", get(module_page))
+        .merge(files::router())
+        .merge(modules::router())
+        .merge(shell::router())
+        .merge(system::router())
+        .merge(remote::router())
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(s.clone(), auth::guard))
+        .with_state(s)
+}
+
+#[derive(Default)]
+struct Options {
+    host: Option<String>,
+    port: Option<u16>,
+    root: Option<PathBuf>,
+    server: Option<String>,
+    relay: bool,
+    reset_id: bool,
+    setpass: Option<String>,
+    password_file: Option<PathBuf>,
+    admin: bool,
+    agent_session: Option<u32>,
+    agent_token: Option<String>,
+    builtin: Option<String>,
+    state_file: Option<PathBuf>,
+    help: bool,
+}
+fn options() -> Result<Options, String> {
+    let mut opts = Options::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--help" | "-h" => opts.help = true,
+            "--relay" => opts.relay = true,
+            "--reset-id" => opts.reset_id = true,
+            "--admin" => opts.admin = true,
+            "--host" => opts.host = Some(args.next().ok_or("--host requires an address")?),
+            "--port" => {
+                opts.port = Some(
+                    args.next()
+                        .ok_or("--port requires a number")?
+                        .parse()
+                        .map_err(|_| "Invalid port")?,
+                )
+            }
+            "--root" => opts.root = Some(args.next().ok_or("--root requires a directory")?.into()),
+            "--server" => opts.server = Some(args.next().ok_or("--server requires a URL")?),
+            "--setpass" => opts.setpass = Some(args.next().ok_or("--setpass requires a password")?),
+            "--reg-pass-once-file" => {
+                opts.password_file = Some(args.next().ok_or("Password file required")?.into())
+            }
+            "--state-file" => {
+                opts.state_file = Some(args.next().ok_or("State file required")?.into())
+            }
+            "--agent-session" => {
+                opts.agent_session = Some(
+                    args.next()
+                        .ok_or("Session ID required")?
+                        .parse()
+                        .map_err(|_| "Invalid session ID")?,
+                )
+            }
+            "--agent-token" => opts.agent_token = Some(args.next().ok_or("Agent token required")?),
+            "--run-builtin-module" => {
+                opts.builtin = Some(args.next().ok_or("Module name required")?)
+            }
+            _ => return Err(format!("Unknown option: {arg}. Use --help.")),
+        }
+    }
+    Ok(opts)
+}
+
+fn data_root(explicit: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    if let Some(path) = explicit {
+        std::fs::create_dir_all(&path)?;
+        return Ok(std::fs::canonicalize(path)?);
+    }
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let drive = std::env::var_os("HOMEDRIVE")?;
+                let path = std::env::var_os("HOMEPATH")?;
+                let mut combined = drive;
+                combined.push(path);
+                Some(combined)
+            })
+    } else {
+        std::env::var_os("HOME").filter(|s| !s.is_empty())
+    }
+    .ok_or("cannot determine the user home directory")?;
+    let root = PathBuf::from(home).join(".winmng");
+    std::fs::create_dir_all(&root)?;
+    Ok(std::fs::canonicalize(root)?)
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let opts = options().map_err(std::io::Error::other)?;
+    if opts.help {
+        println!(
+            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 80] [--root PATH] [--server URL]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8080] [--state-file PATH]\n\n--admin requests Windows administrator privileges.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
+        );
+        return Ok(());
+    }
+    if let Some(name) = opts.builtin {
+        return modules::run_builtin(&name).map_err(|e| std::io::Error::other(e).into());
+    }
+    if let Some(id) = opts.agent_session {
+        return remote::agent_main(id, opts.agent_token.ok_or("Agent token required")?).await;
+    }
+    let root = data_root(opts.root)?;
+    std::fs::create_dir_all(&root)?;
+    let config = config::load(&root)?;
+    let host = opts
+        .host
+        .or_else(|| std::env::var("HOST").ok())
+        .unwrap_or(config.host);
+    let port = opts
+        .port
+        .or_else(|| std::env::var("PORT").ok().and_then(|s| s.parse().ok()))
+        .unwrap_or(if opts.relay {
+            config.relay_port
+        } else {
+            config.port
+        });
+    if opts.relay {
+        let path = opts
+            .state_file
+            .or_else(|| std::env::var_os("SVTWINMNG_STATE").map(PathBuf::from))
+            .unwrap_or_else(|| root.join("svtwinmng/svtwinmng_state.json"));
+        return relay::serve(&host, port, path).await;
+    }
+    if opts.reset_id {
+        let id = random_id();
+        std::fs::write(root.join("winmng_client_id.txt"), &id)?;
+        println!("Forward client ID reset: {id}");
+        return Ok(());
+    }
+    if let Some(password) = opts.setpass {
+        auth::save_password(&root, &password)?;
+        println!("Password updated.");
+        return Ok(());
+    }
+    if let Some(file) = opts.password_file {
+        let contents = std::fs::read_to_string(&file)?;
+        auth::save_password(&root, contents.lines().next().unwrap_or(""))?;
+        println!("Password updated.");
+        return Ok(());
+    }
+    if opts.admin {
+        windows_agent::elevate()?;
+    }
+    modules::initialize(&root)?;
+    let s = AppState {
+        auth: Arc::new(auth::AuthState::new(&root)?),
+        files: Arc::new(files::FilesState::new(&root)),
+        modules: Arc::new(modules::ModulesState::new(&root)),
+        system: Arc::new(system::SystemState::new(&root)),
+        shell: Arc::new(shell::ShellState::new(&root)),
+        remote: Arc::new(remote::RemoteState::new(&root)),
+        templates: Arc::new(templates()?),
+        root: root.clone(),
+    };
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
+    remote::start_agents(&s.remote);
+    if let Some(server) = opts.server.or(config.server).filter(|s| !s.is_empty()) {
+        tokio::spawn(relay::start_client(server, listener.local_addr()?, root));
+    }
+    println!(
+        "WinMNG listening on http://{} (Rust)",
+        listener.local_addr()?
+    );
+    let shell = s.shell.clone();
+    let modules = s.modules.clone();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let server = axum::serve(
+        listener,
+        router(s).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        shell.shutdown();
+        remote::stop_agents();
+        modules.shutdown().await;
+        let _ = shutdown_tx.send(());
+    });
+    let mut server = std::pin::pin!(std::future::IntoFuture::into_future(server));
+    let result = tokio::select! {
+        result = &mut server => result,
+        _ = shutdown_rx => {
+            tokio::time::timeout(std::time::Duration::from_secs(5), &mut server)
+                .await.unwrap_or(Ok(()))
+        }
+    };
+    remote::stop_agents();
+    result?;
+    Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        if let Ok(mut terminate) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+fn main() {
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(2, 4);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .max_blocking_threads(32)
+        .enable_all()
+        .build()
+        .expect("Tokio runtime");
+    let result = runtime.block_on(run());
+    // Blocking filesystem operations cannot be cancelled. Do not let an open
+    // archive, device, or stalled filesystem keep shutdown waiting forever.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    if let Err(e) = result {
+        eprintln!("WinMNG: {e}");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    struct TestRoot(PathBuf);
+    impl TestRoot {
+        fn new() -> Self {
+            let root = std::env::temp_dir().join(format!("winmng-integration-{}", random_id()));
+            std::fs::create_dir_all(root.join("modules")).unwrap();
+            std::fs::write(root.join("pass.hash"),"pbkdf2:sha256:1$salt$120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b").unwrap();
+            Self(root)
+        }
+        fn state(&self) -> AppState {
+            let root = &self.0;
+            AppState {
+                root: root.clone(),
+                auth: Arc::new(auth::AuthState::new(root).unwrap()),
+                files: Arc::new(files::FilesState::new(root)),
+                modules: Arc::new(modules::ModulesState::new(root)),
+                shell: Arc::new(shell::ShellState::new(root)),
+                system: Arc::new(system::SystemState::new(root)),
+                remote: Arc::new(remote::RemoteState::new(root)),
+                templates: Arc::new(templates().unwrap()),
+            }
+        }
+    }
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn unchanged_jinja_templates_render_and_escape_module_id() {
+        let root = TestRoot::new();
+        let state = root.state();
+        for page in [
+            "index.html",
+            "file_manager.html",
+            "shell.html",
+            "monitor.html",
+            "app_modules.html",
+        ] {
+            let html = render(&state, page, context! {}).unwrap().0;
+            assert!(!html.contains("{%"), "{page}");
+            assert!(!html.contains("{{ url_for"));
+            assert!(html.contains("style.css"), "{page}");
+        }
+        let html = render(
+            &state,
+            "app_module_detail.html",
+            context! {module_id=>"<script>\"x\"</script>"},
+        )
+        .unwrap()
+        .0;
+        assert!(!html.contains("<script>\"x\"</script>"));
+        assert!(html.contains("&lt;script&gt;"));
+        let html = render(
+            &state,
+            "login.html",
+            context! {messages=>vec!["Mật khẩu không đúng!"]},
+        )
+        .unwrap()
+        .0;
+        assert!(html.contains("Mật khẩu không đúng!"));
+    }
+
+    #[tokio::test]
+    async fn authenticated_http_upload_and_terminal_websocket() {
+        use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+        let root = TestRoot::new();
+        let state = root.state();
+        let shell = state.shell.clone();
+        let modules = state.modules.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap()
+        });
+        let base = format!("http://{addr}");
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        for path in [
+            "/api/processes",
+            "/api/files/drives",
+            "/api/modules/list",
+            "/api/shell/sessions",
+            "/ws/metrics",
+            "/ws/rdp",
+            "/ws/shell",
+        ] {
+            assert_eq!(
+                http.get(format!("{base}{path}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNAUTHORIZED,
+                "{path}"
+            );
+        }
+        let response = http
+            .post(format!("{base}/login"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body("password=password")
+            .send()
+            .await
+            .unwrap();
+        assert!(response.status().is_redirection());
+        let set_cookie = response.headers()["set-cookie"]
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(set_cookie.contains("HttpOnly"));
+        assert!(set_cookie.contains("SameSite=Strict"));
+        let cookie = set_cookie.split(';').next().unwrap();
+        for path in ["/", "/file_manager", "/shell", "/monitor", "/app_modules"] {
+            let response = http
+                .get(format!("{base}{path}"))
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert!(!response.text().await.unwrap().contains("{%"));
+        }
+        assert_eq!(
+            http.post(format!("{base}/api/shell/sessions"))
+                .header("cookie", cookie)
+                .header("origin", "https://evil.example")
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let boundary = "winmng-stream-test";
+        let mut multipart=format!("--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; filename=\"big.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n").into_bytes();
+        let content = vec![0x5au8; 3 * 1024 * 1024];
+        multipart.extend_from_slice(&content);
+        multipart.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n{}\r\n--{boundary}--\r\n",root.0.display()).as_bytes());
+        let response = http
+            .post(format!("{base}/api/files/upload"))
+            .header("cookie", cookie)
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(multipart)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{text}");
+        assert_eq!(
+            std::fs::metadata(root.0.join("big.bin")).unwrap().len(),
+            content.len() as u64
+        );
+        let response = http
+            .get(format!("{base}/api/files/download"))
+            .query(&[("path", root.0.join("big.bin").to_str().unwrap())])
+            .header("cookie", cookie)
+            .header("range", "bytes=10-19")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.bytes().await.unwrap().as_ref(), &[0x5au8; 10]);
+        let response = http
+            .post(format!("{base}/api/shell/sessions"))
+            .header("cookie", cookie)
+            .json(&json!({"type":"user"}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let session: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{session}");
+        let id = session["id"].as_str().unwrap();
+        let mut request = format!("ws://{addr}/ws/shell?sid={id}")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().unwrap());
+        let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        ws.send(Message::Text("\x01110;30".into())).await.unwrap();
+        let expected = "winmng-tiếng Việt-đường dẫn-😀";
+        #[cfg(unix)]
+        let command = format!(
+            "printf '{}\\n'\r",
+            expected
+                .as_bytes()
+                .iter()
+                .map(|byte| format!("\\{byte:03o}"))
+                .collect::<String>()
+        );
+        #[cfg(not(unix))]
+        let command = format!("echo {expected}\r");
+        // On Unix the expected text is absent from the echoed command. A match
+        // therefore verifies decoded PTY output rather than just local echo.
+        ws.send(Message::Text(command.into())).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut buffer = String::new();
+            while let Some(Ok(msg)) = ws.next().await {
+                if let Message::Text(s) = msg {
+                    buffer.push_str(&s);
+                    if buffer.contains(expected) {
+                        break;
+                    }
+                }
+            }
+            assert!(buffer.contains(expected), "terminal output: {buffer}");
+        })
+        .await
+        .unwrap();
+        ws.close(None).await.unwrap();
+        assert_eq!(
+            http.delete(format!("{base}/api/shell/sessions/{id}"))
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert!(
+            http.get(format!("{base}/logout"))
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_redirection()
+        );
+        assert_eq!(
+            http.get(format!("{base}/api/modules/list"))
+                .header("cookie", cookie)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        shell.shutdown();
+        modules.shutdown().await;
+        server.abort();
+    }
+}

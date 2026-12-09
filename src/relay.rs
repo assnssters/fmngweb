@@ -1,0 +1,1662 @@
+//! Async HTTP/WebSocket forwarding. Protocol v1 remains compatible with the
+//! original relay; two Rust peers negotiate bounded, chunked HTTP transport.
+use axum::{
+    Router,
+    body::{Body, Bytes},
+    extract::{
+        DefaultBodyLimit, OriginalUri, Path, Query, State, WebSocketUpgrade,
+        ws::{Message, WebSocket},
+    },
+    http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
+    response::{Html, IntoResponse, Response},
+    routing::{any, get},
+};
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use futures_util::{SinkExt, StreamExt, stream};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{
+    sync::{Semaphore, mpsc, oneshot},
+    task::JoinSet,
+};
+#[cfg(test)]
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::{
+    connect_async_with_config,
+    tungstenite::{Message as ClientMessage, client::IntoClientRequest, protocol::WebSocketConfig},
+};
+
+const CHUNK: usize = 48 * 1024;
+const V1_LIMIT: usize = 16 * 1024 * 1024;
+const HTML_LIMIT: usize = 4 * 1024 * 1024;
+const MAX_PENDING: usize = 32;
+const MAX_LEGACY_PENDING: usize = 2;
+const MAX_TUNNELS: usize = 32;
+const MAX_CLIENTS: usize = 2048;
+const IDLE: Duration = Duration::from_secs(40);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+type Wire = mpsc::Sender<Value>;
+type ByteTx = mpsc::Sender<Result<Bytes, io::Error>>;
+type ByteRx = mpsc::Receiver<Result<Bytes, io::Error>>;
+
+/// Spawned socket writers must stop when their parent connection is cancelled.
+struct AbortOnDrop(tokio::task::AbortHandle);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+fn websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .read_buffer_size(16 * 1024)
+        .write_buffer_size(16 * 1024)
+        .max_message_size(Some(V1_LIMIT * 2))
+        .max_frame_size(Some(V1_LIMIT * 2))
+}
+fn local_endpoint(mut address: SocketAddr) -> SocketAddr {
+    if address.ip().is_unspecified() {
+        address.set_ip(if address.is_ipv6() {
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        });
+    }
+    address
+}
+fn header_text(value: &HeaderValue) -> Option<&str> {
+    // HeaderValue::to_str rejects bytes >=128, including valid Vietnamese UTF-8.
+    std::str::from_utf8(value.as_bytes()).ok()
+}
+
+#[derive(Clone)]
+struct Live {
+    generation: String,
+    tx: Wire,
+    last_seen: Instant,
+    streaming: bool,
+}
+struct Pending {
+    owner: String,
+    generation: String,
+    head: Option<oneshot::Sender<Value>>,
+    body: ByteTx,
+    error: Arc<Mutex<Option<String>>>,
+    streaming: bool,
+}
+struct Tunnel {
+    owner: String,
+    generation: String,
+    open: Option<oneshot::Sender<bool>>,
+    tx: mpsc::Sender<Message>,
+}
+#[derive(Default)]
+struct Inner {
+    records: HashMap<String, Value>,
+    live: HashMap<String, Live>,
+    pending: HashMap<String, Pending>,
+    tunnels: HashMap<String, Tunnel>,
+}
+struct Relay {
+    inner: Mutex<Inner>,
+    state_path: PathBuf,
+}
+type Shared = Arc<Relay>;
+
+struct PendingGuard {
+    state: Shared,
+    id: String,
+    wire: Wire,
+    upload: Option<tokio::task::AbortHandle>,
+}
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        self.state.inner.lock().unwrap().pending.remove(&self.id);
+        if let Some(upload) = self.upload.take() {
+            upload.abort();
+        }
+        let _ = self
+            .wire
+            .try_send(json!({"type":"http_cancel","req_id":self.id}));
+    }
+}
+fn response_body(rx: ByteRx, guard: PendingGuard, error: Arc<Mutex<Option<String>>>) -> Body {
+    Body::from_stream(stream::unfold(
+        (rx, guard, error),
+        |(mut rx, guard, error)| async move {
+            match tokio::time::timeout(Duration::from_secs(120), rx.recv()).await {
+                Ok(Some(bytes)) => Some((bytes, (rx, guard, error))),
+                Ok(None) => {
+                    let failure = error.lock().unwrap().take();
+                    failure.map(|message| (Err(io::Error::other(message)), (rx, guard, error)))
+                }
+                Err(_) => {
+                    rx.close();
+                    Some((
+                        Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            "Forwarded response stalled",
+                        )),
+                        (rx, guard, error),
+                    ))
+                }
+            }
+        },
+    ))
+}
+
+fn text_field<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+fn proxy_error(code: StatusCode, message: impl ToString) -> Response {
+    (code, message.to_string()).into_response()
+}
+fn channel_body(rx: ByteRx) -> Body {
+    Body::from_stream(stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|b| (b, rx))
+    }))
+}
+fn headers_value(headers: &HeaderMap) -> Value {
+    Value::Array(
+        headers
+            .iter()
+            .filter_map(|(k, v)| header_text(v).map(|v| json!([k.as_str(), v])))
+            .collect(),
+    )
+}
+fn header_pairs(value: &Value) -> Vec<(String, String)> {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())))
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .filter_map(|p| {
+                Some((
+                    p.get(0)?.as_str()?.to_owned(),
+                    p.get(1)?.as_str()?.to_owned(),
+                ))
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+fn hop_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "host"
+            | "content-length"
+            | "connection"
+            | "transfer-encoding"
+            | "upgrade"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailer"
+    )
+}
+fn request_headers(headers: &HeaderMap, streaming: bool) -> Value {
+    let pairs: Vec<_> = headers
+        .iter()
+        .filter(|(k, _)| !hop_header(k.as_str()) && k.as_str() != "accept-encoding")
+        .filter_map(|(k, v)| header_text(v).map(|v| (k.as_str().to_owned(), v.to_owned())))
+        .collect();
+    if streaming {
+        json!(pairs)
+    } else {
+        json!(pairs.into_iter().collect::<HashMap<_, _>>())
+    }
+}
+fn same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    origin == format!("http://{host}") || origin == format!("https://{host}")
+}
+fn state_router(state: Shared) -> Router {
+    Router::new()
+        .route("/", get(home))
+        .route("/winmng/ws", get(control_upgrade))
+        .route("/winmng/{client_id}/web", any(proxy_http))
+        .route("/winmng/{client_id}/web/", any(proxy_http))
+        .route("/winmng/{client_id}/web/{*path}", any(proxy_http))
+        .route("/winmng/{client_id}/wsp/ws/{*path}", get(browser_upgrade))
+        .layer(DefaultBodyLimit::disable())
+        .with_state(state)
+}
+pub async fn serve(
+    host: &str,
+    port: u16,
+    state_path: PathBuf,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let records = match tokio::fs::read(&state_path).await {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v.get("clients").cloned())
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => HashMap::new(),
+        Err(e) => return Err(e.into()),
+    };
+    let state = Arc::new(Relay {
+        inner: Mutex::new(Inner {
+            records,
+            ..Default::default()
+        }),
+        state_path,
+    });
+    let listener = tokio::net::TcpListener::bind((host, port)).await?;
+    println!(
+        "svtwinmng listening on http://{host}:{}",
+        listener.local_addr()?.port()
+    );
+    let persist_state = state.clone();
+    let saver = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            if let Err(e) = save_state(&persist_state).await {
+                eprintln!("[Relay] state save: {e}");
+            }
+        }
+    });
+    let saver_guard = AbortOnDrop(saver.abort_handle());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
+    let server =
+        axum::serve(listener, state_router(state.clone())).with_graceful_shutdown(async move {
+            crate::shutdown_signal().await;
+            let _ = shutdown_tx.send(());
+        });
+    let mut server = std::pin::pin!(std::future::IntoFuture::into_future(server));
+    let result = tokio::select! {
+        result=&mut server=>result,
+        _=shutdown_rx=>tokio::time::timeout(Duration::from_secs(5),&mut server).await.unwrap_or(Ok(())),
+    };
+    saver.abort();
+    let _ = saver.await;
+    drop(saver_guard);
+    // No client remains online once this listener stops.
+    {
+        let mut inner = state.inner.lock().unwrap();
+        inner.live.clear();
+        inner.pending.retain(|_, pending| {
+            *pending.error.lock().unwrap() = Some("Relay stopped".to_owned());
+            false
+        });
+        inner.tunnels.clear();
+    }
+    save_state(&state).await?;
+    result?;
+    Ok(())
+}
+async fn save_state(state: &Shared) -> io::Result<()> {
+    let snapshot = {
+        let mut inner = state.inner.lock().unwrap();
+        let online: HashMap<_, _> = inner
+            .live
+            .iter()
+            .map(|(id, l)| (id.clone(), l.last_seen.elapsed() < IDLE))
+            .collect();
+        for (id, record) in &mut inner.records {
+            record["online"] = json!(online.get(id).copied().unwrap_or(false));
+        }
+        json!({"clients": inner.records})
+    };
+    if let Some(parent) = state
+        .state_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+    {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let tmp = state.state_path.with_extension("json.tmp");
+    tokio::fs::write(&tmp, serde_json::to_vec(&snapshot)?).await?;
+    tokio::fs::rename(tmp, &state.state_path).await
+}
+
+async fn control_upgrade(State(state): State<Shared>, ws: WebSocketUpgrade) -> Response {
+    ws.read_buffer_size(16 * 1024)
+        .write_buffer_size(16 * 1024)
+        .max_message_size(V1_LIMIT * 2)
+        .max_frame_size(V1_LIMIT * 2)
+        .on_upgrade(move |socket| control(socket, state))
+}
+async fn control(socket: WebSocket, state: Shared) {
+    let (mut sink, mut source) = socket.split();
+    let (tx, mut rx) = mpsc::channel::<Value>(8);
+    let mut writer = tokio::spawn(async move {
+        while let Some(v) = rx.recv().await {
+            if !tokio::time::timeout(
+                REQUEST_TIMEOUT,
+                sink.send(Message::Text(v.to_string().into())),
+            )
+            .await
+            .is_ok_and(|r| r.is_ok())
+            {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    let _writer_guard = AbortOnDrop(writer.abort_handle());
+    let generation = crate::random_id();
+    let mut identity = String::new();
+    loop {
+        let received = tokio::select! {
+            message=tokio::time::timeout(IDLE,source.next())=>message,
+            _=&mut writer=>break,
+        };
+        let message = match received {
+            Ok(Some(Ok(Message::Text(t)))) => t,
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+            _ => break,
+        };
+        let Ok(data) = serde_json::from_str::<Value>(&message) else {
+            continue;
+        };
+        let kind = text_field(&data, "type");
+        if kind == "hello" {
+            if !identity.is_empty() {
+                break;
+            }
+            let requested = text_field(&data, "id");
+            let id = if requested.is_empty() {
+                crate::random_id()
+            } else {
+                requested.to_owned()
+            };
+            if !valid_id(&id) {
+                break;
+            }
+            let admitted = {
+                let mut inner = state.inner.lock().unwrap();
+                if inner.live.len() >= MAX_CLIENTS && !inner.live.contains_key(&id) {
+                    false
+                } else {
+                    inner.live.insert(
+                        id.clone(),
+                        Live {
+                            generation: generation.clone(),
+                            tx: tx.clone(),
+                            last_seen: Instant::now(),
+                            streaming: data["stream"].as_bool().unwrap_or(false),
+                        },
+                    );
+                    let record = inner
+                        .records
+                        .entry(id.clone())
+                        .or_insert_with(|| json!({"id":id,"first_seen":crate::now() as u64}));
+                    record["last_seen"] = json!(crate::now() as u64);
+                    record["online"] = json!(true);
+                    let addr = text_field(&data, "addr");
+                    record["meta"] = json!({"port":data["port"].as_u64().filter(|p|(1..=65535).contains(p)).unwrap_or(80),"addr":if addr.len()<=512{addr}else{""}});
+                    true
+                }
+            };
+            if !admitted {
+                break;
+            }
+            identity = id;
+            if tx
+                .send(json!({"type":"hello_ack","id":identity,"stream":true}))
+                .await
+                .is_err()
+            {
+                break;
+            }
+            continue;
+        }
+        if identity.is_empty() {
+            continue;
+        }
+        {
+            let mut inner = state.inner.lock().unwrap();
+            let Some(live) = inner.live.get_mut(&identity) else {
+                break;
+            };
+            if live.generation != generation {
+                break;
+            }
+            live.last_seen = Instant::now();
+            if kind == "hb"
+                && let Some(record) = inner.records.get_mut(&identity)
+            {
+                record["last_seen"] = json!(crate::now() as u64);
+            }
+        }
+        match kind {
+            "hb" => {}
+            "http_response" | "http_response_start" => {
+                let id = text_field(&data, "req_id");
+                let target = {
+                    let mut inner = state.inner.lock().unwrap();
+                    inner
+                        .pending
+                        .get_mut(id)
+                        .filter(|p| p.owner == identity && p.generation == generation)
+                        .map(|p| (p.head.take(), p.body.clone()))
+                };
+                if let Some((head, body)) = target {
+                    if let Some(head) = head {
+                        // A legacy response may contain 16 MiB base64. The HTTP
+                        // waiter only needs its status/headers, never a body copy.
+                        let _ =
+                            head.send(json!({"status":data["status"],"headers":data["headers"]}));
+                    }
+                    if kind == "http_response" {
+                        match B64.decode(text_field(&data, "body_b64")) {
+                            Ok(bytes) if bytes.len() <= V1_LIMIT => {
+                                let _ = body.send(Ok(bytes.into())).await;
+                            }
+                            _ => {
+                                let _ = body
+                                    .send(Err(io::Error::other(
+                                        "Invalid or oversized legacy response",
+                                    )))
+                                    .await;
+                            }
+                        }
+                        state.inner.lock().unwrap().pending.remove(id);
+                    }
+                }
+            }
+            "http_response_chunk" => {
+                let id = text_field(&data, "req_id");
+                let target = state
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .pending
+                    .get(id)
+                    .filter(|p| p.owner == identity && p.generation == generation)
+                    .map(|p| p.body.clone());
+                if let Some(body) = target {
+                    if let Ok(bytes) = B64.decode(text_field(&data, "body_b64"))
+                        && bytes.len() <= CHUNK
+                        && tokio::time::timeout(REQUEST_TIMEOUT, body.send(Ok(bytes.into())))
+                            .await
+                            .is_ok_and(|r| r.is_ok())
+                    {
+                        continue;
+                    }
+                    if let Some(pending) = state.inner.lock().unwrap().pending.remove(id) {
+                        *pending.error.lock().unwrap() =
+                            Some("Invalid or stalled forwarded response".to_owned());
+                    }
+                    let _ = tx.try_send(json!({"type":"http_cancel","req_id":id}));
+                }
+            }
+            "http_response_end" => {
+                let id = text_field(&data, "req_id");
+                let mut inner = state.inner.lock().unwrap();
+                if inner
+                    .pending
+                    .get(id)
+                    .is_some_and(|p| p.owner == identity && p.generation == generation)
+                    && let Some(pending) = inner.pending.remove(id)
+                    && let Some(error) = data["error"].as_str()
+                {
+                    *pending.error.lock().unwrap() = Some(error.to_owned());
+                }
+            }
+            "ws_open_ack" | "ws_data" | "ws_closed" => {
+                let id = text_field(&data, "tunnel_id");
+                let target = {
+                    let mut inner = state.inner.lock().unwrap();
+                    inner
+                        .tunnels
+                        .get_mut(id)
+                        .filter(|p| p.owner == identity && p.generation == generation)
+                        .map(|t| {
+                            (
+                                if kind == "ws_open_ack" {
+                                    t.open.take()
+                                } else {
+                                    None
+                                },
+                                t.tx.clone(),
+                            )
+                        })
+                };
+                if let Some((open, out)) = target {
+                    if let Some(open) = open {
+                        let _ = open.send(data["ok"].as_bool().unwrap_or(false));
+                    }
+                    if kind == "ws_open_ack" && !data["ok"].as_bool().unwrap_or(false) {
+                        state.inner.lock().unwrap().tunnels.remove(id);
+                    }
+                    if kind == "ws_closed" {
+                        state.inner.lock().unwrap().tunnels.remove(id);
+                    }
+                    if kind == "ws_data"
+                        && let Some(message) = decode_browser_message(&data)
+                        && out.try_send(message).is_err()
+                    {
+                        state.inner.lock().unwrap().tunnels.remove(id);
+                        let _ = tx.try_send(json!({"type":"ws_close","tunnel_id":id}));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    {
+        let mut inner = state.inner.lock().unwrap();
+        if inner
+            .live
+            .get(&identity)
+            .is_some_and(|l| l.generation == generation)
+        {
+            inner.live.remove(&identity);
+            if let Some(record) = inner.records.get_mut(&identity) {
+                record["online"] = json!(false);
+                record["last_seen"] = json!(crate::now() as u64);
+            }
+        }
+        inner.pending.retain(|_, p| {
+            if p.owner == identity && p.generation == generation {
+                *p.error.lock().unwrap() = Some("Forward client disconnected".to_owned());
+                false
+            } else {
+                true
+            }
+        });
+        inner
+            .tunnels
+            .retain(|_, p| p.owner != identity || p.generation != generation);
+    }
+    writer.abort();
+}
+
+async fn proxy_http(
+    State(state): State<Shared>,
+    Path(params): Path<HashMap<String, String>>,
+    OriginalUri(uri): OriginalUri,
+    request: Request<Body>,
+) -> Response {
+    if !matches!(
+        *request.method(),
+        axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS
+    ) && !same_origin(request.headers())
+    {
+        return proxy_error(StatusCode::FORBIDDEN, "Cross-origin request denied");
+    }
+    let id = params.get("client_id").map(String::as_str).unwrap_or("");
+    let live = {
+        let inner = state.inner.lock().unwrap();
+        if inner.pending.values().filter(|p| p.owner == id).count() >= MAX_PENDING {
+            return proxy_error(StatusCode::TOO_MANY_REQUESTS, "Too many forwarded requests");
+        }
+        if inner.live.get(id).is_some_and(|live| !live.streaming)
+            && inner
+                .pending
+                .values()
+                .filter(|p| p.owner == id && !p.streaming)
+                .count()
+                >= MAX_LEGACY_PENDING
+        {
+            return proxy_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Legacy clients are limited to two concurrent requests",
+            );
+        }
+        inner
+            .live
+            .get(id)
+            .filter(|l| l.last_seen.elapsed() < IDLE)
+            .cloned()
+    };
+    let Some(live) = live else {
+        return proxy_error(StatusCode::SERVICE_UNAVAILABLE, "Client offline");
+    };
+    let prefix = format!("/winmng/{id}/web");
+    let path = uri.path().strip_prefix(&prefix).unwrap_or("/");
+    let path = if path.is_empty() { "/" } else { path };
+    let path = format!(
+        "{path}{}",
+        uri.query().map(|q| format!("?{q}")).unwrap_or_default()
+    );
+    let req_id = crate::random_id();
+    let (head_tx, head_rx) = oneshot::channel();
+    let (body_tx, body_rx) = mpsc::channel(8);
+    let terminal_error = Arc::new(Mutex::new(None));
+    {
+        let mut inner = state.inner.lock().unwrap();
+        if inner.pending.values().filter(|p| p.owner == id).count() >= MAX_PENDING {
+            return proxy_error(StatusCode::TOO_MANY_REQUESTS, "Too many forwarded requests");
+        }
+        if !live.streaming
+            && inner
+                .pending
+                .values()
+                .filter(|p| p.owner == id && !p.streaming)
+                .count()
+                >= MAX_LEGACY_PENDING
+        {
+            return proxy_error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Legacy clients are limited to two concurrent requests",
+            );
+        }
+        inner.pending.insert(
+            req_id.clone(),
+            Pending {
+                owner: id.to_owned(),
+                generation: live.generation.clone(),
+                head: Some(head_tx),
+                body: body_tx,
+                error: terminal_error.clone(),
+                streaming: live.streaming,
+            },
+        );
+    }
+    let mut guard = PendingGuard {
+        state: state.clone(),
+        id: req_id.clone(),
+        wire: live.tx.clone(),
+        upload: None,
+    };
+    let result=async {
+        let (parts,body)=request.into_parts();
+        let mut upload_done=None;
+        let mut payload=json!({"type":"http_request","req_id":req_id,"method":parts.method.as_str(),"path":path,"headers":request_headers(&parts.headers,live.streaming)});
+        if live.streaming {
+            payload["stream"]=json!(true);
+            send_wire(&live.tx,payload).await?;
+            // Pump the request concurrently: a local endpoint may respond while
+            // consuming an upload (e.g. a streamed echo or an early rejection).
+            let upload_wire=live.tx.clone();let upload_id=req_id.clone();
+            let (done_tx,done_rx)=oneshot::channel();upload_done=Some(done_rx);
+            let upload=tokio::spawn(async move {
+                let result=async {
+                    let mut body=body.into_data_stream();
+                    while let Some(bytes)=tokio::time::timeout(Duration::from_secs(120),body.next()).await.map_err(|_|proxy_error(StatusCode::REQUEST_TIMEOUT,"Upload stalled"))? {
+                        let bytes=bytes.map_err(|e|proxy_error(StatusCode::BAD_REQUEST,e))?;
+                        for bytes in bytes.chunks(CHUNK) { send_wire(&upload_wire,json!({"type":"http_request_chunk","req_id":upload_id,"body_b64":B64.encode(bytes)})).await?; }
+                    }
+                    send_wire(&upload_wire,json!({"type":"http_request_end","req_id":upload_id})).await
+                }.await;
+                let _=done_tx.send(result.is_ok());
+                if result.is_err(){let _=upload_wire.try_send(json!({"type":"http_cancel","req_id":upload_id}));}
+            });
+            guard.upload=Some(upload.abort_handle());
+        } else {
+            let bytes=axum::body::to_bytes(body,V1_LIMIT).await.map_err(|_|proxy_error(StatusCode::PAYLOAD_TOO_LARGE,"Legacy client supports at most 16 MiB; upgrade client for streaming"))?;
+            payload["body_b64"]=json!(B64.encode(bytes));
+            send_wire(&live.tx,payload).await?;
+        }
+        let mut head_rx=head_rx;
+        let head=if let Some(done)=upload_done {
+            tokio::select! {
+                head=&mut head_rx=>head.map_err(|_|proxy_error(StatusCode::BAD_GATEWAY,"Client disconnected"))?,
+                result=done=>{
+                    if result!=Ok(true){return Err(proxy_error(StatusCode::BAD_REQUEST,"Upload interrupted"));}
+                    tokio::time::timeout(REQUEST_TIMEOUT,head_rx).await.map_err(|_|proxy_error(StatusCode::GATEWAY_TIMEOUT,"Client timeout"))?
+                        .map_err(|_|proxy_error(StatusCode::BAD_GATEWAY,"Client disconnected"))?
+                }
+            }
+        }else{
+            tokio::time::timeout(REQUEST_TIMEOUT,head_rx).await.map_err(|_|proxy_error(StatusCode::GATEWAY_TIMEOUT,"Client timeout"))?
+                .map_err(|_|proxy_error(StatusCode::BAD_GATEWAY,"Client disconnected"))?
+        };
+        let mut status=StatusCode::from_u16(head["status"].as_u64().unwrap_or(502) as u16).unwrap_or(StatusCode::BAD_GATEWAY);
+        let pairs=header_pairs(&head["headers"]);
+        let content_type=pairs.iter().find(|(k,_)|k.eq_ignore_ascii_case("content-type")).map(|(_,v)|v.as_str()).unwrap_or("");
+        let is_html=content_type.to_ascii_lowercase().contains("text/html");
+        let mut response=Response::new(response_body(body_rx,guard,terminal_error));
+        if is_html {
+            let bytes=axum::body::to_bytes(std::mem::replace(response.body_mut(),Body::empty()),HTML_LIMIT).await
+                .map_err(|_|proxy_error(StatusCode::BAD_GATEWAY,"HTML response exceeds 4 MiB rewrite limit"))?;
+            *response.body_mut()=Body::from(rewrite_html(id,&String::from_utf8_lossy(&bytes)));
+        }
+        for (name,value) in pairs {
+            if hop_header(&name) || (is_html && name.eq_ignore_ascii_case("content-encoding")) { continue; }
+            let value=if name.eq_ignore_ascii_case("location") { rewrite_location(id,&value) }
+                else if name.eq_ignore_ascii_case("set-cookie") { rewrite_cookie(id,&value) }
+                else if is_html && name.eq_ignore_ascii_case("content-type") { "text/html; charset=utf-8".to_owned() }
+                else { value };
+            if let (Ok(name),Ok(value))=(HeaderName::try_from(name),HeaderValue::from_bytes(value.as_bytes())) { response.headers_mut().append(name,value); }
+        }
+        // Preserve HEAD semantics while still consuming peer data through cleanup.
+        if parts.method==axum::http::Method::HEAD { *response.body_mut()=Body::empty(); }
+        if status==StatusCode::SWITCHING_PROTOCOLS { status=StatusCode::BAD_GATEWAY; }
+        *response.status_mut()=status;
+        Ok(response)
+    }.await;
+    if result.is_err() {
+        state.inner.lock().unwrap().pending.remove(&req_id);
+        let _ = live
+            .tx
+            .try_send(json!({"type":"http_cancel","req_id":req_id}));
+    }
+    result.unwrap_or_else(|response| response)
+}
+async fn send_wire(tx: &Wire, value: Value) -> Result<(), Response> {
+    tokio::time::timeout(REQUEST_TIMEOUT, tx.send(value))
+        .await
+        .map_err(|_| proxy_error(StatusCode::GATEWAY_TIMEOUT, "Forwarding queue timeout"))?
+        .map_err(|_| proxy_error(StatusCode::BAD_GATEWAY, "Client disconnected"))
+}
+async fn browser_upgrade(
+    State(state): State<Shared>,
+    Path(params): Path<HashMap<String, String>>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !same_origin(&headers) {
+        return proxy_error(StatusCode::FORBIDDEN, "Cross-origin WebSocket denied");
+    }
+    let id = params.get("client_id").cloned().unwrap_or_default();
+    let path = params.get("path").cloned().unwrap_or_default();
+    if !matches!(path.as_str(), "shell" | "metrics" | "rdp") {
+        return proxy_error(StatusCode::NOT_FOUND, "Unknown WebSocket endpoint");
+    }
+    let live = {
+        let inner = state.inner.lock().unwrap();
+        if inner.tunnels.values().filter(|t| t.owner == id).count() >= MAX_TUNNELS {
+            return proxy_error(StatusCode::TOO_MANY_REQUESTS, "Too many WebSocket tunnels");
+        }
+        inner
+            .live
+            .get(&id)
+            .filter(|l| l.last_seen.elapsed() < IDLE)
+            .cloned()
+    };
+    let Some(live) = live else {
+        return proxy_error(StatusCode::SERVICE_UNAVAILABLE, "Client offline");
+    };
+    let target = format!(
+        "/ws/{path}{}",
+        uri.query().map(|q| format!("?{q}")).unwrap_or_default()
+    );
+    ws.read_buffer_size(16 * 1024)
+        .write_buffer_size(16 * 1024)
+        .max_message_size(V1_LIMIT)
+        .on_upgrade(move |socket| browser_tunnel(socket, state, id, live, target, headers))
+}
+async fn browser_tunnel(
+    socket: WebSocket,
+    state: Shared,
+    id: String,
+    live: Live,
+    target: String,
+    headers: HeaderMap,
+) {
+    let tunnel_id = crate::random_id();
+    let (open_tx, open_rx) = oneshot::channel();
+    let (tx, mut rx) = mpsc::channel(8);
+    {
+        let mut inner = state.inner.lock().unwrap();
+        if inner.tunnels.values().filter(|t| t.owner == id).count() >= MAX_TUNNELS {
+            return;
+        }
+        inner.tunnels.insert(
+            tunnel_id.clone(),
+            Tunnel {
+                owner: id,
+                generation: live.generation,
+                open: Some(open_tx),
+                tx,
+            },
+        );
+    }
+    let mut socket = socket;
+    let connected=send_wire(&live.tx,json!({"type":"ws_open","tunnel_id":tunnel_id,"path":target,"headers":request_headers(&headers,false)})).await.is_ok()
+        && tokio::time::timeout(Duration::from_secs(10),open_rx).await.is_ok_and(|r|r.unwrap_or(false));
+    if connected {
+        loop {
+            tokio::select! {
+                outgoing=rx.recv()=>match outgoing { Some(msg)=>if !tokio::time::timeout(REQUEST_TIMEOUT,socket.send(msg)).await.is_ok_and(|r|r.is_ok()){break;},None=>break },
+                incoming=socket.recv()=>match incoming {
+                    Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,
+                    Some(Ok(msg))=>if let Some(payload)=encode_browser_message(&tunnel_id,msg)&& send_wire(&live.tx,payload).await.is_err(){break;},
+                }
+            }
+        }
+    }
+    state.inner.lock().unwrap().tunnels.remove(&tunnel_id);
+    let _ = live
+        .tx
+        .try_send(json!({"type":"ws_close","tunnel_id":tunnel_id}));
+    let _ = socket.close().await;
+}
+fn encode_browser_message(id: &str, message: Message) -> Option<Value> {
+    match message {
+        Message::Binary(b) => {
+            Some(json!({"type":"ws_data","tunnel_id":id,"kind":"binary","body_b64":B64.encode(b)}))
+        }
+        Message::Text(t) => {
+            Some(json!({"type":"ws_data","tunnel_id":id,"kind":"text","text":t.as_str()}))
+        }
+        _ => None,
+    }
+}
+fn decode_browser_message(data: &Value) -> Option<Message> {
+    if data["kind"] == "binary" {
+        B64.decode(text_field(data, "body_b64"))
+            .ok()
+            .filter(|b| b.len() <= V1_LIMIT)
+            .map(|b| Message::Binary(b.into()))
+    } else {
+        Some(Message::Text(text_field(data, "text").to_owned().into()))
+    }
+}
+
+fn rewrite_location(id: &str, location: &str) -> String {
+    if location.starts_with('/') && !location.starts_with("//") && !location.starts_with("/winmng/")
+    {
+        format!("/winmng/{id}/web{location}")
+    } else {
+        location.to_owned()
+    }
+}
+fn rewrite_cookie(id: &str, cookie: &str) -> String {
+    // A client-scoped cookie must cover both /web and /wsp for authenticated WS.
+    let prefix = format!("/winmng/{id}/");
+    let mut output = cookie
+        .split(';')
+        .filter(|piece| {
+            let lower = piece.trim().to_ascii_lowercase();
+            !lower.starts_with("path=") && !lower.starts_with("domain=")
+        })
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("; ");
+    output.push_str("; Path=");
+    output.push_str(&prefix);
+    output
+}
+fn rewrite_html(id: &str, html: &str) -> String {
+    let base = format!("/winmng/{id}/web");
+    let mut output = html.to_owned();
+    // Rewrite document resource attributes; leave protocol-relative external
+    // resources and the client's existing buildWsUrl('/ws/...') intact.
+    for attr in [
+        "href=\"",
+        "href='",
+        "src=\"",
+        "src='",
+        "action=\"",
+        "action='",
+    ] {
+        output = rewrite_prefix(&output, &format!("{attr}/"), &format!("{attr}{base}/"));
+    }
+    for pattern in ["url(/", "url(\"/", "url('/"] {
+        let replacement = format!("{}{base}/", &pattern[..pattern.len() - 1]);
+        output = rewrite_prefix(&output, pattern, &replacement);
+    }
+    // Existing scripts assign download links and iframe URLs directly.
+    for quote in ['\'', '\"', '`'] {
+        for root in [
+            "api/",
+            "static/",
+            "module_gui/",
+            "app_modules",
+            "monitor",
+            "file_manager",
+            "shell",
+            "login",
+            "logout",
+        ] {
+            output = output.replace(&format!("{quote}/{root}"), &format!("{quote}{base}/{root}"));
+        }
+    }
+    let bootstrap = URL_BOOTSTRAP.replace("__CLIENT__", id);
+    if let Some(pos) = output.find('>').filter(|_| {
+        output
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("<head")
+    }) {
+        output.insert_str(pos + 1, &bootstrap);
+    } else if let Some(head) = output.to_ascii_lowercase().find("<head") {
+        if let Some(end) = output[head..].find('>') {
+            output.insert_str(head + end + 1, &bootstrap);
+        }
+    } else {
+        output.insert_str(0, &bootstrap);
+    }
+    output
+}
+fn rewrite_prefix(source: &str, needle: &str, replacement: &str) -> String {
+    let mut result = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(pos) = rest.find(needle) {
+        result.push_str(&rest[..pos]);
+        let after = &rest[pos + needle.len()..];
+        if after.starts_with('/') || after.starts_with("winmng/") {
+            result.push_str(needle);
+        } else {
+            result.push_str(replacement);
+        }
+        rest = after;
+    }
+    result.push_str(rest);
+    result
+}
+const URL_BOOTSTRAP: &str = r#"<script>(function(){'use strict';const base='/winmng/__CLIENT__/web',wsp='/winmng/__CLIENT__/wsp';function route(value,ws){if(typeof value!=='string')return value;try{const u=new URL(value,location.href);if(u.host!==location.host||u.pathname.startsWith('/winmng/'))return value;return(ws?wsp:base)+u.pathname+u.search+u.hash;}catch(_){}return value;}const fetch0=window.fetch;window.fetch=function(input,init){if(typeof input==='string'||input instanceof URL)input=route(String(input),false);else if(input instanceof Request)input=new Request(new URL(route(input.url,false),location.href),input);return fetch0.call(this,input,init);};const open0=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(method,url,...rest){return open0.call(this,method,route(String(url),false),...rest);};const WS=window.WebSocket;window.WebSocket=new Proxy(WS,{construct(target,args){let value=String(args[0]);try{const u=new URL(value,location.href);if(u.host===location.host&&!u.pathname.startsWith('/winmng/')){u.pathname=wsp+u.pathname;value=u.href;}}catch(_){}args[0]=value;return Reflect.construct(target,args);}});document.addEventListener('click',function(event){const a=event.target.closest&&event.target.closest('a[href]');if(a)a.setAttribute('href',route(a.getAttribute('href'),false));},true);})();</script>"#;
+
+async fn home(
+    State(state): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Html<String> {
+    let q = query
+        .get("q")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut rows = {
+        let inner = state.inner.lock().unwrap();
+        inner
+            .records
+            .iter()
+            .filter(|(id, _)| q.is_empty() || id.to_ascii_lowercase().contains(&q))
+            .map(|(id, record)| {
+                (
+                    id.clone(),
+                    inner
+                        .live
+                        .get(id)
+                        .is_some_and(|l| l.last_seen.elapsed() < IDLE),
+                    record["last_seen"].as_u64().unwrap_or(0),
+                    record["meta"]["port"].as_u64().unwrap_or(80),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let env = minijinja::Environment::new();
+    Html(
+        env.render_str(HOME_HTML, minijinja::context! {q=>q,rows=>rows})
+            .unwrap_or_else(|e| format!("Template error: {e}")),
+    )
+}
+const HOME_HTML: &str = r#"<html><head><meta charset="utf-8"><title>svtwinmng</title>
+<style>body{font-family:system-ui,Segoe UI,Arial,sans-serif;background:#0f0f0f;color:#eee;margin:20px;}input,button{padding:8px 10px;border-radius:8px;border:1px solid #333;background:#1a1a1a;color:#eee;}a{color:#7aa2ff;text-decoration:none;}table{width:100%;border-collapse:collapse;margin-top:12px;}th,td{padding:10px;border-bottom:1px solid #222;font-size:14px;}.on{color:#28a745;font-weight:700;}.off{color:#888;font-weight:700;}.mono{font-family:ui-monospace,Consolas,monospace;font-size:13px;}</style></head><body>
+<h2>svtwinmng</h2><form method="get" action="/" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input name="q" placeholder="Search id (partial ok)..." value="{{q|escape}}" style="min-width:280px;"><button type="submit">Search</button><a href="/">Clear</a></form>
+<table><thead><tr><th>ID</th><th>Status</th><th>Last seen</th><th>Open</th></tr></thead><tbody>{% for cid,online,last_seen,port in rows %}<tr><td class="mono">{{cid|escape}}</td><td>{% if online %}<span class="on">ONLINE</span>{% else %}<span class="off">OFFLINE</span>{% endif %}</td><td class="mono">{{last_seen}}</td><td><a href="/winmng/{{cid}}/web/">/winmng/{{cid}}/web/</a></td></tr>{% endfor %}</tbody></table></body></html>"#;
+
+// Outbound manager connection -------------------------------------------------
+fn control_url(server: &str) -> String {
+    let s = server.trim().trim_end_matches('/');
+    let s = if let Some(s) = s.strip_prefix("https://") {
+        format!("wss://{s}")
+    } else if let Some(s) = s.strip_prefix("http://") {
+        format!("ws://{s}")
+    } else if s.starts_with("ws://") || s.starts_with("wss://") {
+        s.to_owned()
+    } else {
+        format!("ws://{s}")
+    };
+    format!("{s}/winmng/ws")
+}
+pub async fn start_client(server: String, local_addr: SocketAddr, root: PathBuf) {
+    let local_addr = local_endpoint(local_addr);
+    let path = root.join("winmng_client_id.txt");
+    let id = tokio::fs::read_to_string(&path)
+        .await
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| valid_id(s))
+        .unwrap_or_else(crate::random_id);
+    if let Err(e) = tokio::fs::write(path, &id).await {
+        eprintln!("[Forward] cannot persist client id: {e}");
+        return;
+    }
+    let http = match reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .pool_max_idle_per_host(4)
+        .connect_timeout(Duration::from_secs(8))
+        .build()
+    {
+        Ok(client) => client,
+        Err(e) => {
+            eprintln!("[Forward] HTTP client: {e}");
+            return;
+        }
+    };
+    let url = control_url(&server);
+    println!("[Forward] server={server} id={id}");
+    let mut delay = 3;
+    loop {
+        match client_connection(&url, &id, local_addr, http.clone()).await {
+            Ok(()) => delay = 3,
+            Err(e) => eprintln!("[Forward] reconnect in {delay}s: {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(delay)).await;
+        delay = (delay * 2).min(30);
+    }
+}
+async fn client_connection(
+    url: &str,
+    id: &str,
+    local_addr: SocketAddr,
+    http: reqwest::Client,
+) -> Result<(), String> {
+    let (socket, _) = tokio::time::timeout(
+        Duration::from_secs(10),
+        connect_async_with_config(url, Some(websocket_config()), true),
+    )
+    .await
+    .map_err(|_| "Relay connection timeout".to_owned())?
+    .map_err(|e| e.to_string())?;
+    let (mut sink, mut source) = socket.split();
+    let (tx, mut rx) = mpsc::channel::<Value>(8);
+    let mut writer = tokio::spawn(async move {
+        while let Some(value) = rx.recv().await {
+            if !tokio::time::timeout(
+                REQUEST_TIMEOUT,
+                sink.send(ClientMessage::Text(value.to_string().into())),
+            )
+            .await
+            .is_ok_and(|r| r.is_ok())
+            {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    let _writer_guard = AbortOnDrop(writer.abort_handle());
+    tx.send(json!({"type":"hello","id":id,"port":local_addr.port(),"addr":local_addr.ip().to_string(),"stream":true}))
+        .await
+        .map_err(|e| e.to_string())?;
+    let permits = Arc::new(Semaphore::new(MAX_PENDING));
+    let mut jobs = JoinSet::new();
+    let mut requests: HashMap<String, ByteTx> = HashMap::new();
+    let mut request_jobs: HashMap<String, tokio::task::AbortHandle> = HashMap::new();
+    let legacy_permits = Arc::new(Semaphore::new(MAX_LEGACY_PENDING));
+    let mut tunnels: HashMap<String, mpsc::Sender<ClientMessage>> = HashMap::new();
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
+    let mut streaming = false;
+    loop {
+        tokio::select! {
+            _=&mut writer=>break,
+            _=heartbeat.tick()=>{if tx.send(json!({"type":"hb","id":id})).await.is_err(){break;}},
+            result=jobs.join_next(),if !jobs.is_empty()=>{
+                if let Some(Ok((key,is_tunnel)))=result{if is_tunnel{tunnels.remove(&key);}else{requests.remove(&key);request_jobs.remove(&key);}}
+            },
+            message=source.next()=>{
+                let message=match message {Some(Ok(ClientMessage::Text(t)))=>t,Some(Ok(ClientMessage::Ping(_)|ClientMessage::Pong(_)))=>continue,_=>break};
+                let Ok(data)=serde_json::from_str::<Value>(&message)else{continue};
+                match text_field(&data,"type") {
+                    "hello_ack"=>streaming=data["stream"].as_bool().unwrap_or(false),
+                    "http_request"=>{
+                        let key=text_field(&data,"req_id").to_owned();
+                        if !valid_id(&key)||request_jobs.contains_key(&key){continue;}
+                        let Ok(permit)=permits.clone().try_acquire_owned()else{let _=tx.send(error_payload(&key,503,"Too many concurrent requests")).await;continue;};
+                        let is_streamed=data["stream"].as_bool().unwrap_or(false);
+                        let legacy_permit=if is_streamed{None}else{match legacy_permits.clone().try_acquire_owned(){Ok(p)=>Some(p),Err(_)=>{let _=tx.send(error_payload(&key,503,"Too many legacy requests")).await;continue;}}};
+                        let (body_tx,body_rx)=mpsc::channel(8);
+                        let body=if is_streamed {requests.insert(key.clone(),body_tx);channel_body(body_rx)} else {
+                            let Ok(bytes)=B64.decode(text_field(&data,"body_b64"))else{let _=tx.send(error_payload(&key,400,"Invalid request body encoding")).await;continue;};
+                            if bytes.len()>V1_LIMIT {let _=tx.send(error_payload(&key,413,"Legacy request too large")).await;continue;}
+                            Body::from(bytes)
+                        };
+                        let out=tx.clone();let client=http.clone();
+                        let job_key=key.clone();
+                        let handle=jobs.spawn(async move {let _permit=permit;let _legacy_permit=legacy_permit;forward_http(client,local_addr,data,body,out,streaming).await;(key,false)});
+                        request_jobs.insert(job_key,handle);
+                    },
+                    "http_request_chunk"=>{
+                        let key=text_field(&data,"req_id");
+                        if let Some(input)=requests.get(key){
+                            if let Ok(bytes)=B64.decode(text_field(&data,"body_b64"))&& bytes.len()<=CHUNK && tokio::time::timeout(REQUEST_TIMEOUT,input.send(Ok(bytes.into()))).await.is_ok_and(|r|r.is_ok()){continue;}
+                            requests.remove(key);
+                            if let Some(job)=request_jobs.remove(key){job.abort();}
+                            let _=tx.send(error_payload(key,400,"Invalid or stalled streamed upload")).await;
+                        }
+                    },
+                    "http_request_end"=>{requests.remove(text_field(&data,"req_id"));},
+                    "http_cancel"=>{let key=text_field(&data,"req_id");requests.remove(key);if let Some(job)=request_jobs.remove(key){job.abort();}},
+                    "ws_open"=>{
+                        let key=text_field(&data,"tunnel_id").to_owned();
+                        if !valid_id(&key)||tunnels.contains_key(&key){continue;}
+                        if tunnels.len()>=MAX_TUNNELS {let _=tx.send(json!({"type":"ws_open_ack","tunnel_id":key,"ok":false,"error":"Too many tunnels"})).await;continue;}
+                        let (input,receiver)=mpsc::channel(8);tunnels.insert(key.clone(),input);
+                        let out=tx.clone();
+                        jobs.spawn(async move {forward_websocket(local_addr,data,receiver,out).await;(key,true)});
+                    },
+                    "ws_data"=>{
+                        let key=text_field(&data,"tunnel_id");
+                        if let Some(tunnel)=tunnels.get(key){
+                            let message=match decode_browser_message(&data){Some(Message::Text(t))=>Some(ClientMessage::Text(t.as_str().to_owned().into())),Some(Message::Binary(b))=>Some(ClientMessage::Binary(b)),_=>None};
+                            if let Some(message)=message&& tunnel.try_send(message).is_err(){tunnels.remove(key);}
+                        }
+                    },
+                    "ws_close"=>{tunnels.remove(text_field(&data,"tunnel_id"));},
+                    _=>{},
+                }
+            }
+        }
+    }
+    jobs.abort_all();
+    writer.abort();
+    Err("Relay disconnected".to_owned())
+}
+fn error_payload(id: &str, status: u16, message: &str) -> Value {
+    json!({"type":"http_response","req_id":id,"status":status,"headers":{"Content-Type":"text/plain; charset=utf-8"},"body_b64":B64.encode(message)})
+}
+async fn forward_http(
+    client: reqwest::Client,
+    local_addr: SocketAddr,
+    data: Value,
+    body: Body,
+    out: Wire,
+    streaming: bool,
+) {
+    let key = text_field(&data, "req_id");
+    let mut response_started = false;
+    let result=async {
+        let path=text_field(&data,"path");
+        if !path.starts_with('/') || path.starts_with("//") {return Err("Invalid local request path".to_owned());}
+        let method=reqwest::Method::from_bytes(text_field(&data,"method").as_bytes()).map_err(|e|e.to_string())?;
+        let mut request=client.request(method,format!("http://{local_addr}{path}"));
+        for (name,value) in header_pairs(&data["headers"]) {
+            if hop_header(&name)||name.eq_ignore_ascii_case("accept-encoding"){continue;}
+            let value=if name.eq_ignore_ascii_case("origin"){format!("http://{local_addr}")}else{value};
+            request=request.header(name,HeaderValue::from_bytes(value.as_bytes()).map_err(|e|e.to_string())?);
+        }
+        let activity=Arc::new(Mutex::new(Instant::now()));
+        let body_activity=activity.clone();
+        let body=stream::unfold((body.into_data_stream(),body_activity),|(mut body,activity)|async move {
+            let bytes=body.next().await?;
+            *activity.lock().unwrap()=Instant::now();
+            Some((bytes,(body,activity)))
+        });
+        request=request.header("Accept-Encoding","identity").body(reqwest::Body::wrap_stream(body));
+        let response=request.send();tokio::pin!(response);
+        let mut timer=tokio::time::interval(Duration::from_secs(5));
+        let response=loop {
+            tokio::select! {
+                response=&mut response=>break response.map_err(|e|e.to_string())?,
+                _=timer.tick()=>if activity.lock().unwrap().elapsed()>Duration::from_secs(120){return Err("Local HTTP request stalled".to_owned());}
+            }
+        };
+        let status=response.status().as_u16();
+        if streaming {
+            out.send(json!({"type":"http_response_start","req_id":key,"status":status,"headers":headers_value(response.headers())})).await.map_err(|e|e.to_string())?;
+            response_started=true;
+            let mut chunks=response.bytes_stream();
+            while let Some(bytes)=tokio::time::timeout(Duration::from_secs(120),chunks.next()).await.map_err(|_|"Local response stalled".to_owned())? {
+                let bytes=bytes.map_err(|e|e.to_string())?;
+                for bytes in bytes.chunks(CHUNK){out.send(json!({"type":"http_response_chunk","req_id":key,"body_b64":B64.encode(bytes)})).await.map_err(|e|e.to_string())?;}
+            }
+            out.send(json!({"type":"http_response_end","req_id":key})).await.map_err(|e|e.to_string())?;
+        } else {
+            let headers:HashMap<_,_>=header_pairs(&headers_value(response.headers())).into_iter().collect();
+            let mut buffer=Vec::new();let mut chunks=response.bytes_stream();
+            while let Some(bytes)=chunks.next().await {let bytes=bytes.map_err(|e|e.to_string())?;if buffer.len()+bytes.len()>V1_LIMIT{return Err("Legacy response too large; upgrade relay".to_owned());}buffer.extend_from_slice(&bytes);}
+            out.send(json!({"type":"http_response","req_id":key,"status":status,"headers":headers,"body_b64":B64.encode(buffer)})).await.map_err(|e|e.to_string())?;
+        }
+        Ok::<_,String>(())
+    }.await;
+    if let Err(error) = result {
+        if !response_started {
+            let _ = out.send(error_payload(key, 502, &error)).await;
+        }
+        let _ = out
+            .send(json!({"type":"http_response_end","req_id":key,"error":error}))
+            .await;
+    }
+}
+async fn forward_websocket(
+    local_addr: SocketAddr,
+    data: Value,
+    mut input: mpsc::Receiver<ClientMessage>,
+    out: Wire,
+) {
+    let key = text_field(&data, "tunnel_id");
+    let result=async {
+        let path=text_field(&data,"path");
+        if !path.starts_with("/ws/"){return Err("Invalid local WebSocket path".to_owned());}
+        let mut request=format!("ws://{local_addr}{path}").into_client_request().map_err(|e|e.to_string())?;
+        for (name,value) in header_pairs(&data["headers"]) {
+            // Handshake headers are generated locally. Auth, cookies and selected
+            // subprotocol are the browser's original values.
+            if hop_header(&name)||name.to_ascii_lowercase().starts_with("sec-websocket-"){continue;}
+            let value=if name.eq_ignore_ascii_case("origin"){format!("http://{local_addr}")}else{value};
+            if let (Ok(name),Ok(value))=(HeaderName::try_from(name),HeaderValue::from_bytes(value.as_bytes())){request.headers_mut().insert(name,value);}
+        }
+        let (mut socket,_)=tokio::time::timeout(Duration::from_secs(8),connect_async_with_config(request,Some(websocket_config()),true)).await.map_err(|_|"Local WS timeout".to_owned())?.map_err(|e|e.to_string())?;
+        out.send(json!({"type":"ws_open_ack","tunnel_id":key,"ok":true})).await.map_err(|e|e.to_string())?;
+        loop {
+            tokio::select! {
+                message=input.recv()=>match message{Some(message)=>socket.send(message).await.map_err(|e|e.to_string())?,None=>break},
+                message=socket.next()=>match message{
+                    Some(Ok(ClientMessage::Text(t)))=>out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"text","text":t.as_str()})).await.map_err(|e|e.to_string())?,
+                    Some(Ok(ClientMessage::Binary(b)))=>out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"binary","body_b64":B64.encode(b)})).await.map_err(|e|e.to_string())?,
+                    Some(Ok(ClientMessage::Ping(_)|ClientMessage::Pong(_)))=>{},
+                    _=>break,
+                }
+            }
+        }
+        let _=socket.close(None).await;
+        Ok::<_,String>(())
+    }.await;
+    if let Err(error) = result {
+        let _ = out
+            .send(json!({"type":"ws_open_ack","tunnel_id":key,"ok":false,"error":error}))
+            .await;
+    }
+    let _ = out.send(json!({"type":"ws_closed","tunnel_id":key})).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn invalid_upload_encoding_is_rejected_before_reaching_local_server() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let relay_addr = listener.local_addr().unwrap();
+        let (verdict_tx, verdict_rx) = oneshot::channel();
+        let verdict = Arc::new(Mutex::new(Some(verdict_tx)));
+        let app=Router::new().route("/winmng/ws",get(move|ws:WebSocketUpgrade|{
+            let verdict=verdict.clone();async move{ws.on_upgrade(move|mut ws|async move{
+                let _=ws.recv().await;
+                ws.send(Message::Text(json!({"type":"hello_ack","stream":true}).to_string().into())).await.unwrap();
+                ws.send(Message::Text(json!({"type":"http_request","req_id":"bad-body","method":"POST","path":"/api/files/upload","body_b64":"invalid%%%"}).to_string().into())).await.unwrap();
+                while let Some(Ok(Message::Text(text)))=ws.recv().await {
+                    let message:Value=serde_json::from_str(&text).unwrap();
+                    if message["type"]=="http_response"&&message["req_id"]=="bad-body"{
+                        if let Some(tx)=verdict.lock().unwrap().take(){let _=tx.send(message["status"].as_u64().unwrap());}
+                        break;
+                    }
+                }
+            })}
+        }));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let forward = tokio::spawn(async move {
+            client_connection(
+                &format!("ws://{relay_addr}/winmng/ws"),
+                "client",
+                "127.0.0.1:1".parse().unwrap(),
+                reqwest::Client::new(),
+            )
+            .await
+        });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), verdict_rx)
+                .await
+                .unwrap()
+                .unwrap(),
+            400
+        );
+        forward.abort();
+        let _ = forward.await;
+        server.abort();
+    }
+    #[test]
+    fn local_bind_addresses_preserve_ipv6_and_specific_interfaces() {
+        assert_eq!(
+            local_endpoint("0.0.0.0:8081".parse().unwrap()).to_string(),
+            "127.0.0.1:8081"
+        );
+        assert_eq!(
+            local_endpoint("[::]:8081".parse().unwrap()).to_string(),
+            "[::1]:8081"
+        );
+        assert_eq!(
+            local_endpoint("[::1]:8081".parse().unwrap()).to_string(),
+            "[::1]:8081"
+        );
+        assert_eq!(
+            local_endpoint("192.168.1.2:8081".parse().unwrap()).to_string(),
+            "192.168.1.2:8081"
+        );
+        let uri = format!(
+            "ws://{}/ws/shell",
+            local_endpoint("[::]:8081".parse().unwrap())
+        );
+        assert!(uri.into_client_request().is_ok());
+    }
+    #[test]
+    fn utf8_headers_and_filenames_survive_wire_encoding() {
+        let mut headers = HeaderMap::new();
+        let filename = "attachment; filename=\"báo cáo tiếng Việt.txt\"";
+        headers.insert(
+            "content-disposition",
+            HeaderValue::from_bytes(filename.as_bytes()).unwrap(),
+        );
+        let pairs = header_pairs(&headers_value(&headers));
+        assert_eq!(
+            pairs,
+            vec![("content-disposition".to_owned(), filename.to_owned())]
+        );
+        assert_eq!(header_pairs(&request_headers(&headers, true)), pairs);
+        let text = "Tiếng Việt: ă â đ ê ô ơ ư 🦀";
+        let encoded = encode_browser_message("test", Message::Text(text.into())).unwrap();
+        assert_eq!(
+            decode_browser_message(&encoded),
+            Some(Message::Text(text.into()))
+        );
+    }
+    #[tokio::test]
+    async fn full_body_queue_preserves_terminal_stream_error() {
+        let state = Arc::new(Relay {
+            inner: Mutex::new(Inner::default()),
+            state_path: PathBuf::new(),
+        });
+        let (wire, _) = mpsc::channel(1);
+        let guard = PendingGuard {
+            state,
+            id: "test".to_owned(),
+            wire,
+            upload: None,
+        };
+        let (input, output) = mpsc::channel(1);
+        input
+            .send(Ok(Bytes::from_static(b"partial")))
+            .await
+            .unwrap();
+        let error = Arc::new(Mutex::new(Some("connection lost".to_owned())));
+        drop(input);
+        let result = axum::body::to_bytes(response_body(output, guard, error), 1024).await;
+        assert!(
+            result.is_err(),
+            "Truncated streams must fail even when terminal error follows a full data queue"
+        );
+    }
+    #[test]
+    fn forwarding_rewrites_resources_and_preserves_ws_helper() {
+        let html = r#"<!doctype html><html><head><link href="/static/style.css"><script src="//cdn/x.js"></script></head><body><a href="/logout">Out</a><script>const ws=buildWsUrl('/ws/shell');fetch(`/api/files/${id}`);xhr.open('POST', '/api/files/upload');const d='/api/files/download';</script></body></html>"#;
+        let html = rewrite_html("abc", html);
+        assert!(html.contains("href=\"/winmng/abc/web/static/style.css\""));
+        assert!(html.contains("src=\"//cdn/x.js\""));
+        assert!(html.contains("buildWsUrl('/ws/shell')"));
+        assert!(html.contains("`/winmng/abc/web/api/files/${id}`"));
+        assert!(!html.contains("/wsp/winmng/"));
+        let navigation = rewrite_html(
+            "abc",
+            "<script>window.location.href = '/app_modules/' + id;location.href='/app_modules';</script>",
+        );
+        assert!(navigation.contains("'/winmng/abc/web/app_modules/' + id"));
+        assert!(navigation.contains("location.href='/winmng/abc/web/app_modules'"));
+        assert_eq!(html.matches("const base='/winmng/abc/web'").count(), 1);
+    }
+    #[test]
+    fn cookie_scope_covers_both_web_and_ws() {
+        assert_eq!(
+            rewrite_cookie("abc", "session=secret; Path=/; HttpOnly; SameSite=Lax"),
+            "session=secret; HttpOnly; SameSite=Lax; Path=/winmng/abc/"
+        );
+        assert!(
+            !rewrite_cookie("abc", "a=b; Domain=localhost; path=/foo; Secure").contains("Domain")
+        );
+        assert_eq!(rewrite_location("abc", "/login"), "/winmng/abc/web/login");
+        assert_eq!(
+            rewrite_location("abc", "//example.com/login"),
+            "//example.com/login"
+        );
+        assert_eq!(
+            rewrite_location("abc", "/winmng/abc/web/login"),
+            "/winmng/abc/web/login"
+        );
+    }
+    #[test]
+    fn rejects_ids_that_could_escape_html_or_routes() {
+        assert!(valid_id("e9cee752aea14c3dbc990b196d012049"));
+        assert!(!valid_id("../../x"));
+        assert!(!valid_id("<script>"));
+        assert!(!valid_id(""));
+        assert_eq!(
+            control_url("https://example.com/"),
+            "wss://example.com/winmng/ws"
+        );
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_peers_stream_http_forward_cookies_and_authenticate_ws() {
+        async fn local_login(headers: HeaderMap) -> Response {
+            assert!(
+                headers
+                    .get("origin")
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("http://127.0.0.1:")
+            );
+            let mut response = (StatusCode::SEE_OTHER, "").into_response();
+            response
+                .headers_mut()
+                .insert("location", HeaderValue::from_static("/shell"));
+            response.headers_mut().append(
+                "set-cookie",
+                HeaderValue::from_static("session=secret; Path=/; HttpOnly; SameSite=Lax"),
+            );
+            response.headers_mut().append(
+                "set-cookie",
+                HeaderValue::from_static("extra=one; Path=/; HttpOnly"),
+            );
+            response
+        }
+        async fn local_echo(request: Request<Body>) -> Response {
+            Response::new(request.into_body())
+        }
+        async fn local_path(
+            OriginalUri(uri): OriginalUri,
+            Query(query): Query<HashMap<String, String>>,
+        ) -> Response {
+            let mut response =
+                axum::Json(json!({"uri":uri.to_string(),"path":query["path"],"cmd":query["cmd"]}))
+                    .into_response();
+            response.headers_mut().insert(
+                "content-disposition",
+                HeaderValue::from_bytes("attachment; filename=\"báo cáo.txt\"".as_bytes()).unwrap(),
+            );
+            response
+        }
+        async fn local_ws(headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+            if headers.get("cookie").and_then(|v| v.to_str().ok()) != Some("session=secret") {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            ws.on_upgrade(|mut socket| async move {
+                while let Some(Ok(message)) = socket.recv().await {
+                    if socket.send(message).await.is_err() {
+                        break;
+                    }
+                }
+            })
+        }
+        let local = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let local_addr = local.local_addr().unwrap();
+        let manager = tokio::spawn(async move {
+            axum::serve(
+                local,
+                Router::new()
+                    .route("/login", axum::routing::post(local_login))
+                    .route("/api/echo", axum::routing::post(local_echo))
+                    .route("/api/path/{*path}", get(local_path))
+                    .route("/ws/shell", get(local_ws))
+                    .layer(DefaultBodyLimit::disable()),
+            )
+            .await
+            .unwrap();
+        });
+        let state = Arc::new(Relay {
+            inner: Mutex::new(Inner::default()),
+            state_path: std::env::temp_dir().join(format!("relay-{}.json", crate::random_id())),
+        });
+        let relay = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let relay_port = relay.local_addr().unwrap().port();
+        let app = state_router(state.clone());
+        let relay_task = tokio::spawn(async move {
+            axum::serve(relay, app).await.unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let control_url = format!("ws://127.0.0.1:{relay_port}/winmng/ws");
+        let outbound_http = client.clone();
+        let outbound = tokio::spawn(async move {
+            client_connection(&control_url, "testclient", local_addr, outbound_http).await
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if state.inner.lock().unwrap().live.contains_key("testclient") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let base = format!("http://127.0.0.1:{relay_port}/winmng/testclient/web");
+        let login = client
+            .post(format!("{base}/login"))
+            .header("origin", format!("http://127.0.0.1:{relay_port}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(login.status(), StatusCode::SEE_OTHER);
+        assert_eq!(login.headers()["location"], "/winmng/testclient/web/shell");
+        assert_eq!(login.headers().get_all("set-cookie").iter().count(), 2);
+        assert!(
+            login
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .all(|v| v.to_str().unwrap().contains("Path=/winmng/testclient/"))
+        );
+        let denied = client
+            .post(format!("{base}/login"))
+            .header("origin", "https://other.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let unicode = "Tiếng Việt: nhập lệnh trên Linux 🦀\nđường dẫn /tmp/tệp mới.txt";
+        let reply = client
+            .post(format!("{base}/api/echo"))
+            .body(unicode.to_owned())
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert_eq!(reply, unicode);
+        let path = "/api/path/th%C6%B0%20m%E1%BB%A5c?path=%2Ftmp%2Ft%E1%BB%87p%20m%E1%BB%9Bi.txt&cmd=echo%20Ti%E1%BA%BFng%20Vi%E1%BB%87t";
+        let reply = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(
+            reply.headers()["content-disposition"].as_bytes(),
+            "attachment; filename=\"báo cáo.txt\"".as_bytes()
+        );
+        let payload: Value = reply.json().await.unwrap();
+        assert_eq!(payload["uri"], path);
+        assert_eq!(payload["path"], "/tmp/tệp mới.txt");
+        assert_eq!(payload["cmd"], "echo Tiếng Việt");
+        let chunks = 360usize;
+        let body = reqwest::Body::wrap_stream(stream::iter(
+            (0..chunks).map(|i| Ok::<_, io::Error>(Bytes::from(vec![(i % 251) as u8; CHUNK]))),
+        ));
+        let mut response = client
+            .post(format!("{base}/api/echo"))
+            .body(body)
+            .send()
+            .await
+            .unwrap()
+            .bytes_stream();
+        let mut total = 0usize;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while let Some(bytes) = response.next().await {
+                let bytes = bytes.unwrap();
+                for (index, byte) in bytes.iter().enumerate() {
+                    assert_eq!(*byte, (((total + index) / CHUNK) % 251) as u8);
+                }
+                total += bytes.len();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(total, chunks * CHUNK);
+        assert!(total > V1_LIMIT);
+        let mut request =
+            format!("ws://127.0.0.1:{relay_port}/winmng/testclient/wsp/ws/shell?sid=test")
+                .into_client_request()
+                .unwrap();
+        request
+            .headers_mut()
+            .insert("cookie", HeaderValue::from_static("session=secret"));
+        request.headers_mut().insert(
+            "origin",
+            format!("http://127.0.0.1:{relay_port}").parse().unwrap(),
+        );
+        let (mut ws, _) = connect_async(request).await.unwrap();
+        ws.send(ClientMessage::Binary(Bytes::from_static(&[0, 255, 128, 1])))
+            .await
+            .unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            answer,
+            ClientMessage::Binary(Bytes::from_static(&[0, 255, 128, 1]))
+        );
+        let unicode = "echo 'Tiếng Việt: ă â đ ê ô ơ ư 🦀'\r\n";
+        ws.send(ClientMessage::Text(unicode.into())).await.unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(answer, ClientMessage::Text(unicode.into()));
+        let _ = ws.close(None).await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let clear = {
+                    let inner = state.inner.lock().unwrap();
+                    inner.pending.is_empty() && inner.tunnels.is_empty()
+                };
+                if clear {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        outbound.abort();
+        let _ = outbound.await;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if !state.inner.lock().unwrap().live.contains_key("testclient") {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Cancelling an outbound client must close its detached writer/socket");
+        relay_task.abort();
+        manager.abort();
+    }
+}

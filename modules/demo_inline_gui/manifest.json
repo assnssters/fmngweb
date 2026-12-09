@@ -1,0 +1,15 @@
+{
+  "id": "demo_inline_gui",
+  "name": "Demo GUI + Rust",
+  "version": "1.0.0",
+  "entry": "main.rs",
+  "gui": {
+    "kind": "html",
+    "file": "gui.html",
+    "embed_shell": false
+  },
+  "ui": {
+    "fields": []
+  },
+  "runtime": "builtin:demo_inline_gui"
+}

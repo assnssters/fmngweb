@@ -1,0 +1,799 @@
+{% extends 'base.html' %}
+{% block title %}Remote Console{% endblock %}
+{% block container_class %}container-full{% endblock %}
+
+{% block content %}
+<style>
+    .container-full {
+        height: calc(100vh - 90px) !important;
+        margin: 5px auto !important;
+        max-width: 98% !important;
+    }
+
+    #monitor-wrapper {
+        flex: 1;
+        position: relative;
+        min-height: 0;
+        min-width: 0;
+    }
+
+    #monitor-box {
+        background: #000;
+        border-radius: 8px;
+        position: relative;
+        display: inline-block;
+        max-width: 100%;
+        max-height: 100%;
+        box-shadow: 0 3px 15px rgba(0, 0, 0, 0.4);
+    }
+
+    #floating-toolbar {
+        position: absolute;
+        top: 12px;
+        right: 12px;
+        z-index: 101;
+        display: flex;
+        gap: 8px;
+        opacity: 0.6;
+        transition: opacity 0.3s;
+        background: rgba(0, 0, 0, 0.4);
+        padding: 5px 5px 5px 0;
+        border-radius: 35px;
+        backdrop-filter: blur(5px);
+        -webkit-backdrop-filter: blur(5px);
+        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
+    }
+
+    #floating-toolbar:hover,
+    #floating-toolbar:active {
+        opacity: 1;
+    }
+
+    #drag-handle {
+        cursor: grab;
+        display: flex;
+        align-items: center;
+        padding: 0 8px 0 12px;
+        color: rgba(255, 255, 255, 0.7);
+        font-size: 18px;
+        touch-action: none;
+    }
+</style>
+
+<div id="monitor-wrapper">
+    <div
+        style="position: absolute; top: 0; bottom: 0; left: 0; right: 0; display: flex; justify-content: center; align-items: center; overflow: hidden; padding: 2px;">
+        <div id="monitor-box">
+            <div id="floating-toolbar">
+                <div id="drag-handle" title="Kéo lôi thanh điều khiển"><i class="fas fa-grip-vertical"></i></div>
+                <button id="audio-btn" onclick="toggleAudio()" class="theme-btn"
+                    style="padding: 8px 12px; border-radius: 25px; font-size: 15px; background-color: #e83e8c;"
+                    title="Bật/Tắt Âm thanh"><i class="fas fa-volume-mute"></i></button>
+                <button id="keyboard-btn" class="theme-btn"
+                    style="padding: 8px 12px; border-radius: 25px; font-size: 15px; background-color: #28a745;"><i
+                        class="fas fa-keyboard"></i></button>
+                <button onclick="toggleSettingsModalRDP()" class="theme-btn"
+                    style="padding: 8px 12px; border-radius: 25px; font-size: 15px; background-color: #6c757d;"><i
+                        class="fas fa-cog"></i></button>
+                <button onclick="toggleFullScreen()" id="fs-btn" class="theme-btn"
+                    style="padding: 8px 12px; border-radius: 25px; font-size: 15px;"><i
+                        class="fas fa-expand"></i></button>
+            </div>
+            <div id="interaction-layer"
+                style="position:absolute; inset:0; z-index:10; cursor:default; touch-action:none;"></div>
+
+            <canvas id="screen-canvas"
+                style="max-width:100%; max-height:100%; display:block; pointer-events:none;"></canvas>
+            <div id="loading-txt"
+                style="color:white; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); font-family:monospace; z-index:11;">
+                Kết nối WebSocket...</div>
+            <textarea id="hidden-input"
+                style="position: absolute; z-index: -1; width: 1px; height: 1px; top: 0; left: 0; opacity: 0; pointer-events: none; border: none; outline: none; font-size: 16px;"
+                autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" readonly></textarea>
+
+            <div id="rdp-settings-modal"
+                style="display:none; position:absolute; inset:0; z-index:200; align-items:center; justify-content:center; background:rgba(0,0,0,0.6); backdrop-filter:blur(4px);">
+                <div
+                    style="background:#1e1e2e; border-radius:12px; padding:20px; width:320px; max-width:90%; color:#fff;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
+                        <h3 style="margin:0; font-size:16px;">RDP Settings</h3><span onclick="toggleSettingsModalRDP()"
+                            style="cursor:pointer; font-size:20px; opacity:0.7;">&times;</span>
+                    </div>
+                    <div><label
+                            style="display:block; font-size:11px; color:#aaa; margin-bottom:5px;">Monitor</label><select
+                            id="setting-monitor"
+                            style="width:100%; padding:7px; border-radius:6px; background:#2a2a3e; color:#fff; border:1px solid #444;"
+                            onchange="updateRDPConfig()">
+                            <option value="1">Display 1</option>
+                        </select></div>
+                    <div style="margin-top:12px;"><label
+                            style="display:block; font-size:11px; color:#aaa; margin-bottom:5px;">Resolution</label><select
+                            id="setting-resolution"
+                            style="width:100%; padding:7px; border-radius:6px; background:#2a2a3e; color:#fff; border:1px solid #444;"
+                            onchange="updateRDPConfig()">
+                            <option value="auto">Auto (Scale)</option>
+                            <option value="1920x1080">1920x1080</option>
+                            <option value="1600x900">1600x900</option>
+                            <option value="1366x768">1366x768</option>
+                            <option value="1280x720">1280x720</option>
+                            <option value="854x480">854x480</option>
+                        </select></div>
+                    <div style="margin-top:12px;"><label style="display:block; font-size:11px; color:#aaa;">FPS: <b
+                                id="val-fps">25</b></label><input type="range" id="setting-fps" min="1" max="60"
+                            value="25" style="width:100%;"
+                            oninput="document.getElementById('val-fps').innerText=this.value"
+                            onchange="updateRDPConfig()"></div>
+                    <div style="margin-top:12px;"><label style="display:block; font-size:11px; color:#aaa;">Scale: <b
+                                id="val-scale">70</b>%</label><input type="range" id="setting-scale" min="10" max="100"
+                            value="70" style="width:100%;"
+                            oninput="document.getElementById('val-scale').innerText=this.value"
+                            onchange="updateRDPConfig()"></div>
+                    <div style="margin-top:12px;"><label style="display:block; font-size:11px; color:#aaa;">Quality: <b
+                                id="val-quality">70</b>%</label><input type="range" id="setting-quality" min="10"
+                            max="100" value="70" style="width:100%;"
+                            oninput="document.getElementById('val-quality').innerText=this.value"
+                            onchange="updateRDPConfig()"></div>
+                    <div style="margin-top:16px; border-top:1px solid #333; padding-top:12px;">
+                        <div style="font-size:11px; color:#aaa; margin-bottom:8px;">Clipboard Sync</div>
+                        <label
+                            style="display:flex; align-items:center; justify-content:space-between; cursor:pointer; margin-bottom:8px;">
+                            <span style="font-size:12px;">Client → Server</span>
+                            <input type="checkbox" id="setting-clip-c2s" onchange="onClipSettingChange()"
+                                style="width:16px; height:16px; cursor:pointer;">
+                        </label>
+                        <label style="display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
+                            <span style="font-size:12px;">Server → Client</span>
+                            <input type="checkbox" id="setting-clip-s2c" onchange="onClipSettingChange()"
+                                style="width:16px; height:16px; cursor:pointer;">
+                        </label>
+                    </div>
+                    <button onclick="toggleSettingsModalRDP()"
+                        style="margin-top:16px; width:100%; padding:8px; border:none; border-radius:6px; background:#4a6cf7; color:#fff; font-weight:600;">Xong</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div id="tutorial-modal" class="modal">
+    <div class="modal-content"><span class="close" onclick="toggleTutorialModal()">&times;</span>
+        <h2>Hướng Dẫn</h2>
+        <p>Chạm 1 ngón: Chuột trái (Click). Giữ lâu 1 ngón: Chuột phải. Đè & Kéo: Di chuyển. 2 ngón: Cuộn.</p>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('screen-canvas');
+    const ctx = canvas.getContext('2d', { alpha: false });
+    const monitorBox = document.getElementById('monitor-box');
+    const hiddenInput = document.getElementById('hidden-input');
+    const interactionLayer = document.getElementById('interaction-layer');
+    const img = interactionLayer;
+
+    const RDP_STORAGE_KEY = 'rdp_config_v2';
+    function saveRDPConfig() {
+        const sel = document.getElementById('setting-monitor');
+        const opt = sel.options[sel.selectedIndex];
+        const cfg = {
+            fps: document.getElementById('setting-fps').value,
+            scale: document.getElementById('setting-scale').value,
+            quality: document.getElementById('setting-quality').value,
+            monitor: document.getElementById('setting-monitor').value,
+            monitorKey: opt ? (opt.dataset.key || '') : '',
+            resolution: document.getElementById('setting-resolution').value,
+            clipC2S: document.getElementById('setting-clip-c2s').checked,
+            clipS2C: document.getElementById('setting-clip-s2c').checked
+        };
+        localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(cfg));
+    }
+    function loadRDPConfig() {
+        try {
+            const saved = localStorage.getItem(RDP_STORAGE_KEY);
+            if (!saved) return;
+            const cfg = JSON.parse(saved);
+            if (cfg.fps) { document.getElementById('setting-fps').value = cfg.fps; document.getElementById('val-fps').innerText = cfg.fps; }
+            if (cfg.scale) { document.getElementById('setting-scale').value = cfg.scale; document.getElementById('val-scale').innerText = cfg.scale; }
+            if (cfg.quality) { document.getElementById('setting-quality').value = cfg.quality; document.getElementById('val-quality').innerText = cfg.quality; }
+            if (cfg.monitor) { document.getElementById('setting-monitor').value = cfg.monitor; }
+            if (cfg.resolution) { document.getElementById('setting-resolution').value = cfg.resolution; }
+            if (cfg.clipC2S) { document.getElementById('setting-clip-c2s').checked = cfg.clipC2S; clipC2S = !!cfg.clipC2S; }
+            if (cfg.clipS2C) { document.getElementById('setting-clip-s2c').checked = cfg.clipS2C; clipS2C = !!cfg.clipS2C; }
+        } catch (e) { }
+    }
+    function getCurrentCfg() {
+        const sel = document.getElementById('setting-monitor');
+        const opt = sel.options[sel.selectedIndex];
+        const sessionId = opt && opt.dataset.sessionId !== '' ? parseInt(opt.dataset.sessionId) : null;
+        const monitorIdx = opt ? parseInt(opt.dataset.monitorIdx || '1') : 1;
+        return {
+            fps: parseInt(document.getElementById('setting-fps').value),
+            scale: parseInt(document.getElementById('setting-scale').value) / 100,
+            quality: parseInt(document.getElementById('setting-quality').value),
+            monitor: monitorIdx,
+            session_id: sessionId,
+            resolution: document.getElementById('setting-resolution').value
+        };
+    }
+    async function updateRDPConfig() {
+        saveRDPConfig();
+        try {
+            await startWebSocketRDP(getCurrentCfg());
+        } catch (e) {
+            console.error(e);
+        }
+    }
+
+    let wsConn = null, rdpRunning = false;
+    let rdpSwitchToken = 0;
+    function buildWsUrl(path) {
+        const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const m = location.pathname.match(/^\/winmng\/([^\/]+)\/web\//);
+        if (m) {
+            const clientId = m[1];
+            const p = path.startsWith('/') ? path.slice(1) : path;
+            return `${proto}//${location.host}/winmng/${clientId}/wsp/${p}`;
+        }
+        const p = path.startsWith('/') ? path : `/${path}`;
+        return `${proto}//${location.host}${p}`;
+    }
+    async function startWebSocketRDP(cfg) {
+        const switchToken = ++rdpSwitchToken;
+        rdpRunning = true;
+        if (wsConn) { wsConn.onclose = null; wsConn.onerror = null; try { wsConn.close(); } catch (e) { } }
+        if (switchToken !== rdpSwitchToken) return;
+        const connection = new WebSocket(buildWsUrl('/ws/rdp'));
+        wsConn = connection;
+        connection.binaryType = 'arraybuffer';
+        const renderer = createDesktopFrameRenderer(canvas, ctx,
+            () => switchToken === rdpSwitchToken,
+            () => { if (switchToken === rdpSwitchToken) connection.close(1000, 'Request a fresh desktop frame'); });
+
+        connection.onmessage = (ev) => {
+            if (switchToken !== rdpSwitchToken) return;
+            renderer.push(ev.data);
+        };
+        connection.onopen = () => {
+            if (switchToken !== rdpSwitchToken) return;
+            connection.send(JSON.stringify(cfg));
+            document.getElementById('loading-txt').style.display = 'none';
+        };
+        connection.onclose = () => {
+            renderer.stop();
+            if (switchToken !== rdpSwitchToken) return;
+            if (rdpRunning) setTimeout(() => {
+                if (switchToken === rdpSwitchToken) startWebSocketRDP(getCurrentCfg());
+            }, 2000);
+        };
+    }
+
+    function createDesktopFrameRenderer(target, context, isCurrent, onFailure) {
+        let queue = [], queuedBytes = 0, decoding = false, stopped = false, sized = false;
+        let activeImage = null, activeUrl = null;
+        const validSize = (w, h) => Number.isInteger(w) && Number.isInteger(h)
+            && w > 0 && h > 0 && w <= 65535 && h <= 65535 && w * h <= 8388608;
+        function stop() {
+            stopped = true;
+            queue = [];
+            queuedBytes = 0;
+            if (activeImage) { activeImage.onload = null; activeImage.onerror = null; activeImage.src = ''; }
+            if (activeUrl) URL.revokeObjectURL(activeUrl);
+            activeImage = activeUrl = null;
+        }
+        function fail() {
+            if (stopped) return;
+            stop();
+            onFailure();
+        }
+        function drain() {
+            if (decoding || stopped || !isCurrent()) return;
+            while (queue.length) {
+                const item = queue.shift();
+                if (item.size) {
+                    if (target.width !== item.width) target.width = item.width;
+                    if (target.height !== item.height) target.height = item.height;
+                    sized = true;
+                    continue;
+                }
+                const { x, y, width, height, data } = item;
+                if (!sized) {
+                    // Older peers send a full first frame without size metadata.
+                    if (x || y) { fail(); return; }
+                    target.width = width; target.height = height; sized = true;
+                }
+                if (x + width > target.width || y + height > target.height) { fail(); return; }
+                const image = new Image();
+                const url = URL.createObjectURL(new Blob([new Uint8Array(data, 16)], { type: 'image/jpeg' }));
+                activeImage = image; activeUrl = url; decoding = true;
+                image.onload = () => {
+                    URL.revokeObjectURL(url);
+                    activeImage = activeUrl = null; decoding = false;
+                    queuedBytes -= data.byteLength;
+                    if (stopped || !isCurrent()) return;
+                    if (image.naturalWidth !== width || image.naturalHeight !== height) { fail(); return; }
+                    context.drawImage(image, x, y);
+                    drain();
+                };
+                image.onerror = fail;
+                image.src = url;
+                return;
+            }
+        }
+        function push(data) {
+            if (stopped || !isCurrent()) return;
+            if (typeof data === 'string') {
+                let meta;
+                try { meta = JSON.parse(data); } catch (_) { fail(); return; }
+                if (meta.error) {
+                    document.getElementById('loading-txt').textContent = meta.error;
+                    document.getElementById('loading-txt').style.display = '';
+                    stop(); return;
+                }
+                if (meta.type !== 'desktop_size') return;
+                if (!validSize(meta.width, meta.height)) { fail(); return; }
+                queue.push({ size: true, width: meta.width, height: meta.height });
+            } else {
+                if (!(data instanceof ArrayBuffer) || data.byteLength < 18 || data.byteLength > 25165840) { fail(); return; }
+                const view = new DataView(data);
+                const x = view.getInt32(0, true), y = view.getInt32(4, true);
+                const width = view.getInt32(8, true), height = view.getInt32(12, true);
+                if (x < 0 || y < 0 || !validSize(width, height)) { fail(); return; }
+                queuedBytes += data.byteLength;
+                queue.push({ x, y, width, height, data });
+            }
+            // Delta rectangles must stay ordered. On overload reconnect to obtain
+            // a new full frame; discarding a rectangle would corrupt the image.
+            if (queue.length > 12 || queuedBytes > 33554432) { fail(); return; }
+            drain();
+        }
+        return { push, stop };
+    }
+
+    const AUDIO_SR = 44100, AUDIO_CH = 2, AUDIO_CHUNK_SAMPLES = 2048, AUDIO_CHUNK_BYTES = AUDIO_CHUNK_SAMPLES * AUDIO_CH * 2;
+    let audioCtx = null, audioActive = false, nextAudioTime = 0, audioBuf = new Uint8Array(0), abortCtrl = null;
+    function decodeAndPlayPCM(data) {
+        const tmp = new Uint8Array(audioBuf.length + data.length);
+        tmp.set(audioBuf); tmp.set(data, audioBuf.length); audioBuf = tmp;
+        while (audioBuf.length >= AUDIO_CHUNK_BYTES) {
+            const chunk = audioBuf.slice(0, AUDIO_CHUNK_BYTES); audioBuf = audioBuf.slice(AUDIO_CHUNK_BYTES);
+            if (!audioCtx) return;
+            const ab = audioCtx.createBuffer(AUDIO_CH, AUDIO_CHUNK_SAMPLES, AUDIO_SR); const dv = new DataView(chunk.buffer);
+            for (let ch = 0; ch < AUDIO_CH; ch++) {
+                const chData = ab.getChannelData(ch);
+                for (let i = 0; i < AUDIO_CHUNK_SAMPLES; i++) { chData[i] = dv.getInt16((i * AUDIO_CH + ch) * 2, true) / 32768.0; }
+            }
+            const src = audioCtx.createBufferSource(); src.buffer = ab; src.connect(audioCtx.destination);
+            const t = Math.max(nextAudioTime, audioCtx.currentTime + 0.04);
+            src.start(t); nextAudioTime = t + ab.duration;
+        }
+    }
+    function startAudio() {
+        if (abortCtrl) abortCtrl.abort(); abortCtrl = new AbortController();
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: AUDIO_SR });
+        nextAudioTime = audioCtx.currentTime + 0.1; audioBuf = new Uint8Array(0);
+        fetch('/api/monitor/audio', { signal: abortCtrl.signal }).then(response => {
+            const reader = response.body.getReader();
+            function read() { reader.read().then(({ done, value }) => { if (done || !audioActive) return; decodeAndPlayPCM(value); read(); }); }
+            read();
+        }).catch(() => { });
+    }
+    function stopAudio() { audioActive = false; if (abortCtrl) abortCtrl.abort(); if (audioCtx) audioCtx.close(); }
+    function toggleAudio() {
+        const btn = document.getElementById('audio-btn');
+        if (audioActive) { stopAudio(); btn.innerHTML = '<i class="fas fa-volume-mute"></i>'; btn.style.backgroundColor = '#e83e8c'; }
+        else { audioActive = true; startAudio(); btn.innerHTML = '<i class="fas fa-volume-up"></i>'; btn.style.backgroundColor = '#fd7e14'; }
+    }
+
+    let isMouseDown = false, lastX = 0, lastY = 0, dragDistance = 0, clickTimeout = null, lastMoveTime = 0, touchLongPressTriggered = false;
+    function getMonitorIdx() { return getCurrentCfg().monitor; }
+    let keyboardRequest = Promise.resolve();
+    function sendAction(action, coords, pointerType = 'mouse') {
+        const config = getCurrentCfg();
+        const body = JSON.stringify({ action, type: pointerType, monitor: config.monitor, session_id: config.session_id, ...coords });
+        const send = () => fetch('/api/monitor/action', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body
+        }).catch(() => {});
+        if (action === 'key' || action === 'text') {
+            keyboardRequest = keyboardRequest.then(send, send);
+            return keyboardRequest;
+        }
+        return send();
+    }
+    function getCoords(cX, cY, button = 0) {
+        const rect = img.getBoundingClientRect();
+        return { x_percent: Math.max(0, Math.min(1, (cX - rect.left) / rect.width)), y_percent: Math.max(0, Math.min(1, (cY - rect.top) / rect.height)), button: button === 2 ? 'right' : 'left' };
+    }
+
+    img.addEventListener('pointerdown', e => {
+        if (!e.isPrimary) return;
+        e.preventDefault(); img.setPointerCapture(e.pointerId); isMouseDown = true;
+        dragDistance = 0; lastX = e.clientX; lastY = e.clientY;
+        if (e.pointerType === 'touch') {
+            touchLongPressTriggered = false;
+            clickTimeout = setTimeout(() => {
+                if (isMouseDown && dragDistance < 10) {
+                    sendAction('mousedown', getCoords(lastX, lastY, 2), e.pointerType);
+                    touchLongPressTriggered = true;
+                }
+                clickTimeout = null;
+            }, 600);
+        } else {
+            clickTimeout = setTimeout(() => { if (isMouseDown) { sendAction('mousedown', getCoords(lastX, lastY, e.button), e.pointerType); clickTimeout = null; } }, 150);
+        }
+    });
+
+    img.addEventListener('pointermove', e => {
+        if (!e.isPrimary) return;
+        if (e.pointerType === 'mouse' && !isMouseDown) {
+            const now = Date.now();
+            if (now - lastMoveTime > 30) {
+                lastMoveTime = now;
+                sendAction('mousemove', getCoords(e.clientX, e.clientY, 0), e.pointerType);
+            }
+            return;
+        }
+        if (!isMouseDown) return;
+        const dx = e.clientX - lastX, dy = e.clientY - lastY;
+        dragDistance += Math.sqrt(dx * dx + dy * dy);
+        lastX = e.clientX; lastY = e.clientY;
+
+        if (e.pointerType === 'touch') {
+            if (clickTimeout && dragDistance > 10) {
+                clearTimeout(clickTimeout); clickTimeout = null;
+                sendAction('mousedown', getCoords(lastX, lastY, e.button), e.pointerType);
+            }
+            const now = Date.now(); if (now - lastMoveTime > 20) { lastMoveTime = now; sendAction('mousemove', getCoords(e.clientX, e.clientY, touchLongPressTriggered ? 2 : e.button), e.pointerType); }
+        } else {
+            if (clickTimeout && dragDistance > 10) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('mousedown', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
+            const now = Date.now(); if (now - lastMoveTime > 30 && clickTimeout === null) { lastMoveTime = now; sendAction('mousemove', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
+        }
+    });
+
+    img.addEventListener('pointerup', e => {
+        if (!e.isPrimary || !isMouseDown) return;
+        isMouseDown = false; img.releasePointerCapture(e.pointerId);
+        if (e.pointerType === 'touch') {
+            if (clickTimeout) {
+                clearTimeout(clickTimeout); clickTimeout = null;
+                sendAction('click', getCoords(e.clientX, e.clientY, e.button), e.pointerType);
+            } else if (touchLongPressTriggered) {
+                sendAction('mouseup', getCoords(e.clientX, e.clientY, 2), e.pointerType);
+            } else {
+                sendAction('mouseup', getCoords(e.clientX, e.clientY, e.button), e.pointerType);
+            }
+        } else {
+            if (clickTimeout) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('click', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
+            else sendAction('mouseup', getCoords(e.clientX, e.clientY, e.button), e.pointerType);
+        }
+    });
+
+    img.addEventListener('pointercancel', e => {
+        if (!isMouseDown) return; isMouseDown = false;
+        if (clickTimeout) { clearTimeout(clickTimeout); clickTimeout = null; }
+        else {
+            if (e.pointerType === 'touch' && touchLongPressTriggered) {
+                sendAction('mouseup', getCoords(e.clientX, e.clientY, 2), e.pointerType);
+            } else {
+                sendAction('mouseup', getCoords(e.clientX, e.clientY, 0), e.pointerType);
+            }
+        }
+    });
+
+    let touchStartY = 0, accumulatedScroll = 0, scrollTimeout = null;
+    img.addEventListener('touchstart', e => { if (e.touches.length === 2) { if (typeof isDragging !== 'undefined' && isDragging) { isDragging = false; if (clickTimeout) clearTimeout(clickTimeout); sendAction('mouseup', getCoords(e.touches[0].clientX, e.touches[0].clientY, 0)); } touchStartY = (e.touches[0].clientY + e.touches[1].clientY) / 2; } }, { passive: false });
+    img.addEventListener('touchmove', e => { if (e.touches.length === 2) { e.preventDefault(); const currY = (e.touches[0].clientY + e.touches[1].clientY) / 2; const dy = currY - touchStartY; if (Math.abs(dy) > 5) { accumulatedScroll += (dy > 0 ? 120 : -120); touchStartY = currY; if (!scrollTimeout) { scrollTimeout = setTimeout(() => { fetch('/api/monitor/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'scroll', delta: accumulatedScroll, monitor: getMonitorIdx() }) }); accumulatedScroll = 0; scrollTimeout = null; }, 50); } } } }, { passive: false });
+    img.addEventListener('wheel', e => { e.preventDefault(); fetch('/api/monitor/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'scroll', delta: e.deltaY > 0 ? -120 : 120, monitor: getMonitorIdx() }) }); }, { passive: false });
+    img.addEventListener('contextmenu', e => e.preventDefault());
+
+    function createDesktopInputBridge(input, send) {
+        let composing = false, commitTimer = null, committed = '', skipLineInput = false, skipEmptyDelete = false;
+        function flush() {
+            if (composing) return;
+            const value = input.value.normalize('NFC');
+            const previous = Array.from(committed), current = Array.from(value);
+            let prefix = 0;
+            while (prefix < previous.length && prefix < current.length && previous[prefix] === current[prefix]) prefix++;
+            for (let i = prefix; i < previous.length; i++) send('key', { key: 'Backspace' });
+            const added = current.slice(prefix).join('');
+            if (added) {
+                let chunk = '', bytes = 0;
+                for (const character of added) {
+                    const code = character.codePointAt(0);
+                    const length = code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+                    if (bytes + length > 4096) { send('text', { text: chunk }); chunk = ''; bytes = 0; }
+                    chunk += character; bytes += length;
+                }
+                if (chunk) send('text', { text: chunk });
+            }
+            committed = value;
+            if (current.length > 4096 || (current.length > 256 && /\s$/.test(value))) {
+                committed = ''; input.value = '';
+            }
+        }
+        function clear() { committed = ''; input.value = ''; }
+        function enter(event) {
+            if (event?.cancelable) event.preventDefault();
+            flush(); send('key', { key: 'Enter' }); clear();
+            skipLineInput = true;
+            setTimeout(() => { skipLineInput = false; }, 0);
+        }
+        function keydown(event) {
+            if (composing || event.isComposing || event.keyCode === 229 || event.key === 'Process' || event.key === 'Dead') return;
+            if (event.key === 'Enter') { enter(event); return; }
+            if (event.key === 'Backspace') {
+                if (input.value) return;
+                event.preventDefault();
+                send('key', { key: 'Backspace' }); skipEmptyDelete = true; return;
+            }
+            const shortcut = event.ctrlKey || event.altKey || event.metaKey;
+            if (!shortcut && Array.from(event.key).length === 1) return;
+            if (['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(event.key)) return;
+            event.preventDefault(); flush(); clear();
+            send('key', { key: event.key, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey });
+        }
+        input.addEventListener('compositionstart', () => {
+            composing = true;
+            if (commitTimer !== null) clearTimeout(commitTimer);
+            commitTimer = null;
+        });
+        input.addEventListener('compositionend', () => {
+            composing = false;
+            commitTimer = setTimeout(() => { commitTimer = null; flush(); }, 0);
+        });
+        input.addEventListener('beforeinput', event => {
+            if (composing || event.isComposing) return;
+            if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') {
+                if (skipLineInput) { if (event.cancelable) event.preventDefault(); return; }
+                enter(event); return;
+            }
+            if (event.inputType === 'deleteContentBackward' && !input.value) {
+                if (event.cancelable) event.preventDefault();
+                if (!skipEmptyDelete) send('key', { key: 'Backspace' });
+                skipEmptyDelete = true;
+                setTimeout(() => { skipEmptyDelete = false; }, 0);
+            }
+        });
+        input.addEventListener('input', event => {
+            if (composing || event.isComposing || commitTimer !== null) return;
+            const line = event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph';
+            if (line) {
+                if (!skipLineInput) { input.value = input.value.replace(/[\r\n]+$/, ''); enter(); }
+                else clear();
+                skipLineInput = false; return;
+            }
+            if (event.inputType === 'deleteContentBackward' && !input.value && skipEmptyDelete) {
+                skipEmptyDelete = false; return;
+            }
+            skipLineInput = skipEmptyDelete = false;
+            flush();
+        });
+        input.addEventListener('keyup', () => { skipLineInput = skipEmptyDelete = false; });
+        return { keydown, clear };
+    }
+    const desktopInput = createDesktopInputBridge(hiddenInput, sendAction);
+    document.addEventListener('keydown', event => {
+        if (document.activeElement === hiddenInput) { desktopInput.keydown(event); return; }
+        const target = document.activeElement;
+        if (target && (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName) || target.isContentEditable)) return;
+        if (event.isComposing || event.keyCode === 229 || ['Process', 'Dead', 'Unidentified', 'Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(event.key)) return;
+        event.preventDefault();
+        sendAction('key', { key: event.key, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey });
+    });
+
+    const toolbar = document.getElementById('floating-toolbar');
+    const dragHandle = document.getElementById('drag-handle');
+    let isDraggingTB = false, dragTBX = 0, dragTBY = 0;
+
+    toolbar.addEventListener('pointerdown', e => e.stopPropagation());
+
+    dragHandle.addEventListener('pointerdown', e => {
+        isDraggingTB = true;
+        dragHandle.setPointerCapture(e.pointerId); e.preventDefault();
+        const tbR = toolbar.getBoundingClientRect(), pR = monitorBox.getBoundingClientRect();
+        toolbar.style.right = 'auto'; toolbar.style.left = (tbR.left - pR.left) + 'px'; toolbar.style.top = (tbR.top - pR.top) + 'px';
+        dragTBX = e.clientX - parseFloat(toolbar.style.left); dragTBY = e.clientY - parseFloat(toolbar.style.top);
+    });
+
+    dragHandle.addEventListener('pointermove', e => {
+        if (!isDraggingTB) return;
+        let nL = e.clientX - dragTBX, nT = e.clientY - dragTBY;
+        const pR = monitorBox.getBoundingClientRect(), tR = toolbar.getBoundingClientRect();
+        nL = Math.max(0, Math.min(nL, pR.width - tR.width)); nT = Math.max(0, Math.min(nT, pR.height - tR.height));
+        toolbar.style.left = `${nL}px`; toolbar.style.top = `${nT}px`;
+    });
+
+    dragHandle.addEventListener('pointerup', e => {
+        isDraggingTB = false;
+        dragHandle.releasePointerCapture(e.pointerId);
+    });
+
+    function toggleFullScreen() {
+        const doc = window.document;
+        const target = document.getElementById('monitor-wrapper');
+        if (!doc.fullscreenElement && !doc.mozFullScreenElement && !doc.webkitFullscreenElement && !doc.msFullscreenElement) {
+            if (target.requestFullscreen) target.requestFullscreen();
+            else if (target.msRequestFullscreen) target.msRequestFullscreen();
+            else if (target.mozRequestFullScreen) target.mozRequestFullScreen();
+            else if (target.webkitRequestFullscreen) target.webkitRequestFullscreen(Element.ALLOW_KEYBOARD_INPUT);
+        } else {
+            if (doc.exitFullscreen) doc.exitFullscreen();
+            else if (doc.msExitFullscreen) doc.msExitFullscreen();
+            else if (doc.mozCancelFullScreen) doc.mozCancelFullScreen();
+            else if (doc.webkitExitFullscreen) doc.webkitExitFullscreen();
+        }
+    }
+
+    async function populateMonitorList() {
+        return fetch('/api/monitor/list').then(r => r.json()).then(data => {
+            const select = document.getElementById('setting-monitor');
+            const saved = JSON.parse(localStorage.getItem(RDP_STORAGE_KEY) || '{}');
+            const currKey = saved.monitorKey || '';
+            select.innerHTML = '';
+
+            if (!Array.isArray(data)) return;
+
+            data.forEach((m, i) => {
+                const opt = document.createElement('option');
+                const key = (m.session_id !== null && m.session_id !== undefined)
+                    ? `session:${m.session_id}:monitor:${m.monitor !== undefined ? m.monitor : 1}`
+                    : `local:${m.monitor !== undefined ? m.monitor : (i + 1)}`;
+                opt.value = key;
+                opt.innerText = m.label || `Display ${i + 1}`;
+                opt.dataset.key = key;
+                opt.dataset.sessionId = m.session_id !== null && m.session_id !== undefined ? String(m.session_id) : '';
+                opt.dataset.monitorIdx = m.monitor !== undefined ? String(m.monitor) : '1';
+                opt.dataset.type = m.type || 'local';
+                if (key === currKey) opt.selected = true;
+                select.appendChild(opt);
+            });
+
+            if (select.options.length > 0 && select.selectedIndex < 0)
+                select.selectedIndex = 0;
+        }).catch(() => {});
+    }
+
+    function toggleSettingsModalRDP() {
+        const modal = document.getElementById('rdp-settings-modal');
+        modal.style.display = (modal.style.display === 'none' ? 'flex' : 'none');
+        if (modal.style.display === 'flex') {
+            populateMonitorList();
+        }
+    }
+    
+    // Auto-fetch monitors on load
+    populateMonitorList();
+    const monitorSelect = document.getElementById('setting-monitor');
+    monitorSelect.addEventListener('change', updateRDPConfig);
+    monitorSelect.addEventListener('input', updateRDPConfig);
+
+    function toggleTutorialModal() {
+        const modal = document.getElementById('tutorial-modal');
+        modal.style.display = (modal.style.display === "block") ? "none" : "block";
+    }
+
+    const keyboardBtn = document.getElementById('keyboard-btn');
+    let keyboardOpen = false;
+    let lastKBToggleTime = 0;
+
+    let kbOpenedAt = 0; // Timestamp when keyboard was opened
+
+    function openKeyboard() {
+        keyboardOpen = true;
+        kbOpenedAt = Date.now();
+        hiddenInput.removeAttribute('readonly');
+        if (document.fullscreenElement && hiddenInput.parentNode !== document.fullscreenElement) {
+            document.fullscreenElement.appendChild(hiddenInput);
+        }
+        // Small delay to let readonly removal take effect before focus
+        setTimeout(() => {
+            hiddenInput.focus();
+        }, 50);
+        keyboardBtn.style.backgroundColor = '#dc3545'; // Red = active
+        keyboardBtn.innerHTML = '<i class="fas fa-keyboard"></i>';
+    }
+
+    function closeKeyboard() {
+        keyboardOpen = false;
+        hiddenInput.setAttribute('readonly', 'readonly');
+        hiddenInput.blur();
+        keyboardBtn.style.backgroundColor = '#28a745'; // Green = inactive
+        keyboardBtn.innerHTML = '<i class="fas fa-keyboard"></i>';
+    }
+
+    function toggleKeyboard(e) {
+        e.stopPropagation();
+        e.preventDefault();
+        // Debounce: on mobile, touchend + synthetic click both fire — ignore the second
+        const now = Date.now();
+        if (now - lastKBToggleTime < 300) return;
+        lastKBToggleTime = now;
+
+        if (keyboardOpen) {
+            closeKeyboard();
+        } else {
+            openKeyboard();
+        }
+    }
+
+    keyboardBtn.addEventListener('click', toggleKeyboard);
+    keyboardBtn.addEventListener('touchend', (e) => {
+        e.preventDefault();
+        toggleKeyboard(e);
+    });
+
+    // Detect mobile keyboard dismissal via viewport resize
+    // Grace period: ignore resize events for 1s after opening (keyboard animation causes bounces)
+    if (window.visualViewport) {
+        let lastVPHeight = window.visualViewport.height;
+        window.visualViewport.addEventListener('resize', () => {
+            const newHeight = window.visualViewport.height;
+            // Only detect close if keyboard has been open for at least 1 second
+            if (keyboardOpen && (Date.now() - kbOpenedAt > 1000) && newHeight > lastVPHeight + 50) {
+                closeKeyboard();
+            }
+            lastVPHeight = newHeight;
+        });
+    }
+
+    // Prevent keyboard from reopening when touching the interaction layer
+    // The original pointerdown handler already calls e.preventDefault(),
+    // but we also explicitly blur hiddenInput if keyboard isn't intentionally open
+    const origPointerDown = img.onpointerdown;
+    img.addEventListener('pointerdown', (e) => {
+        if (!keyboardOpen) {
+            hiddenInput.blur();
+        }
+    }, true); // Use capture phase to run before existing handler
+
+
+    // ─── Clipboard Sync ──────────────────────────────────────────────────
+    let clipC2S = false;
+    let clipS2C = false;
+    let clipS2CTimer = null;
+    let lastServerClip = '';
+
+    function onClipSettingChange() {
+        clipC2S = document.getElementById('setting-clip-c2s').checked;
+        clipS2C = document.getElementById('setting-clip-s2c').checked;
+        saveRDPConfig();
+        startClipS2C();
+    }
+
+    function startClipS2C() {
+        if (clipS2CTimer) { clearInterval(clipS2CTimer); clipS2CTimer = null; }
+        if (!clipS2C) return;
+        clipS2CTimer = setInterval(async () => {
+            try {
+                const r = await fetch('/api/clipboard');
+                const d = await r.json();
+                if (d.text && d.text !== lastServerClip) {
+                    lastServerClip = d.text;
+                    try { await navigator.clipboard.writeText(d.text); } catch (e) { }
+                }
+            } catch (e) { }
+        }, 1500);
+    }
+
+    document.addEventListener('paste', (e) => {
+        if (!clipC2S) return;
+        const text = e.clipboardData?.getData('text/plain') || '';
+        if (!text) return;
+        fetch('/api/clipboard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    });
+
+    document.addEventListener('copy', () => {
+        if (!clipC2S) return;
+        setTimeout(async () => {
+            try {
+                const text = await navigator.clipboard.readText();
+                if (text) fetch('/api/clipboard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+            } catch (e) { }
+        }, 50);
+    });
+
+    loadRDPConfig();
+    populateMonitorList().then(() => {
+        startWebSocketRDP(getCurrentCfg()).catch((e) => console.error(e));
+    });
+    startClipS2C();
+</script>
+{% endblock %}

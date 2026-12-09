@@ -1,0 +1,1013 @@
+{% extends 'base.html' %}
+{% block title %}Module Detail{% endblock %}
+{% block content %}
+<style>
+  .am-input { padding:6px 10px; border:1px solid var(--card-border); border-radius:6px; background:var(--bg-color); color:var(--text-color); width:100%; box-sizing:border-box; }
+  .am-console { background:var(--bg-color); color:var(--text-color); border:1px solid var(--card-border); border-radius:8px; padding:10px; min-height:180px; max-height:420px; overflow:auto; }
+  .am-xterm-out {
+    background:#0c0c0c; color:#b4e8b4; border:1px solid #2d2d2d; border-radius:6px; padding:10px 12px;
+    min-height:280px; max-height:min(55vh,520px); overflow:auto; font-family:ui-monospace,Consolas,"Courier New",monospace;
+    font-size:12px; line-height:1.4; white-space:pre-wrap; word-break:break-word; margin:0;
+    box-shadow:inset 0 0 0 1px rgba(0,255,100,.06);
+  }
+  #am-module-copy-modal {
+    display:none; position:fixed; inset:0; background:rgba(0,0,0,.72); z-index:10050;
+    align-items:center; justify-content:center; padding:16px; box-sizing:border-box;
+  }
+  #am-module-copy-modal .am-copy-inner { background:var(--bg-color); border:1px solid var(--card-border); border-radius:8px;
+    max-width:900px; width:100%; display:flex; flex-direction:column; max-height:90vh; overflow:hidden; }
+  #am-module-copy-modal .am-copy-head { padding:8px 12px; border-bottom:1px solid var(--card-border); display:flex; justify-content:space-between; align-items:center; font-weight:600; }
+  #am-module-copy-ta { flex:1; min-height:200px; border:none; padding:12px; font-family:ui-monospace,Consolas,monospace; font-size:12px;
+    resize:none; background:#1a1a1a; color:#e0e0e0; box-sizing:border-box; width:100%; }
+  .am-tabs { display:flex; gap:8px; margin-bottom:10px; }
+  .am-tab { padding:8px 12px; border:1px solid var(--card-border); border-radius:8px; cursor:pointer; font-weight:600; }
+  .am-tab.active { background: var(--nav-hover-bg); }
+  .fm-card > .am-panel:not(.active) { display:none; }
+  .fm-card > .am-panel.active { display:block; }
+  /* Không để class layout (vd. am-file-panel) set display:flex — sẽ làm tab File lộ dù đang ở Main/Console */
+  #panel-file.am-panel.active { display:flex; flex-direction:column; gap:8px; }
+  .fm-card > #panel-main.am-panel.active {
+    display:flex; flex-direction:column; gap:10px; align-items:stretch;
+    flex:1; min-height:min(70vh,640px);
+  }
+  .m-html-gui-wrap { display:none; flex:1 1 auto; flex-direction:column; min-height:180px; min-width:0; margin-top:4px; }
+  .m-html-gui-wrap.is-visible { display:flex; }
+  .m-html-gui-host {
+    flex:1 1 auto; min-height:220px; resize:vertical; overflow:auto;
+    border:1px solid var(--card-border); border-radius:8px; padding:12px;
+    background:var(--bg-color); color:var(--text-color); box-sizing:border-box;
+    max-height:65vh;
+  }
+  .m-html-gui-host button.theme-btn { width:auto; display:inline-flex; }
+  .m-html-gui-host button {
+    width: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.25;
+    border-radius: 5px;
+    border: 1px solid var(--card-border);
+    background: var(--primary);
+    color: #fff;
+    cursor: pointer;
+  }
+  .m-html-gui-host button:hover { background: var(--primary-hover); }
+  .m-html-gui-host button:disabled { opacity: 0.6; cursor: not-allowed; }
+  .m-html-gui-host input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  .m-html-gui-host textarea,
+  .m-html-gui-host select {
+    padding:6px 10px; border:1px solid var(--card-border); border-radius:6px;
+    background:var(--bg-color); color:var(--text-color); max-width:100%; box-sizing:border-box;
+  }
+  .m-html-gui-host label { color:var(--text-color); }
+  .am-icon-btn { width:36px; height:36px; border:none; border-radius:50%; color:#fff; cursor:pointer; font-size:14px; opacity:0.75; }
+  .am-icon-btn.active { background:#111 !important; opacity:1; }
+  .am-green { background:#28a745; }
+  .am-red { background:#dc3545; }
+  .am-orange { background:#fd7e14; }
+  .am-file-list { border:1px solid var(--card-border); border-radius:8px; max-height:min(52vh,420px); overflow:auto; }
+  .am-file-row { display:flex; justify-content:space-between; gap:8px; padding:4px 8px; border-bottom:1px solid var(--card-border); cursor:pointer; font-size:12px; }
+  .am-file-row:last-child { border-bottom:none; }
+  .am-mini-btn { padding:3px 6px; font-size:11px; border:none; border-radius:4px; cursor:pointer; background:var(--nav-hover-bg); color:var(--text-color); }
+  .am-file-panel { margin-top:8px; }
+  .am-file-browser-col { display:flex; flex-direction:column; gap:8px; }
+  .am-editor-pane { display:none; flex-direction:column; border:1px solid var(--card-border); border-radius:8px; overflow:hidden;
+    min-height:min(58vh,480px); flex:1; }
+  .am-editor-pane.am-editor-visible { display:flex; }
+  .am-editor-head-row { display:flex; flex-wrap:wrap; gap:6px; align-items:flex-end; padding:8px; border-bottom:1px solid var(--card-border); background:var(--bg-color); }
+  .am-editor-head-row .am-editor-tabs { flex:1; min-width:160px; margin:0; border-bottom:none; padding:0; min-height:auto; }
+  .am-editor-tabs { display:flex; gap:2px; align-items:flex-end; flex-wrap:nowrap; overflow-x:auto; padding:4px 6px 0; background:var(--bg-color); border-bottom:1px solid var(--card-border); min-height:36px; }
+  .am-editor-tab { display:inline-flex; align-items:center; gap:4px; max-width:220px; padding:6px 8px; font-size:12px; border:1px solid transparent; border-bottom:none; border-radius:6px 6px 0 0; cursor:pointer; color:var(--text-color); background:transparent; }
+  .am-editor-tab > span:first-of-type { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .am-editor-tab:hover { background:var(--nav-hover-bg); }
+  .am-editor-tab.active { background:var(--nav-hover-bg); border-color:var(--card-border); font-weight:600; }
+  .am-editor-tab-close { flex-shrink:0; border:none; background:transparent; color:var(--text-color); cursor:pointer; padding:0 2px; font-size:14px; line-height:1; opacity:0.65; }
+  .am-editor-tab-close:hover { opacity:1; }
+  .am-editor-tab.dirty::after { content:'•'; color:#fd7e14; margin-left:2px; font-size:14px; }
+  .am-editor-workspace { display:flex; flex-direction:column; flex:1; min-height:0; }
+  .am-editor-body { display:flex; flex-direction:column; flex:1; min-height:0; padding:8px; gap:8px; }
+  .am-editor-body textarea { flex:1; min-height:180px; resize:vertical; font-family:ui-monospace,Consolas,monospace; font-size:12px; line-height:1.45; }
+  /* Nút nhỏ gọn — global .theme-btn có width:100% nên ở đây bắt buộc auto */
+  .am-detail-page .theme-btn {
+    width: auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.25;
+    border-radius: 5px;
+  }
+  .am-detail-page .theme-btn i { font-size: 10px; }
+  .am-detail-page .am-icon-btn { width: 28px; height: 28px; font-size: 12px; }
+  .am-detail-page .am-tabs { gap: 5px; margin-bottom: 8px; }
+  .am-detail-page .am-tabs .am-tab { padding: 5px 10px; font-size: 12px; font-weight: 600; border-radius: 6px; }
+  .am-detail-page .am-input { padding: 4px 8px; font-size: 12px; border-radius: 5px; }
+  .am-detail-page .am-file-browser > div:first-child { gap: 4px; }
+  .am-detail-page .am-editor-body { padding: 6px; gap: 6px; }
+  .am-detail-page .am-editor-body > div:first-child { gap: 6px; }
+  .am-detail-page #panel-console > div:first-child { gap: 6px; }
+  .am-detail-page #m-cmd { flex: 1; min-width: 120px; max-width: none; }
+  .am-detail-page h2 { font-size: 1.25rem; }
+  .am-detail-page #panel-main > div:first-child { gap: 6px; }
+  .am-detail-page #panel-console > div:first-child { justify-content: flex-start; }
+  .am-detail-page .am-editor-tabs { min-height: 30px; padding: 2px 4px 0; }
+  .am-detail-page .am-editor-tab { padding: 4px 6px; font-size: 11px; max-width: 180px; }
+  .am-pick-hint {
+    display:none; padding:8px 10px; border:1px dashed var(--card-border); border-radius:8px;
+    background:var(--nav-hover-bg); font-size:12px; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;
+  }
+  .am-picked-path { font-size:12px; color:#888; word-break:break-all; }
+</style>
+
+<div class="am-detail-page">
+<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+  <h2 style="margin:0;"><i class="fas fa-puzzle-piece"></i> <span id="m-name">{{ module_id }}</span></h2>
+  <a class="theme-btn" href="/app_modules" style="text-decoration:none;">← Modules List</a>
+</div>
+
+<div class="fm-card" style="margin-top:12px;">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+    <div><span style="color:#888;">ID:</span> <b id="m-id">{{ module_id }}</b> | <span id="m-status">...</span></div>
+  </div>
+
+  <div class="am-tabs" style="margin-top:10px;">
+    <div id="tab-main" class="am-tab active" onclick="switchTab('main')">Main</div>
+    <div id="tab-console" class="am-tab" onclick="switchTab('console')">Console</div>
+    <div id="tab-file" class="am-tab" onclick="switchTab('file')">File</div>
+    <div id="tab-setting" class="am-tab" onclick="switchTab('setting')">Setting</div>
+  </div>
+
+  <div id="panel-main" class="am-panel active">
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;flex-shrink:0;">
+      <button id="btn-start" class="am-icon-btn am-green" title="Start" onclick="startModule()"><i class="fas fa-play"></i></button>
+      <button id="btn-stop" class="am-icon-btn am-red" title="Stop" onclick="stopModule()"><i class="fas fa-stop"></i></button>
+      <button id="btn-restart" class="am-icon-btn am-orange" title="Restart" onclick="restartModule()"><i class="fas fa-rotate-right"></i></button>
+      <button type="button" class="theme-btn" onclick="saveConfig()"><i class="fas fa-save"></i> Save Config</button>
+      <button type="button" class="theme-btn" onclick="startMainFilePicker()"><i class="fas fa-folder-open"></i> Select File</button>
+    </div>
+    <div class="am-picked-path">Selected file: <span id="m-picked-file">(none)</span></div>
+    <div id="m-fields" style="display:grid;gap:8px;margin-top:4px;flex-shrink:0;"></div>
+    <div id="m-html-gui-wrap" class="m-html-gui-wrap">
+      <div id="m-html-gui-host" class="m-html-gui-host" data-am-gui-host="1"></div>
+    </div>
+  </div>
+
+  <div id="panel-console" class="am-panel">
+    <div style="display:flex;justify-content:flex-start;gap:6px;align-items:center;flex-wrap:wrap;">
+      <button type="button" class="theme-btn" onclick="showModuleCopyModal()" title="Bôi đen / copy như tab Shell" style="background:#17a2b8;border-color:#138496;">
+        <i class="fas fa-copy"></i> Select
+      </button>
+      <input id="m-cmd" class="am-input" placeholder="Lệnh trong thư mục module…" onkeypress="if(event.key==='Enter')execCmd()" style="min-width:180px;">
+      <button id="m-cmd-run" class="theme-btn" onclick="execCmd()">Run</button>
+      <button type="button" class="theme-btn" onclick="loadLogs()">Refresh</button>
+    </div>
+    <pre id="m-logs" class="am-xterm-out">(no logs)</pre>
+  </div>
+
+  <div id="panel-file" class="am-panel am-file-panel">
+    <div id="f-pick-hint" class="am-pick-hint">
+      <div>File picker đang bật: hãy click vào <b>file</b> để chọn và quay về tab Main.</div>
+      <button type="button" class="theme-btn" onclick="cancelMainFilePicker()">Cancel</button>
+    </div>
+    <div id="f-browser-col" class="am-file-browser-col">
+      <div id="f-file-toolbar" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+        <input id="f-path" class="am-input" style="max-width:100%;flex:1;min-width:140px;" value="" placeholder="Đường dẫn thư mục">
+        <button type="button" class="theme-btn" onclick="listFiles()">Open</button>
+        <button type="button" class="theme-btn" onclick="goUpFolder()">Up</button>
+        <button type="button" class="theme-btn" onclick="createFolder()">Folder</button>
+        <button type="button" class="theme-btn" onclick="createFile()">File</button>
+        <button type="button" class="theme-btn" onclick="uploadFileToModule()">Upload</button>
+        <button type="button" class="theme-btn" onclick="copySelected()">Copy</button>
+        <button type="button" class="theme-btn" onclick="renameSelected()">Rename</button>
+        <button type="button" class="theme-btn" onclick="deleteSelected()">Delete</button>
+        <input id="f-upload" type="file" style="display:none;" onchange="doUploadFile(this)">
+      </div>
+      <div class="am-file-list" id="f-list"></div>
+    </div>
+    <div id="f-editor-pane" class="am-editor-pane">
+      <div class="am-editor-head-row">
+        <button type="button" class="theme-btn" onclick="closeFileEditor()"><i class="fas fa-arrow-left"></i> Danh sách</button>
+        <div id="am-editor-tabs" class="am-editor-tabs" role="tablist"></div>
+      </div>
+      <div id="am-editor-body" class="am-editor-body" style="display:none;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <input id="f-edit-path" class="am-input" placeholder="file path" readonly style="flex:1;min-width:160px;">
+          <button type="button" class="theme-btn" onclick="saveFile()"><i class="fas fa-save"></i> Save</button>
+          <a id="f-download-link" class="theme-btn" href="javascript:void(0)" style="text-decoration:none;"><i class="fas fa-download"></i> Download</a>
+        </div>
+        <textarea id="f-content" class="am-input" spellcheck="false"></textarea>
+      </div>
+    </div>
+  </div>
+
+  <div id="panel-setting" class="am-panel">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <button type="button" class="theme-btn" onclick="deleteModule()">Xóa Module</button>
+    </div>
+  </div>
+</div>
+</div>
+
+<div id="am-module-copy-modal" role="dialog" aria-label="Copy console output">
+  <div class="am-copy-inner">
+    <div class="am-copy-head">
+      <span>Select — bôi đen &amp; copy</span>
+      <button type="button" class="theme-btn" onclick="document.getElementById('am-module-copy-modal').style.display='none'" style="background:#dc3545;">Đóng</button>
+    </div>
+    <textarea id="am-module-copy-ta" readonly spellcheck="false"></textarea>
+  </div>
+</div>
+
+<script>
+const moduleId = {{ module_id|tojson }};
+let moduleDetail = null;
+let selectedModuleFiles = [];
+/** GitHub/REPL-style: nhiều file mở, mỗi file một tab editor bên phải */
+const editorState = { tabs: [], activePath: null };
+const mainFilePicker = { active: false, targetId: '', resolve: null };
+
+function tabBaseName(path) {
+  const p = String(path || '');
+  const i = p.lastIndexOf('/');
+  return i < 0 ? p : p.slice(i + 1) || p;
+}
+
+function findEditorTab(path) {
+  return editorState.tabs.find(t => t.path === path);
+}
+
+function flushEditorToActive() {
+  const tab = findEditorTab(editorState.activePath);
+  const ta = document.getElementById('f-content');
+  if (!tab || !ta) return;
+  const cur = ta.value;
+  if (cur !== tab.content) {
+    tab.content = cur;
+    tab.dirty = true;
+  }
+}
+
+function renderEditorTabs() {
+  const wrap = document.getElementById('am-editor-tabs');
+  if (!wrap) return;
+  const rows = editorState.tabs.map(t => {
+    const row = document.createElement('div');
+    row.className = 'am-editor-tab' + (t.path === editorState.activePath ? ' active' : '') + (t.dirty ? ' dirty' : '');
+    row.setAttribute('role', 'tab');
+    row.title = tabBaseName(t.path);
+    const label = document.createElement('span');
+    label.style.cssText = 'overflow:hidden;text-overflow:ellipsis;';
+    label.textContent = tabBaseName(t.path);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'am-editor-tab-close';
+    close.title = 'Đóng tab';
+    close.textContent = '×';
+    row.addEventListener('click', () => setActiveEditorPath(t.path));
+    close.addEventListener('click', e => { e.stopPropagation(); closeEditorTab(t.path); });
+    row.append(label, close);
+    return row;
+  });
+  wrap.replaceChildren(...rows);
+}
+
+function syncEditorChrome() {
+  const has = editorState.tabs.length > 0;
+  const body = document.getElementById('am-editor-body');
+  if (body) body.style.display = has ? 'flex' : 'none';
+}
+
+function enterFileEditorView() {
+  document.getElementById('f-browser-col').style.display = 'none';
+  document.getElementById('f-editor-pane').classList.add('am-editor-visible');
+}
+
+function closeFileEditor() {
+  if (editorState.tabs.some(t => t.dirty)) {
+    if (!confirm('Có thay đổi chưa lưu. Về danh sách?')) return;
+  }
+  editorState.tabs = [];
+  editorState.activePath = null;
+  renderEditorTabs();
+  syncEditorChrome();
+  const ta = document.getElementById('f-content');
+  if (ta) ta.value = '';
+  const pathEl = document.getElementById('f-edit-path');
+  if (pathEl) pathEl.value = '';
+  document.getElementById('f-editor-pane').classList.remove('am-editor-visible');
+  document.getElementById('f-browser-col').style.display = '';
+  listFiles();
+}
+
+function showModuleCopyModal() {
+  const raw = document.getElementById('m-logs').textContent || '';
+  const ta = document.getElementById('am-module-copy-ta');
+  const modal = document.getElementById('am-module-copy-modal');
+  ta.value = raw;
+  modal.style.display = 'flex';
+  setTimeout(() => { ta.focus(); ta.select(); }, 40);
+}
+
+function pushEditorFromState() {
+  const tab = findEditorTab(editorState.activePath);
+  const ta = document.getElementById('f-content');
+  const pathEl = document.getElementById('f-edit-path');
+  const dl = document.getElementById('f-download-link');
+  if (!tab || !ta || !pathEl) return;
+  pathEl.value = tab.path;
+  ta.value = tab.content;
+  if (dl) {
+    dl.href = '/api/modules/files/download?id=' + encodeURIComponent(moduleId) + '&path=' + encodeURIComponent(tab.path);
+  }
+}
+
+function setActiveEditorPath(path) {
+  flushEditorToActive();
+  if (!findEditorTab(path)) return;
+  editorState.activePath = path;
+  renderEditorTabs();
+  pushEditorFromState();
+}
+
+function onEditorContentInput() {
+  const tab = findEditorTab(editorState.activePath);
+  const ta = document.getElementById('f-content');
+  if (!tab || !ta) return;
+  tab.content = ta.value;
+  tab.dirty = true;
+  const el = document.querySelector('#am-editor-tabs .am-editor-tab.active');
+  if (el && !el.classList.contains('dirty')) el.classList.add('dirty');
+}
+
+function closeEditorTab(path) {
+  const tab = findEditorTab(path);
+  if (!tab) return;
+  if (tab.dirty && !confirm('Tab chưa lưu — đóng và bỏ thay đổi?')) return;
+  editorState.tabs = editorState.tabs.filter(t => t.path !== path);
+  if (editorState.activePath === path) {
+    editorState.activePath = editorState.tabs.length ? editorState.tabs[editorState.tabs.length - 1].path : null;
+  }
+  renderEditorTabs();
+  syncEditorChrome();
+  if (editorState.activePath) pushEditorFromState();
+  else {
+    const ta = document.getElementById('f-content');
+    if (ta) ta.value = '';
+    const pathEl = document.getElementById('f-edit-path');
+    if (pathEl) pathEl.value = '';
+    document.getElementById('f-editor-pane').classList.remove('am-editor-visible');
+    document.getElementById('f-browser-col').style.display = '';
+    listFiles();
+  }
+}
+
+async function apiJson(url, opts={}) {
+  const r = await fetch(url, opts);
+  const d = await r.json();
+  if (!r.ok || d.error) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+}
+
+function switchTab(name) {
+  ['main','console','file','setting'].forEach(t => {
+    document.getElementById('tab-' + t).classList.toggle('active', t === name);
+    document.getElementById('panel-' + t).classList.toggle('active', t === name);
+  });
+}
+
+function setMainPickedPath(path) {
+  const el = document.getElementById('m-picked-file');
+  if (el) el.textContent = path || '(none)';
+}
+
+function renderPickHint() {
+  const hint = document.getElementById('f-pick-hint');
+  if (!hint) return;
+  hint.style.display = mainFilePicker.active ? 'flex' : 'none';
+}
+
+function cancelMainFilePicker() {
+  if (mainFilePicker.resolve) {
+    mainFilePicker.resolve({ ok: false, path: '' });
+  }
+  mainFilePicker.active = false;
+  mainFilePicker.targetId = '';
+  mainFilePicker.resolve = null;
+  renderPickHint();
+  switchTab('main');
+}
+
+function applyPickedPathToTarget(path) {
+  const host = document.getElementById('m-html-gui-host');
+  if (!host) return;
+  const targetId = (mainFilePicker.targetId || '').trim();
+  if (!targetId) return;
+  const target = host.querySelector('#' + CSS.escape(targetId));
+  if (!target) return;
+  if ('value' in target) target.value = path;
+  else target.textContent = path;
+  target.dispatchEvent(new Event('input', { bubbles: true }));
+  target.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function startMainFilePicker(targetId='') {
+  if (mainFilePicker.resolve) {
+    mainFilePicker.resolve({ ok: false, path: '' });
+  }
+  mainFilePicker.active = true;
+  mainFilePicker.targetId = targetId || '';
+  renderPickHint();
+  switchTab('file');
+}
+
+function collectHtmlGuiConfig() {
+  const host = document.getElementById('m-html-gui-host');
+  if (!host) return {};
+  const out = Object.create(null);
+  host.querySelectorAll('[data-module-config]').forEach(el => {
+    const k = el.getAttribute('data-module-config');
+    if (!k) return;
+    if (el.type === 'checkbox') out[k] = el.checked;
+    else if (el.type === 'number') out[k] = el.value === '' ? '' : Number(el.value);
+    else out[k] = el.value;
+  });
+  return out;
+}
+
+function applyHtmlGuiConfig(cfg) {
+  const host = document.getElementById('m-html-gui-host');
+  if (!host || !cfg) return;
+  host.querySelectorAll('[data-module-config]').forEach(el => {
+    const k = el.getAttribute('data-module-config');
+    if (!k || cfg[k] === undefined) return;
+    if (el.type === 'checkbox') el.checked = !!cfg[k];
+    else el.value = cfg[k] == null ? '' : String(cfg[k]);
+  });
+}
+
+function installModuleGuiBridges() {
+  window.__MODULE_ID__ = moduleId;
+  window.moduleShell = async function(cmd) {
+    const r = await fetch('/api/modules/shell_exec', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ id: moduleId, cmd: String(cmd || '') })
+    });
+    let j = {};
+    try { j = await r.json(); } catch (e) { j = { error: 'bad json' }; }
+    loadLogs().catch(() => {});
+    return j;
+  };
+  window.modulePrint = function(line) {
+    const pre = document.getElementById('m-logs');
+    if (!pre) return;
+    const t = pre.textContent;
+    const s = (line != null) ? String(line) : '';
+    pre.textContent = (t && t !== '(no logs)' && t !== '(module stopped)' ? t + '\n' : '') + s;
+    requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight; });
+  };
+  window.moduleUpload = async function(file, path='') {
+    if (!file) return { error: 'No file' };
+    const fd = new FormData();
+    fd.append('id', moduleId);
+    fd.append('path', String(path || ''));
+    fd.append('file', file);
+    const r = await fetch('/api/modules/files/upload', { method: 'POST', body: fd, credentials: 'same-origin' });
+    let j = {};
+    try { j = await r.json(); } catch (e) { j = { error: 'bad json' }; }
+    if (!r.ok && !j.error) j.error = 'HTTP ' + r.status;
+    return j;
+  };
+  window.moduleGetConfig = function() { return collectHtmlGuiConfig(); };
+  window.moduleApplyConfig = function(c) { applyHtmlGuiConfig(c || {}); };
+  window.modulePickFile = function(targetId='') {
+    startMainFilePicker(targetId || '');
+    return new Promise(resolve => {
+      mainFilePicker.resolve = resolve;
+    });
+  };
+}
+
+let __amGuiAutoSaveTimer = null;
+function bindHtmlGuiAutoSave(host) {
+  if (!host || host.dataset.amAutosave === '1') return;
+  host.dataset.amAutosave = '1';
+  const schedule = () => {
+    clearTimeout(__amGuiAutoSaveTimer);
+    __amGuiAutoSaveTimer = setTimeout(() => { pushHtmlGuiConfigToServer(); }, 650);
+  };
+  host.addEventListener('input', schedule);
+  host.addEventListener('change', schedule);
+}
+
+// GUI event bridge (NO JS needed in gui.html):
+// Python prints log lines like: GUI_SET|<id>|<seq>|<text>
+// This host page polls logs and updates document.getElementById(<id>).textContent.
+let __amGuiSetTimer = null;
+let __amGuiSetLastSeqById = Object.create(null);
+let __amGuiSetBoundForModule = '';
+function bindHtmlGuiLogSetEvents() {
+  if (__amGuiSetTimer && __amGuiSetBoundForModule === moduleId) return;
+  __amGuiSetBoundForModule = moduleId;
+  __amGuiSetLastSeqById = Object.create(null);
+  if (__amGuiSetTimer) clearInterval(__amGuiSetTimer);
+  __amGuiSetTimer = setInterval(async () => {
+    const panelMain = document.getElementById('panel-main');
+    if (!panelMain || !panelMain.classList.contains('active')) return;
+    try {
+      const d = await apiJson('/api/modules/logs?id=' + encodeURIComponent(moduleId));
+      const lines = (d.lines || []);
+      for (const ln of lines) {
+        if (!ln || !String(ln).startsWith('GUI_SET|')) continue;
+        const parts = String(ln).split('|');
+        // GUI_SET|id|seq|text...
+        if (parts.length < 4) continue;
+        const targetId = parts[1];
+        const seq = Number(parts[2]);
+        const text = parts.slice(3).join('|');
+        if (!targetId || !Number.isFinite(seq)) continue;
+        const last = __amGuiSetLastSeqById[targetId] ?? -1;
+        if (seq <= last) continue;
+        __amGuiSetLastSeqById[targetId] = seq;
+        const host = document.getElementById('m-html-gui-host');
+        const el = host && host.querySelector('#' + CSS.escape(targetId));
+        if (el) el.textContent = text;
+      }
+    } catch (e) {
+      // ignore polling errors
+    }
+  }, 800);
+}
+
+async function pushHtmlGuiConfigToServer() {
+  const values = collectHtmlGuiConfig();
+  if (!Object.keys(values).length) return;
+  try {
+    await apiJson('/api/modules/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: moduleId, values })
+    });
+    if (moduleDetail) moduleDetail.config = Object.assign({}, moduleDetail.config || {}, values);
+  } catch (e) { /* im lặng — tránh spam khi offline */ }
+}
+
+function safeModuleGuiUrl(value, element, attr) {
+  try {
+    const url = new URL(String(value), location.href);
+    if (url.protocol === 'http:' || url.protocol === 'https:') return true;
+    if (attr === 'href' && ['mailto:', 'tel:'].includes(url.protocol)) return true;
+    return element.tagName === 'IMG' && attr === 'src' && /^data:image\/(?:png|jpeg|gif|webp);base64,/i.test(String(value));
+  } catch (e) { return false; }
+}
+
+function injectModuleGuiHtml(html) {
+  const host = document.getElementById('m-html-gui-host');
+  if (!host) return;
+  // Installed module GUI code is executable by design. Metadata/config/files
+  // never enter this HTML path. Reject active URL schemes before insertion.
+  const template = document.createElement('template');
+  template.innerHTML = String(html);
+  template.content.querySelectorAll('base,meta[http-equiv]').forEach(el => el.remove());
+  template.content.querySelectorAll('*').forEach(el => {
+    for (const attr of ['src', 'href', 'action', 'formaction', 'poster', 'background', 'xlink:href', 'data']) {
+      if (el.hasAttribute(attr) && !safeModuleGuiUrl(el.getAttribute(attr), el, attr)) {
+        if (el.tagName === 'SCRIPT') el.remove();
+        else el.removeAttribute(attr);
+      }
+    }
+    el.removeAttribute('srcdoc');
+    el.removeAttribute('srcset');
+    if (el.tagName === 'A' && el.target === '_blank') el.rel = 'noopener noreferrer';
+  });
+  host.replaceChildren(template.content);
+  for (const old of [...host.querySelectorAll('script')]) {
+    const script = document.createElement('script');
+    for (const attr of old.attributes) script.setAttribute(attr.name, attr.value);
+    script.textContent = old.textContent;
+    old.replaceWith(script);
+  }
+}
+
+let __amGuiHtmlKey = '';
+async function syncModuleInlineGui(manifest) {
+  const wrap = document.getElementById('m-html-gui-wrap');
+  const host = document.getElementById('m-html-gui-host');
+  const gui = manifest.gui || {};
+  const htmlGui = ((gui.kind || gui.type || '') + '').toLowerCase() === 'html';
+  if (!htmlGui || !wrap || !host) {
+    if (wrap) wrap.classList.remove('is-visible');
+    if (host) {
+      host.innerHTML = '';
+    }
+    __amGuiHtmlKey = '';
+    return;
+  }
+  wrap.classList.add('is-visible');
+  const key = moduleId + '|' + (gui.file || 'gui.html');
+  if (__amGuiHtmlKey === key && host.childNodes.length) {
+    applyHtmlGuiConfig((moduleDetail && moduleDetail.config) || {});
+    return;
+  }
+  const r = await fetch('/api/modules/gui_fragment?id=' + encodeURIComponent(moduleId), { credentials: 'same-origin' });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || j.error) {
+    const error = document.createElement('p');
+    error.style.cssText = 'color:#888;font-size:13px';
+    error.textContent = String(j.error || 'GUI load failed');
+    host.replaceChildren(error);
+    return;
+  }
+  installModuleGuiBridges();
+  injectModuleGuiHtml(j.fragment || '');
+  __amGuiHtmlKey = key;
+  bindHtmlGuiAutoSave(host);
+  applyHtmlGuiConfig((moduleDetail && moduleDetail.config) || {});
+  bindHtmlGuiLogSetEvents();
+}
+
+function fieldNode(field, value) {
+  const key = String(field.id || field.name || '');
+  const id = 'fld_' + key;
+  const row = document.createElement('div');
+  row.style.cssText = 'display:grid;gap:4px;';
+  const label = document.createElement('label');
+  label.style.fontWeight = '600';
+  label.htmlFor = id;
+  label.textContent = String(field.label || key);
+  row.appendChild(label);
+  if (field.description) {
+    const desc = document.createElement('div');
+    desc.style.cssText = 'font-size:12px;color:#888;';
+    desc.textContent = String(field.description);
+    row.appendChild(desc);
+  }
+  const type = String(field.type || 'text').toLowerCase();
+  let input;
+  if (type === 'textarea') {
+    input = document.createElement('textarea');
+    input.style.minHeight = '80px';
+    input.value = String(value ?? field.default ?? '');
+  } else if (type === 'select') {
+    input = document.createElement('select');
+    for (const option of (Array.isArray(field.options) ? field.options : [])) {
+      const item = document.createElement('option');
+      const optionValue = typeof option === 'string' ? option : (option?.value ?? '');
+      item.value = String(optionValue);
+      item.textContent = String(typeof option === 'string' ? option : (option?.label ?? optionValue));
+      item.selected = item.value === String(value ?? field.default ?? '');
+      input.appendChild(item);
+    }
+  } else {
+    input = document.createElement('input');
+    input.type = ['number', 'range', 'file'].includes(type) ? type : 'text';
+    if (type !== 'file') input.value = String(value ?? field.default ?? ((type === 'number' || type === 'range') ? 0 : ''));
+    if (type === 'number' || type === 'range') {
+      for (const attr of ['min', 'max', 'step']) {
+        if (field[attr] !== undefined) input.setAttribute(attr, String(field[attr]));
+      }
+    }
+  }
+  input.id = id;
+  input.className = 'am-input';
+  row.appendChild(input);
+  return row;
+}
+
+function setStatus(running, activeAction='') {
+  document.getElementById('m-status').innerHTML = running
+    ? '<span style="color:#28a745;font-weight:600;">running</span>'
+    : '<span style="color:#999;font-weight:600;">stopped</span>';
+  document.getElementById('m-cmd').disabled = !running;
+  document.getElementById('m-cmd-run').disabled = !running;
+  document.getElementById('btn-start').classList.toggle('active', activeAction === 'start' || (running && !activeAction));
+  document.getElementById('btn-stop').classList.toggle('active', activeAction === 'stop' || (!running && !activeAction));
+  document.getElementById('btn-restart').classList.toggle('active', activeAction === 'restart');
+}
+
+async function loadDetail() {
+  const d = await apiJson('/api/modules/detail?id=' + encodeURIComponent(moduleId));
+  moduleDetail = d;
+  const m = d.manifest || {};
+  document.getElementById('m-name').innerText = m.name || moduleId;
+  document.getElementById('m-id').innerText = moduleId;
+  setStatus(!!d.running);
+  await syncModuleInlineGui(m);
+  const fields = Array.isArray(m.ui?.fields) ? m.ui.fields : [];
+  const cfg = d.config || {};
+  const fieldsHost = document.getElementById('m-fields');
+  const nodes = fields.filter(f => f && typeof f === 'object').map(f => fieldNode(f, cfg[f.id || f.name]));
+  if (nodes.length) fieldsHost.replaceChildren(...nodes);
+  else {
+    const empty = document.createElement('div');
+    empty.style.color = '#888';
+    empty.textContent = 'No manifest ui.fields.';
+    fieldsHost.replaceChildren(empty);
+  }
+}
+
+async function saveConfig() {
+  if (!moduleDetail) return;
+  const rawFields = moduleDetail.manifest?.ui?.fields;
+  const fields = Array.isArray(rawFields) ? rawFields.filter(f => f && typeof f === 'object') : [];
+  const values = Object.create(null);
+  for (const f of fields) {
+    const key = f.id || f.name;
+    const t = (f.type || 'text').toLowerCase();
+    const el = document.getElementById('fld_' + key);
+    if (!el || !key) continue;
+    if (t === 'file') {
+      if (el.files && el.files[0]) {
+        const fd = new FormData();
+        fd.append('id', moduleId);
+        fd.append('field', key);
+        fd.append('file', el.files[0]);
+        const r = await fetch('/api/modules/upload_data', { method:'POST', body: fd });
+        const up = await r.json();
+        if (!r.ok || up.error) throw new Error(up.error || 'upload failed');
+        values[key] = up.path;
+      }
+    } else if (t === 'number' || t === 'range') values[key] = Number(el.value);
+    else values[key] = el.value;
+  }
+  Object.assign(values, collectHtmlGuiConfig());
+  await apiJson('/api/modules/config', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id: moduleId, values }) });
+  await loadDetail();
+}
+
+async function startModule() { setStatus(true,'start'); await apiJson('/api/modules/run', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id: moduleId}) }); await loadDetail(); }
+async function stopModule() { setStatus(false,'stop'); await apiJson('/api/modules/stop', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id: moduleId}) }); await loadDetail(); document.getElementById('m-logs').textContent='(module stopped)'; }
+async function restartModule() { setStatus(true,'restart'); await apiJson('/api/modules/restart', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id: moduleId}) }); await loadDetail(); }
+
+async function loadLogs() {
+  const d = await apiJson('/api/modules/logs?id=' + encodeURIComponent(moduleId));
+  const pre = document.getElementById('m-logs');
+  pre.textContent = (d.lines || []).join('\n') || '(no logs)';
+  pre.scrollTop = pre.scrollHeight;
+}
+
+async function execCmd() {
+  const cmd = (document.getElementById('m-cmd').value || '').trim();
+  if (!cmd) return;
+  const d = await apiJson('/api/modules/shell_exec', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id: moduleId, cmd }) });
+  const out = ((d.stdout || '') + (d.stderr ? ('\n[stderr]\n' + d.stderr) : '')).trim() || '(empty output)';
+  document.getElementById('m-logs').textContent = out;
+  document.getElementById('m-cmd').value = '';
+  await loadLogs();
+}
+
+async function listFiles() {
+  const rel = document.getElementById('f-path').value || '';
+  const d = await apiJson('/api/modules/files/list', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ id: moduleId, path: rel })
+  });
+  document.getElementById('f-path').value = d.path || '';
+  const list = document.getElementById('f-list');
+  if (!d.items || d.items.length === 0) {
+    list.innerHTML = '<div class="am-file-row" style="color:#888;">Empty folder</div>';
+    selectedModuleFiles = [];
+    return;
+  }
+  const rows = d.items.map(it => {
+    const row = document.createElement('div');
+    row.className = 'am-file-row';
+    const main = document.createElement('div');
+    main.style.cssText = 'display:flex;gap:6px;align-items:center;min-width:0;';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.addEventListener('change', () => toggleSelectFile(String(it.name), checkbox.checked));
+    const label = document.createElement('span');
+    label.style.cssText = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+    label.textContent = (it.is_dir ? '[DIR] ' : '') + String(it.name);
+    label.addEventListener('click', () => openFileEntry(String(it.name), !!it.is_dir));
+    main.append(checkbox, label);
+    const meta = document.createElement('div');
+    meta.style.cssText = 'display:flex;gap:6px;align-items:center;flex-shrink:0;';
+    const size = document.createElement('span');
+    size.style.color = '#888';
+    size.textContent = it.is_dir ? '' : String(it.size) + ' B';
+    meta.appendChild(size);
+    row.append(main, meta);
+    return row;
+  });
+  list.replaceChildren(...rows);
+  selectedModuleFiles = [];
+}
+
+function joinRel(base, name) {
+  if (!base) return name;
+  return base.replace(/\/+$/,'') + '/' + name;
+}
+
+async function openFileEntry(name, isDir) {
+  const base = document.getElementById('f-path').value || '';
+  const rel = joinRel(base, name);
+  if (isDir) {
+    document.getElementById('f-path').value = rel;
+    await listFiles();
+    return;
+  }
+  if (mainFilePicker.active) {
+    setMainPickedPath(rel);
+    applyPickedPathToTarget(rel);
+    if (mainFilePicker.resolve) mainFilePicker.resolve({ ok: true, path: rel });
+    mainFilePicker.active = false;
+    mainFilePicker.targetId = '';
+    mainFilePicker.resolve = null;
+    renderPickHint();
+    switchTab('main');
+    return;
+  }
+  if (findEditorTab(rel)) {
+    setActiveEditorPath(rel);
+    enterFileEditorView();
+    return;
+  }
+  const d = await apiJson('/api/modules/files/read', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ id: moduleId, path: rel })
+  });
+  editorState.tabs.push({ path: rel, content: d.content || '', dirty: false });
+  editorState.activePath = rel;
+  renderEditorTabs();
+  syncEditorChrome();
+  pushEditorFromState();
+  enterFileEditorView();
+}
+
+async function saveFile() {
+  flushEditorToActive();
+  const rel = (document.getElementById('f-edit-path').value || '').trim();
+  if (!rel) return alert('Chưa chọn file để save');
+  const tab = findEditorTab(rel);
+  const content = tab ? tab.content : (document.getElementById('f-content').value || '');
+  await apiJson('/api/modules/files/write', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ id: moduleId, path: rel, content })
+  });
+  if (tab) tab.dirty = false;
+  renderEditorTabs();
+  await listFiles();
+}
+
+function toggleSelectFile(name, checked) {
+  const base = document.getElementById('f-path').value || '';
+  const rel = joinRel(base, name);
+  if (checked) {
+    if (!selectedModuleFiles.includes(rel)) selectedModuleFiles.push(rel);
+  } else {
+    selectedModuleFiles = selectedModuleFiles.filter(x => x !== rel);
+  }
+}
+
+async function deleteSelected() {
+  if (selectedModuleFiles.length === 0) return alert('Chọn file/folder để xóa');
+  if (!confirm('Xóa ' + selectedModuleFiles.length + ' mục đã chọn?')) return;
+  const removed = selectedModuleFiles.slice();
+  await apiJson('/api/modules/files/delete', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ id: moduleId, paths: selectedModuleFiles })
+  });
+  selectedModuleFiles = [];
+  const rm = new Set(removed);
+  editorState.tabs = editorState.tabs.filter(t => !rm.has(t.path));
+  if (editorState.activePath && rm.has(editorState.activePath)) {
+    editorState.activePath = editorState.tabs.length ? editorState.tabs[editorState.tabs.length - 1].path : null;
+  }
+  renderEditorTabs();
+  syncEditorChrome();
+  if (editorState.activePath) pushEditorFromState();
+  else {
+    const ta = document.getElementById('f-content');
+    if (ta) ta.value = '';
+    const pathEl = document.getElementById('f-edit-path');
+    if (pathEl) pathEl.value = '';
+    if (editorState.tabs.length === 0) {
+      document.getElementById('f-editor-pane').classList.remove('am-editor-visible');
+      document.getElementById('f-browser-col').style.display = '';
+    }
+  }
+  await listFiles();
+}
+
+async function copySelected() {
+  if (selectedModuleFiles.length === 0) return alert('Chọn file/folder để copy');
+  const dest = prompt('Copy tới thư mục (relative):', document.getElementById('f-path').value || '');
+  if (dest === null) return;
+  await apiJson('/api/modules/files/copy', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ id: moduleId, sources: selectedModuleFiles, dest: dest || '' })
+  });
+  await listFiles();
+}
+
+async function renameSelected() {
+  if (selectedModuleFiles.length !== 1) return alert('Chọn đúng 1 file hoặc thư mục để đổi tên');
+  const oldPath = selectedModuleFiles[0];
+  const short = tabBaseName(oldPath);
+  const nn = prompt('Tên mới:', short);
+  if (nn == null || !nn.trim() || nn.trim() === short) return;
+  const d = await apiJson('/api/modules/files/rename', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ id: moduleId, path: oldPath, new_name: nn.trim() })
+  });
+  const newPath = d.new_path || '';
+  editorState.tabs.forEach(t => { if (t.path === oldPath) t.path = newPath; });
+  if (editorState.activePath === oldPath) editorState.activePath = newPath;
+  selectedModuleFiles = [];
+  renderEditorTabs();
+  pushEditorFromState();
+  await listFiles();
+}
+
+function uploadFileToModule() {
+  document.getElementById('f-upload').click();
+}
+
+async function doUploadFile(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  const fd = new FormData();
+  fd.append('id', moduleId);
+  fd.append('path', document.getElementById('f-path').value || '');
+  fd.append('file', f);
+  const r = await fetch('/api/modules/files/upload', { method:'POST', body: fd });
+  const d = await r.json();
+  if (!r.ok || d.error) return alert(d.error || 'Upload failed');
+  input.value = '';
+  await listFiles();
+}
+
+function goUpFolder() {
+  const p = (document.getElementById('f-path').value || '').trim();
+  if (!p) return;
+  const arr = p.split('/').filter(Boolean);
+  arr.pop();
+  document.getElementById('f-path').value = arr.join('/');
+  listFiles();
+}
+
+async function createFolder() {
+  const name = prompt('Tên folder mới:');
+  if (!name) return;
+  const base = document.getElementById('f-path').value || '';
+  await apiJson('/api/modules/files/mkdir', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ id: moduleId, path: base, name })
+  });
+  await listFiles();
+}
+
+async function createFile() {
+  const name = prompt('Tên file mới:');
+  if (!name) return;
+  const base = document.getElementById('f-path').value || '';
+  const rel = joinRel(base, name);
+  await apiJson('/api/modules/files/write', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ id: moduleId, path: rel, content: '' })
+  });
+  if (findEditorTab(rel)) {
+    setActiveEditorPath(rel);
+    enterFileEditorView();
+  } else {
+    editorState.tabs.push({ path: rel, content: '', dirty: false });
+    editorState.activePath = rel;
+    renderEditorTabs();
+    syncEditorChrome();
+    pushEditorFromState();
+    enterFileEditorView();
+  }
+  await listFiles();
+}
+
+async function deleteModule() {
+  if (!confirm('Xóa module này?')) return;
+  await apiJson('/api/modules/delete', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id: moduleId }) });
+  window.location.href = '/app_modules';
+}
+
+setInterval(async () => {
+  await loadDetail().catch(() => {});
+  if (document.getElementById('panel-console').classList.contains('active')) {
+    await loadLogs().catch(() => {});
+  }
+}, 2500);
+
+loadDetail().then(() => {
+  loadLogs();
+  listFiles();
+  const ta = document.getElementById('f-content');
+  if (ta) ta.addEventListener('input', onEditorContentInput);
+}).catch(e => alert('Load module lỗi: ' + e.message));
+</script>
+{% endblock %}

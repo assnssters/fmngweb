@@ -1,0 +1,94 @@
+{% extends 'base.html' %}
+{% block title %}App Modules{% endblock %}
+{% block content %}
+<div style="display:flex;justify-content:space-between;align-items:center;">
+  <h2 style="margin:0;"><i class="fas fa-puzzle-piece"></i> App Modules</h2>
+</div>
+
+<div class="fm-card" style="margin-top:12px;">
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+    <input id="module-zip" type="file" accept=".zip" style="display:none;">
+    <span id="module-zip-name" style="color:#888;min-width:220px;">Chưa chọn file</span>
+    <button class="theme-btn" onclick="document.getElementById('module-zip').click()">Chọn gói .zip</button>
+    <button class="theme-btn" onclick="importModuleZip()">Import .zip</button>
+    <button class="theme-btn" onclick="loadModules()">Refresh</button>
+  </div>
+  <div id="modules-list" style="display:grid;gap:8px;margin-top:12px;">
+    <div style="text-align:center;color:#888;">Loading...</div>
+  </div>
+</div>
+
+<script>
+async function apiJson(url, opts={}) {
+  const r = await fetch(url, opts);
+  const d = await r.json();
+  if (!r.ok || d.error) throw new Error(d.error || ('HTTP ' + r.status));
+  return d;
+}
+
+async function importModuleZip() {
+  const input = document.getElementById('module-zip');
+  if (!input.files || input.files.length === 0) return alert('Chọn file .zip');
+  const fd = new FormData();
+  fd.append('file', input.files[0]);
+  try {
+    const d = await apiJson('/api/modules/import', { method:'POST', body: fd });
+    alert('Imported: ' + d.module_id);
+    input.value = '';
+    document.getElementById('module-zip-name').innerText = 'Chưa chọn file';
+    loadModules();
+  } catch (e) { alert('Import lỗi: ' + e.message); }
+}
+
+function statusHtml(running) {
+  return running
+    ? '<span style="color:#28a745;font-weight:600;">running</span>'
+    : '<span style="color:#999;font-weight:600;">stopped</span>';
+}
+
+async function loadModules() {
+  try {
+    const d = await apiJson('/api/modules/list');
+    const list = document.getElementById('modules-list');
+    list.innerHTML = '';
+    if (!d.modules || d.modules.length === 0) {
+      list.innerHTML = '<div style="text-align:center;color:#888;">No modules</div>';
+      return;
+    }
+    d.modules.forEach(m => {
+      const card = document.createElement('div');
+      card.className = 'fm-card';
+      card.style.marginTop = '0';
+      card.style.padding = '8px 10px';
+      card.style.cursor = 'pointer';
+      card.onclick = () => { window.location.href = '/app_modules/' + encodeURIComponent(m.id); };
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;';
+      const info = document.createElement('div');
+      const name = document.createElement('b');
+      name.textContent = String(m.name ?? m.id ?? '');
+      const meta = document.createElement('span');
+      meta.style.color = '#888';
+      meta.textContent = `(${m.id ?? ''}) v${m.version ?? ''}`;
+      info.append(name, document.createTextNode(' '), meta);
+      const status = document.createElement('div');
+      status.style.cssText = 'display:flex;gap:8px;align-items:center;';
+      status.innerHTML = statusHtml(!!m.running);
+      row.append(info, status);
+      card.appendChild(row);
+      list.appendChild(card);
+    });
+  } catch (e) {
+    alert('Load modules lỗi: ' + e.message);
+  }
+}
+
+document.getElementById('module-zip').addEventListener('change', (e) => {
+  const f = e.target.files && e.target.files[0];
+  document.getElementById('module-zip-name').innerText = f ? f.name : 'Chưa chọn file';
+});
+
+setInterval(loadModules, 2500);
+loadModules();
+</script>
+{% endblock %}

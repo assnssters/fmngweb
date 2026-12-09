@@ -1,0 +1,23 @@
+<p><strong>Tham số chạy</strong></p>
+<label>Message: <input type="text" data-module-config="message" placeholder="ghi vào module_config.json" class="am-input" style="min-width:220px;"></label>
+<br><br>
+<label>Số lần in: <input type="number" data-module-config="repeat" value="3" min="1" class="am-input" style="width:80px;"></label>
+<br><br>
+<button type="button" class="theme-btn" id="btnPing">modulePrint (Console)</button>
+<button type="button" class="theme-btn" id="btnShell">python --version (moduleShell)</button>
+<pre id="out" style="margin-top:10px;font-size:12px;color:var(--text-color);"></pre>
+<script>
+(function(){
+  var el = document.getElementById('out');
+  document.getElementById('btnPing').onclick = function(){
+    modulePrint('[GUI] ping ' + new Date().toISOString());
+    el.textContent = 'Đã gửi dòng lên tab Console.';
+  };
+  document.getElementById('btnShell').onclick = async function(){
+    el.textContent = 'Đang chạy lệnh…';
+    var j = await moduleShell('python --version');
+    if (j.error) { el.textContent = 'Lỗi: ' + j.error; return; }
+    el.textContent = (j.stdout || '') + (j.stderr || '');
+  };
+})();
+</script>
