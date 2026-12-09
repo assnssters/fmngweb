@@ -27,8 +27,11 @@ Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi 
 - Actions của commit `a397dc7` đã build và chạy standalone smoke thành công
   trên Linux x64/ARM64 và Windows x64/ARM64. Job checks qua định dạng nhưng
   Clippy báo borrow thừa khi ghi log HTTP; đã bỏ borrow để chạy lại CI.
-- Chỉ rà mã, không chạy compile/test/check cục bộ theo yêu cầu; commit/push
-  để GitHub Actions xác minh bản sửa, chưa có kết quả CI mới.
+- Không chạy compile/test/check cục bộ theo yêu cầu. Actions run
+  `48315730171` của commit `a1a1dac` đã thành công: fmt, Clippy, Rust tests,
+  client tests và build/standalone smoke trên cả bốn target Linux/Windows
+  x64/ARM64. Kết quả này xác minh smoke nhúng HTML/iframe; không xác nhận
+  đã thử thao tác bàn phím Android thực tế hoặc toàn bộ chức năng Windows.
 
 ## Terminal mobile, module JSON và vận hành — 2026-12-09
 
