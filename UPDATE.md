@@ -24,6 +24,9 @@ Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi 
   formatter để ghi lại định dạng; cập nhật regression escape ID module theo
   vị trí JSON trong JavaScript của client hiện tại và mock DOM tối thiểu cho
   test bàn phím sau khi client thêm thanh điều khiển mobile.
+- Actions của commit `a397dc7` đã build và chạy standalone smoke thành công
+  trên Linux x64/ARM64 và Windows x64/ARM64. Job checks qua định dạng nhưng
+  Clippy báo borrow thừa khi ghi log HTTP; đã bỏ borrow để chạy lại CI.
 - Chỉ rà mã, không chạy compile/test/check cục bộ theo yêu cầu; commit/push
   để GitHub Actions xác minh bản sửa, chưa có kết quả CI mới.
 

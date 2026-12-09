@@ -63,7 +63,7 @@ impl From<serde_json::Error> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         if self.0.is_server_error() {
-            logging::error(&format!("HTTP {}: {}", self.0, self.1));
+            logging::error(format!("HTTP {}: {}", self.0, self.1));
         }
         (self.0, axum::Json(json!({"error":self.1}))).into_response()
     }
