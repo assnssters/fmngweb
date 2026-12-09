@@ -6,7 +6,7 @@
 - Xoá mã nguồn Python cũ (`.py`) cùng mã/build/cache cũ không còn dùng. Không phục hồi các bản Python/C++ cũ.
 - Giữ nguyên các file client hiện có, bao gồm HTML, CSS, hình ảnh, module GUI và dữ liệu người dùng. Chỉ sửa client khi cần sửa lỗi hoặc để tương thích backend Rust; không xoá hay thay thế giao diện.
 - Giữ mật khẩu/hash, ID client, trạng thái relay, cấu hình module và dữ liệu người dùng. Dùng dữ liệu tạm khi thử nghiệm.
-- Binary phân phối phải chạy độc lập: nhúng toàn bộ template chính và CSS qua `src/assets.rs`, nhúng source/runtime và GUI/config mặc định của demo. Giữ file client nguồn trong repository để tiếp tục bảo trì; không yêu cầu các file đó nằm cạnh binary lúc chạy.
+- Binary phân phối phải chạy độc lập: nhúng toàn bộ template chính và CSS qua `src/assets.rs`. Giữ file client nguồn trong repository để tiếp tục bảo trì; không yêu cầu các file đó nằm cạnh binary lúc chạy. Không nhúng hoặc tự tạo module ví dụ.
 - Dữ liệu mặc định ở `~/.winmng` (`%USERPROFILE%\.winmng` trên Windows); `--root` chỉ đổi thư mục dữ liệu. Các lệnh đổi mật khẩu, reset ID và chạy server phải dùng cùng thư mục dữ liệu nếu cần chia sẻ cấu hình. Khi thử bản nhúng, dùng home hoặc `--root` tạm để không thay đổi dữ liệu thật.
 - `config.json` được tạo với giá trị mặc định khi chưa có và đọc lại khi khởi động, giới hạn 64 KiB. Không ghi đè cấu hình người dùng. Host/port ưu tiên cờ CLI, rồi biến `HOST`/`PORT`, rồi JSON; `--server` ưu tiên hơn JSON. Không đưa cấu hình thực hoặc thông tin relay riêng vào Git/artifact.
 - CI tạo binary cho bốn target Linux/Windows của workflow, Linux dùng musl và Windows MSVC bật `+crt-static`. Cache Cargo theo target; artifact chỉ chứa binary, không chứa source, HTML, dữ liệu riêng hay cache. Không khẳng định đã test runtime của target nếu mới cross-build hoặc kiểm tra kiểu.
@@ -21,16 +21,37 @@
 - Giới hạn bộ đệm, số kết nối/tác vụ và kích thước dữ liệu từ client; giải phóng process, task và permit khi phiên kết thúc.
 - Build release dùng profile gọn hiện có trong `Cargo.toml` (ThinLTO, strip symbols). Không thêm dependency hoặc runtime nặng nếu thư viện hiện có đáp ứng được.
 
+## Ghi đè mới nhất của chủ dự án
+
+- Terminal mobile phải giữ vùng nội dung ổn định khi bàn phím Android mở, không
+  đẩy log lên ngoài viewport. Thanh điều khiển nổi phải bám toàn bộ chiều ngang
+  viewport phía trên bàn phím, cập nhật khi xoay/phóng to và không làm ẩn bàn
+  phím. Có hai hàng phím Esc/Key/giữ màn hình/Home/Up/End/PgUp và
+  Tab/Ctrl/Alt/Left/Down/Right/PgDn; Ctrl, Alt và giữ màn hình có màu trạng
+  thái, phím điều hướng hỗ trợ nhấn giữ.
+- PTY bắt đầu tại `terminal_home` trong `config.json`, mặc định `~`.
+- Module là manifest JSON tự mô tả: HTML nhúng hoặc file phụ, input/toggle,
+  nút hành động, args và tải binary theo `$os`, `$arch`, `$exe`. Không thêm
+  example/module hướng dẫn vào bản phát hành và không dựng nút start/stop chung;
+  từng manifest tự quyết định hành động.
+- Cổng mặc định manager là 8765, relay là 8766 và vẫn cho phép cấu hình/CLI
+  ghi đè. Xoá `~/.winmng/winmng.log` khi khởi động; lỗi bind cổng và lỗi nặng
+  phải vừa ghi log vừa in thẳng terminal.
+- Người dùng yêu cầu lượt này không compile/test cục bộ vì thiết bị ít RAM;
+  chỉ commit/push để GitHub Actions build, không tự chạy các lệnh kiểm tra.
+
 ## Quy trình làm việc
 
 1. Đọc `UPDATE.md` và phần liên quan trong mã trước khi sửa; kiểm tra thay đổi chưa commit và tránh ghi đè việc của agent khác.
 2. Chia việc theo vùng file tách biệt khi có nhiều agent. Trước build cuối, hợp nhất thay đổi và kiểm tra chúng cùng hoạt động.
-3. Sau sửa Rust chạy `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings` và `cargo test --locked`. Sau sửa client chạy `node --test tests/*.test.cjs`; nếu có Chromium, chạy `node tests/browser_smoke.cjs ./target/release/winmng` sau khi build.
-   Với thay đổi nhúng tài nguyên, kiểm tra chạy binary đã chép sang thư mục trống, dùng thư mục dữ liệu chưa có HTML/static; xác minh login, CSS, các trang, khởi tạo demo và việc giữ nguyên GUI/config đã sửa sau restart. Sửa HTML/CSS cần build lại binary để kiểm tra đúng phiên bản.
+3. Thông thường các lệnh kiểm tra Rust/client bên dưới được dùng trên máy build.
+   Tuy nhiên, yêu cầu mới nhất là không chạy compile/test/check cục bộ trên
+   thiết bị hiện tại; đẩy code để GitHub Actions build. Không báo kiểm tra đã
+   đạt khi chưa có kết quả từ CI. Sửa HTML/CSS phải build lại binary mới áp dụng.
 4. Cập nhật `UPDATE.md` khi hoàn tất thay đổi có ý nghĩa: tính năng/lỗi, file/vùng liên quan, kiểm chứng và giới hạn còn lại. Không ghi thông tin bí mật hoặc giá trị token/mật khẩu.
 5. Khi được yêu cầu build, tạo và kiểm tra binary chạy được trước khi dọn `target/`. Nếu yêu cầu giữ binary gọn ở thư mục dự án, chép `target/release/winmng` ra `./winmng` rồi mới chạy `cargo clean`.
 6. Chỉ dọn output/cache được sinh ra (`target/`, cache, build cũ). Không xoá HTML/client, `static/`, `modules/`, file dữ liệu, cấu hình người dùng hoặc file cần cho lúc chạy.
-7. Giữ `/winmng`, `/winmng.exe`, hash mật khẩu, ID client và trạng thái relay ngoài Git/artifact. Không ignore hoặc xoá nhầm manifest/config mẫu và GUI/source của module demo được nhúng lúc build.
+7. Giữ `/winmng`, `/winmng.exe`, hash mật khẩu, ID client và trạng thái relay ngoài Git/artifact. Không xoá dữ liệu module do người dùng cài đặt khi loại bỏ example khỏi mã nguồn.
 
 ## Lệnh thường dùng
 

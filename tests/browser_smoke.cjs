@@ -58,7 +58,6 @@ async function main() {
         assert.equal(stylesheet.status, 200);
         assert.match(stylesheet.headers.get('content-type'), /text\/css/);
         assert.ok((await stylesheet.text()).startsWith(':root'));
-        assert.ok((await fs.stat(path.join(state, 'modules/demo_inline_gui/module_config.json'))).isFile());
         console.log('Standalone executable and ~/.winmng initialization passed.');
         const version = spawn(process.env.CHROMIUM || 'chromium-browser', [
             '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
@@ -145,10 +144,9 @@ async function main() {
             assert.ok(response.ok, `${route}: ${JSON.stringify(result)}`);
             return result;
         }
-        await api('/api/modules/run', { id: 'demo_inline_gui' });
-        await until(async () => (await api('/api/modules/logs?id=demo_inline_gui')).lines.some(line => line.includes('demo_inline_gui started')), 'native built-in module');
-        await api('/api/modules/stop', { id: 'demo_inline_gui' });
-        console.log('Native built-in module lifecycle passed.');
+        const modules = await api('/api/modules/list');
+        assert.ok(Array.isArray(modules.modules));
+        assert.ok(!modules.modules.some(item => item.id === 'demo_inline_gui'));
         await navigate('/shell', 'typeof Terminal === "function" && typeof tabs !== "undefined" && Object.values(tabs).some(t => t.ws?.readyState === WebSocket.OPEN)');
         const mobile = await evaluate('const t=Object.values(tabs)[0]; focusTerminal(t,true); ({readOnly:t.term.textarea.readOnly})');
         // The bridge exposes focus through the active element, without exposing
@@ -189,7 +187,7 @@ async function main() {
         assert.ok(Date.now() - shutdownAt < 8000, 'server shutdown with open terminal');
         assert.equal(server.exitCode, 0, serverOutput);
         assert.deepEqual(scriptErrors, [], scriptErrors.join('\n'));
-        console.log('Chromium mobile smoke passed: login, native Linux filenames, built-in Rust module, Vietnamese IME terminal and shutdown.');
+        console.log('Chromium mobile smoke passed: login, native Linux filenames, JSON module list, Vietnamese IME terminal and shutdown.');
     } finally {
         if (cdp) cdp.close();
         await stop(chrome);

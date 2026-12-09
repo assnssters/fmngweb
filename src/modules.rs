@@ -87,64 +87,9 @@ pub struct ModulesState {
     processes: Mutex<HashMap<String, ModuleProcess>>,
     logs: RwLock<HashMap<String, SharedLog>>,
     shutting_down: AtomicBool,
+    client: reqwest::Client,
 }
 
-/// Create the bundled demo module in the mutable data directory on first run.
-/// User edits are kept because every file is created with `create_new`.
-pub fn initialize(root: &FsPath) -> std::io::Result<()> {
-    let dir = root.join("modules").join("demo_inline_gui");
-    std::fs::create_dir_all(&dir)?;
-    for (name, data) in [
-        (
-            "manifest.json",
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/modules/demo_inline_gui/manifest.json"
-            ))
-            .as_slice(),
-        ),
-        (
-            "module_config.json",
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/modules/demo_inline_gui/module_config.json"
-            ))
-            .as_slice(),
-        ),
-        (
-            "main.rs",
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/modules/demo_inline_gui/main.rs"
-            ))
-            .as_slice(),
-        ),
-        (
-            "gui.html",
-            include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/modules/demo_inline_gui/gui.html"
-            ))
-            .as_slice(),
-        ),
-    ] {
-        let path = dir.join(name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                file.write_all(data)?;
-                file.sync_all()?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
 impl ModulesState {
     pub fn new(root: &FsPath) -> Self {
         Self {
@@ -153,6 +98,12 @@ impl ModulesState {
             processes: Mutex::new(HashMap::new()),
             logs: RwLock::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
+            client: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(20))
+                .timeout(Duration::from_secs(600))
+                .pool_max_idle_per_host(2)
+                .build()
+                .unwrap_or_default(),
         }
     }
     fn dir(&self, id: &str) -> Result<PathBuf> {
@@ -180,18 +131,29 @@ impl ModulesState {
         Ok(m)
     }
     async fn config(&self, id: &str) -> Result<Value> {
+        let manifest = self.manifest(id).await?;
+        let mut config = manifest["config"].as_object().cloned().unwrap_or_default();
+        if let Some(fields) = manifest["ui"]["fields"].as_array() {
+            for field in fields {
+                if let Some(key) = field["key"].as_str().or_else(|| field["name"].as_str()) {
+                    if let Some(default) = field.get("default") {
+                        config.entry(key.to_owned()).or_insert_with(|| default.clone());
+                    } else if matches!(field["type"].as_str(), Some("toggle" | "checkbox")) {
+                        config.entry(key.to_owned()).or_insert(Value::Bool(false));
+                    }
+                }
+            }
+        }
         let path = resolve(&self.dir(id)?, "module_config.json")?;
         match read_limited(&path, 1024 * 1024, "module config").await {
             Ok(bytes) => {
-                let c: Value = serde_json::from_slice(&bytes)?;
-                if !c.is_object() {
-                    return Err(bad("config must be an object"));
-                }
-                Ok(c)
+                let value: Value = serde_json::from_slice(&bytes)?;
+                config.extend(value.as_object().ok_or_else(|| bad("config must be an object"))?.clone());
             }
-            Err(e) if e.0 == StatusCode::NOT_FOUND => Ok(json!({})),
-            Err(e) => Err(e),
+            Err(e) if e.0 == StatusCode::NOT_FOUND => {}
+            Err(e) => return Err(e),
         }
+        Ok(Value::Object(config))
     }
     async fn save_config(&self, id: &str, value: &Value) -> Result<()> {
         let dir = self.dir(id)?;
@@ -235,7 +197,10 @@ impl ModulesState {
         if !path.is_file() {
             return Err(notfound(format!("entry not found: {entry}")));
         }
-        let mut command = module_command(&manifest, &path)?;
+        let command = module_command(&manifest, &path)?;
+        self.spawn_background(id, command, dir).await
+    }
+    async fn spawn_background(self: &Arc<Self>, id: &str, mut command: Command, dir: PathBuf) -> Result<Value> {
         command
             .current_dir(dir)
             .stdin(std::process::Stdio::null())
@@ -317,6 +282,20 @@ impl ModulesState {
             }
         });
         Ok(json!({"status":"ok"}))
+    }
+    async fn spawn_background_action(&self, id: &str, mut command: Command, dir: PathBuf, output: SharedLog) -> Result<()> {
+        command.current_dir(dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+        #[cfg(windows)] command.creation_flags(0x08000000);
+        #[cfg(unix)] command.process_group(0);
+        let mut child = command.spawn()?;
+        let pid = child.id();
+        let mut readers = Vec::with_capacity(2);
+        if let Some(stdout) = child.stdout.take() { readers.push(tokio::spawn(capture_logs(output.clone(), stdout, false))); }
+        if let Some(stderr) = child.stderr.take() { readers.push(tokio::spawn(capture_logs(output, stderr, true))); }
+        let mut processes = self.processes.lock().await;
+        if processes.len() >= MAX_MODULES { let _ = child.start_kill(); return Err(bad("too many running modules")); }
+        processes.insert(id.to_owned(), ModuleProcess { child, pid, readers });
+        Ok(())
     }
     async fn stop(&self, id: &str) -> Result<()> {
         validate_id(id)?;
@@ -488,14 +467,7 @@ fn non_root(base: &FsPath, path: &FsPath) -> Result<()> {
 fn module_command(m: &Value, entry: &FsPath) -> Result<Command> {
     let runtime = &m["runtime"];
     let mut c = if let Some(r) = runtime.as_str() {
-        if let Some(name) = r.strip_prefix("builtin:") {
-            if name != "demo_inline_gui" {
-                return Err(bad("unknown builtin module"));
-            }
-            let mut c = Command::new(std::env::current_exe()?);
-            c.arg("--run-builtin-module").arg(name);
-            c
-        } else if r == "native" || r.is_empty() {
+        if r == "native" || r.is_empty() {
             Command::new(entry)
         } else {
             let mut c = Command::new(r);
@@ -548,6 +520,156 @@ fn module_command(m: &Value, entry: &FsPath) -> Result<Command> {
         }
     }
     Ok(c)
+}
+
+fn platform() -> Value {
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        "arm" => "arm",
+        other => other,
+    };
+    json!({"os":std::env::consts::OS,"arch":arch,"exe":if cfg!(windows){".exe"}else{""}})
+}
+
+fn expand(value: &str, config: &Value) -> Result<String> {
+    let p = platform();
+    let mut text = value
+        .replace("$os", p["os"].as_str().unwrap_or(""))
+        .replace("$arch", p["arch"].as_str().unwrap_or(""))
+        .replace("$exe", p["exe"].as_str().unwrap_or(""));
+    let mut offset = 0;
+    while let Some(found) = text[offset..].find("$config.") {
+        let start = offset + found;
+        let key_start = start + "$config.".len();
+        let length = text[key_start..].bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_').count();
+        if length == 0 { return Err(bad("empty config substitution")); }
+        let end = key_start + length;
+        let value = config.get(&text[key_start..end]).ok_or_else(|| bad("missing action config value"))?;
+        let replacement = match value {
+            Value::String(value) => value.clone(),
+            Value::Null => String::new(),
+            Value::Bool(_) | Value::Number(_) => value.to_string(),
+            _ => return Err(bad("action config values must be scalar")),
+        };
+        text.replace_range(start..end, &replacement);
+        offset = start + replacement.len();
+    }
+    if text.len() > 64 * 1024 { return Err(bad("expanded action value too large")); }
+    Ok(text)
+}
+
+fn action_command(action: &Value, manifest: &Value, config: &Value, dir: &FsPath) -> Result<Command> {
+    let name = action["program"].as_str().or_else(|| manifest["entry"].as_str())
+        .ok_or_else(|| bad("action program is required"))?;
+    let name = expand(name, config)?;
+    let mut command = if name.contains('/') || name.contains('\\') || name.starts_with('.') {
+        let program = resolve(dir, &name)?;
+        if !program.is_file() { return Err(notfound(format!("program not found: {name}"))); }
+        Command::new(program)
+    } else {
+        // A module may intentionally invoke a small OS utility (for example
+        // `echo` or `cmd.exe`) without a shell interpolation layer.
+        Command::new(name)
+    };
+    if let Some(args) = action["args"].as_array() {
+        if args.len() > 256 { return Err(bad("too many action arguments")); }
+        for arg in args {
+            command.arg(expand(arg.as_str().ok_or_else(|| bad("action arguments must be strings"))?, config)?);
+        }
+    }
+    if let Some(options) = action["arg_options"].as_array() {
+        for option in options {
+            let key = option["key"].as_str().ok_or_else(|| bad("argument option key is required"))?;
+            if !config[key].as_bool().unwrap_or(false) { continue; }
+            if let Some(flag) = option["flag"].as_str() { command.arg(expand(flag, config)?); }
+            if let Some(args) = option["args"].as_array() {
+                for arg in args { command.arg(expand(arg.as_str().ok_or_else(|| bad("option arguments must be strings"))?, config)?); }
+            }
+        }
+    }
+    if let Some(env) = action["env"].as_object() {
+        for (key, value) in env {
+            if key.is_empty() || key.contains(['=', '\0']) { return Err(bad("invalid environment key")); }
+            command.env(key, expand(value.as_str().ok_or_else(|| bad("environment values must be strings"))?, config)?);
+        }
+    }
+    Ok(command)
+}
+
+async fn download_binary(state: &ModulesState, dir: &FsPath, spec: &Value, config: &Value) -> Result<()> {
+    let url = expand(spec["url"].as_str().ok_or_else(|| bad("download URL is required"))?, config)?;
+    let parsed = reqwest::Url::parse(&url).map_err(|_| bad("invalid download URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") { return Err(bad("download URL must use HTTP or HTTPS")); }
+    let name = expand(spec["file"].as_str().or_else(|| spec["path"].as_str()).ok_or_else(|| bad("download file is required"))?, config)?;
+    let target = resolve(dir, &name)?;
+    if target.is_file() && !spec["refresh"].as_bool().unwrap_or(false) { return Ok(()); }
+    let parent = target.parent().ok_or_else(|| bad("invalid download destination"))?;
+    fs::create_dir_all(parent).await?;
+    let target = resolve(dir, &name)?;
+    let stage = TempFile(parent.join(format!(".download-{}", crate::random_id())));
+    let mut response = state.client.get(parsed).send().await.map_err(|e| bad(format!("download failed: {e}")))?
+        .error_for_status().map_err(|e| bad(format!("download failed: {e}")))?;
+    let limit = spec["max_bytes"].as_u64().unwrap_or(256 * 1024 * 1024).min(MAX_ARCHIVE_BYTES);
+    if response.content_length().is_some_and(|size| size > limit) { return Err(bad("download exceeds size limit")); }
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&stage.0).await?;
+    let mut total = 0u64;
+    while let Some(chunk) = response.chunk().await.map_err(|e| bad(format!("download failed: {e}")))? {
+        total = total.saturating_add(chunk.len() as u64);
+        if total > limit { return Err(bad("download exceeds size limit")); }
+        file.write_all(&chunk).await?;
+    }
+    file.flush().await?;
+    drop(file);
+    replace_file(&stage.0, &target).await?;
+    #[cfg(unix)]
+    if spec["executable"].as_bool().unwrap_or(true) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&target, std::fs::Permissions::from_mode(0o700)).await?;
+    }
+    Ok(())
+}
+
+async fn read_action_output(mut stream: impl AsyncRead + Unpin, log: SharedLog, stderr: bool) -> String {
+    let mut collected = Vec::new();
+    let mut chunk = [0u8; 4096];
+    while let Ok(size) = stream.read(&mut chunk).await {
+        if size == 0 { break; }
+        let keep = size.min((1024 * 1024usize).saturating_sub(collected.len()));
+        collected.extend_from_slice(&chunk[..keep]);
+        push_output(&log, &chunk[..size], stderr).await;
+    }
+    String::from_utf8_lossy(&collected).into_owned()
+}
+
+async fn run_foreground(mut command: Command, dir: PathBuf, log: SharedLog, timeout: u64) -> Result<Value> {
+    command.current_dir(dir).stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    let stdout = tokio::spawn(read_action_output(child.stdout.take().unwrap(), log.clone(), false));
+    let stderr = tokio::spawn(read_action_output(child.stderr.take().unwrap(), log, true));
+    let mut process = ModuleProcess { child, pid, readers: Vec::new() };
+    let status = tokio::time::timeout(Duration::from_secs(timeout.clamp(1, 300)), process.child.wait()).await;
+    let code = match status {
+        Ok(Ok(status)) => status.code(),
+        Ok(Err(error)) => { stdout.abort(); stderr.abort(); return Err(error.into()); }
+        Err(_) => {
+            stdout.abort(); stderr.abort(); finish_process(process).await;
+            return Err(bad("module action timed out"));
+        }
+    };
+    // Finish descendants that inherited the pipes before joining the readers.
+    finish_process(process).await;
+    let stdout = tokio::time::timeout(Duration::from_secs(2), stdout).await.ok().and_then(|v| v.ok()).unwrap_or_default();
+    let stderr = tokio::time::timeout(Duration::from_secs(2), stderr).await.ok().and_then(|v| v.ok()).unwrap_or_default();
+    Ok(json!({"status":"ok","stdout":stdout,"stderr":stderr,"code":code}))
 }
 async fn capture_logs(output: SharedLog, mut stream: impl AsyncRead + Unpin, stderr: bool) {
     let mut chunk = [0u8; 4096];
@@ -740,9 +862,8 @@ async fn detail(
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>> {
     let id = query_id(&q)?;
-    Ok(Json(
-        json!({"id":id,"manifest":s.modules.manifest(id).await?,"running":s.modules.is_running(id).await,"config":s.modules.config(id).await?}),
-    ))
+    let manifest = s.modules.manifest(id).await?;
+    Ok(Json(json!({"id":id,"manifest":manifest,"running":s.modules.is_running(id).await,"config":s.modules.config(id).await?,"platform":platform()})))
 }
 async fn run(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
     let id = id(&v)?;
@@ -821,8 +942,7 @@ async fn shell_exec(State(s): State<AppState>, Json(v): Json<Value>) -> Result<J
 async fn config_set(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
     let id = id(&v)?;
     s.modules.manifest(id).await?;
-    let values = v["values"]
-        .as_object()
+    let values = v["values"].as_object().or_else(|| v["config"].as_object())
         .ok_or_else(|| bad("values must be object"))?;
     let _op = s.modules.operations.lock().await;
     let mut config = s.modules.config(id).await?;
@@ -842,24 +962,26 @@ async fn action(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<
         .and_then(|a| a.iter().find(|x| x["id"].as_str() == Some(action_id)))
         .ok_or_else(|| notfound("action not found"))?;
     let _op = s.modules.operations.lock().await;
-    match action["type"].as_str().unwrap_or("") {
-        "start_module" => Ok(Json(s.modules.start(id).await?)),
-        "stop_module" => {
-            s.modules.stop(id).await?;
-            Ok(Json(json!({"status":"ok"})))
-        }
-        "run_command" => {
-            let cmd = action["command"]
-                .as_str()
-                .filter(|x| !x.is_empty())
-                .ok_or_else(|| bad("command missing"))?;
-            let mut out =
-                crate::shell::execute_command(cmd, &s.modules.dir(id)?, Duration::from_secs(30))
-                    .await?;
-            out["status"] = json!("ok");
-            Ok(Json(out))
-        }
-        _ => Ok(Json(json!({"status":"ok","message":"no-op"}))),
+    let mut config = s.modules.config(id).await?;
+    if let Some(values) = v["values"].as_object().or_else(|| v["config"].as_object()) {
+        config.as_object_mut().ok_or_else(|| bad("config must be object"))?.extend(values.clone());
+        s.modules.save_config(id, &config).await?;
+    }
+    if let Some(download) = action["download"].as_object() {
+        download_binary(&s.modules, &s.modules.dir(id)?, &Value::Object(download.clone()), &config).await?;
+    }
+    let dir = s.modules.dir(id)?;
+    let program = action["program"].as_str().or_else(|| action["entry"].as_str());
+    if program.is_none() {
+        return Err(bad("action program is required"));
+    }
+    let command = action_command(action, &m, &config, &dir)?;
+    let log = s.modules.logs.read().await.get(id).cloned().unwrap_or_else(|| Arc::new(RwLock::new(LogBuffer::default())));
+    if action["background"].as_bool().unwrap_or(false) {
+        s.modules.spawn_background_action(id, command, dir, log).await?;
+        Ok(Json(json!({"status":"started"})))
+    } else {
+        Ok(Json(run_foreground(command, dir, log, action["timeout"].as_u64().unwrap_or(300)).await?))
     }
 }
 
@@ -1069,8 +1191,40 @@ fn stage_module(root: &FsPath, archive: &FsPath) -> Result<StagedModule> {
 }
 async fn import_zip(State(s): State<AppState>, mp: Multipart) -> Result<Json<Value>> {
     let upload = read_upload(&s.root, mp, 128 * 1024 * 1024).await?;
-    if !upload.filename.to_ascii_lowercase().ends_with(".zip") {
-        return Err(bad("Only .zip supported"));
+    let filename = upload.filename.to_ascii_lowercase();
+    if filename.ends_with(".json") {
+        let bytes = read_limited(&upload.tempfile.0, 1024 * 1024, "manifest").await?;
+        let manifest: Value = serde_json::from_slice(&bytes)?;
+        if !manifest.is_object() {
+            return Err(bad("manifest must be a JSON object"));
+        }
+        let id = manifest["id"]
+            .as_str()
+            .or_else(|| manifest["name"].as_str())
+            .unwrap_or("")
+            .trim()
+            .to_lowercase()
+            .replace(' ', "_");
+        validate_id(&id)?;
+        fs::create_dir_all(&s.modules.root).await?;
+        let _op = s.modules.operations.lock().await;
+        let destination = s.modules.root.join(&id);
+        match fs::symlink_metadata(&destination).await {
+            Ok(_) => { s.modules.dir(&id)?; }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&destination).await?;
+            }
+            Err(error) => return Err(error.into()),
+        }
+        let directory = s.modules.dir(&id)?;
+        let temporary = directory.join(format!(".manifest-{}.tmp", crate::random_id()));
+        let _guard = TempFile(temporary.clone());
+        fs::write(&temporary, bytes).await?;
+        replace_file(&temporary, &resolve(&directory, "manifest.json")?).await?;
+        return Ok(Json(json!({"status":"ok","module_id":id})));
+    }
+    if !filename.ends_with(".zip") {
+        return Err(bad("Only .json or .zip supported"));
     }
     fs::create_dir_all(&s.modules.root).await?;
     let root = s.modules.root.clone();
@@ -1288,9 +1442,13 @@ async fn fragment(state: &ModulesState, id: &str) -> Result<String> {
     {
         return Err(notfound("no html gui"));
     }
-    let path = resolve(&state.dir(id)?, gui["file"].as_str().unwrap_or("gui.html"))?;
-    let mut html = String::from_utf8_lossy(&read_limited(&path, MAX_EDIT_BYTES, "HTML GUI").await?)
-        .into_owned();
+    let mut html = if let Some(source) = gui["html"].as_str().or_else(|| m["html"].as_str()) {
+        if source.len() > MAX_EDIT_BYTES as usize { return Err(bad("HTML GUI too large")); }
+        source.to_owned()
+    } else {
+        let path = resolve(&state.dir(id)?, gui["file"].as_str().unwrap_or("gui.html"))?;
+        String::from_utf8_lossy(&read_limited(&path, MAX_EDIT_BYTES, "HTML GUI").await?).into_owned()
+    };
     if gui["embed_shell"].as_bool().unwrap_or(false) {
         html.push_str(EMBED_SHELL);
     }
@@ -1313,6 +1471,8 @@ async fn gui_frame(State(s): State<AppState>, Path(id): Path<String>) -> Result<
 async function moduleShell(cmd){const r=await fetch('/api/modules/shell_exec',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({id:__MODULE_ID__,cmd:String(cmd||'')})});let j={};try{j=await r.json()}catch(e){j={error:'bad json'}}if(window.parent&&window.parent!==window)window.parent.postMessage({type:'am-module-console-refresh',moduleId:__MODULE_ID__},location.origin);return j}
 function modulePrint(line){if(window.parent&&window.parent!==window)window.parent.postMessage({type:'am-module-console-append',moduleId:__MODULE_ID__,line:String(line)},location.origin)}
 function moduleGetConfig(){const out={};document.querySelectorAll('[data-module-config]').forEach(el=>{const k=el.getAttribute('data-module-config');if(!k)return;if(el.type==='checkbox')out[k]=el.checked;else if(el.type==='number')out[k]=el.value===''?'':Number(el.value);else out[k]=el.value});return out}
+async function moduleSaveConfig(values){if(window.parent&&window.parent!==window&&typeof window.parent.moduleSaveConfig==='function')return window.parent.moduleSaveConfig(values||moduleGetConfig());const r=await fetch('/api/modules/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:__MODULE_ID__,values:values||moduleGetConfig()})});return r.json()}
+async function moduleAction(actionId,values){const payload={id:__MODULE_ID__,action_id:String(actionId||''),values:values||moduleGetConfig()};if(window.parent&&window.parent!==window&&typeof window.parent.moduleAction==='function')return window.parent.moduleAction(payload.action_id,payload.values);const r=await fetch('/api/modules/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});return r.json()}
 function moduleApplyConfig(cfg){cfg=cfg||{};document.querySelectorAll('[data-module-config]').forEach(el=>{const k=el.getAttribute('data-module-config');if(!k||cfg[k]===undefined)return;if(el.type==='checkbox')el.checked=!!cfg[k];else el.value=cfg[k]==null?'':String(cfg[k])})}
 window.addEventListener('message',ev=>{if(ev.origin===location.origin&&ev.data&&ev.data.type==='am-module-apply-config'&&ev.data.moduleId===__MODULE_ID__)moduleApplyConfig(ev.data.config||{})});
 </script></head><body>"#;
@@ -1324,15 +1484,6 @@ window.addEventListener('message',ev=>{if(ev.origin===location.origin&&ev.data&&
     )))
 }
 
-#[path = "../modules/demo_inline_gui/main.rs"]
-mod demo_inline_gui;
-pub fn run_builtin(name: &str) -> std::result::Result<(), String> {
-    match name {
-        "demo_inline_gui" => demo_inline_gui::run(),
-        _ => Err(format!("unknown builtin module: {name}")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1341,30 +1492,6 @@ mod tests {
         let p = std::env::temp_dir().join(format!("winmng-modules-test-{}", crate::random_id()));
         std::fs::create_dir_all(&p).unwrap();
         p
-    }
-    #[test]
-    fn bundled_defaults_initialize_without_overwriting_user_files() {
-        let root = test_root();
-        initialize(&root).unwrap();
-        let dir = root.join("modules/demo_inline_gui");
-        let custom = br#"{"message":"user setting","repeat":9}"#;
-        std::fs::write(dir.join("module_config.json"), custom).unwrap();
-        std::fs::write(dir.join("gui.html"), "<p>User GUI</p>").unwrap();
-        std::fs::remove_file(dir.join("main.rs")).unwrap();
-        initialize(&root).unwrap();
-        assert_eq!(
-            std::fs::read(dir.join("module_config.json")).unwrap(),
-            custom
-        );
-        assert_eq!(
-            std::fs::read_to_string(dir.join("gui.html")).unwrap(),
-            "<p>User GUI</p>"
-        );
-        assert!(dir.join("main.rs").is_file());
-        let manifest: Value =
-            serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
-        assert_eq!(manifest["runtime"], "builtin:demo_inline_gui");
-        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn rejects_traversal_and_symlink_parents() {

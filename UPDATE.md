@@ -10,11 +10,34 @@ Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi 
 - Tự xử lý và kiểm tra nhiều lượt các lỗi đường dẫn Linux, terminal tiếng Việt trên mobile và lỗi phát hiện thêm. Chủ dự án yêu cầu phối hợp 6 agent.
 - Giữ `pass.hash`, ID client, trạng thái relay, cấu hình module và dữ liệu người dùng.
 
+## Terminal mobile, module JSON và vận hành — 2026-12-09
+
+- Yêu cầu mới ghi đè quy trình kiểm tra trước đây: không compile, test hoặc
+  check cục bộ vì thiết bị ít RAM; commit/push để GitHub Actions build. Các
+  kết quả ở những mục lịch sử bên dưới không xác nhận cho đợt thay đổi này.
+- Terminal mobile giữ viewport khi gõ và dùng thanh phím nổi hai hàng theo
+  màn hình/zoom, nằm trên bàn phím Android. Phím Ctrl/Alt và giữ màn hình
+  dùng trạng thái chốt màu; phím điều hướng nhấn giữ phát lặp, giữ màn hình
+  không dừng tiến trình hoặc nhận log.
+- PTY mặc định bắt đầu ở home (`~`) và có thể đổi bằng `terminal_home`
+  trong file cấu hình chính.
+- App Modules chuyển sang manifest JSON định nghĩa input, toggle, HTML và
+  hành động chạy binary. URL tải binary thay `$os`, `$arch`, `$exe` theo máy;
+  file tải về nằm trong thư mục module. Không phân phối example/hướng dẫn
+  module, không có nút start/stop/restart chung; nút do manifest quyết định.
+- Manager mặc định cổng 8765, relay 8766. Lỗi mở cổng và lỗi nặng được in ra
+  terminal và ghi vào `~/.winmng/winmng.log`; log cũ được dọn khi chạy lại.
+- Tài liệu được cập nhật theo giao diện/config mới; chưa chạy kiểm tra cục bộ
+  và không khẳng định runtime Android hoặc Windows đã được xác minh.
+- Trước khi push, rà mã và sửa lỗi đọc response import hai lần trong smoke,
+  lời gọi tác vụ module, nhập manifest JSON và ghi lỗi khởi động vào log.
+  Đã xoá file ISO Windows tải thừa theo yêu cầu; không đưa vào Git.
+
 ## Đợt chuyển đổi Rust và sửa lỗi
 
 - Thay backend cũ bằng binary Rust: xác thực, quản lý file, module, terminal PTY, metrics hệ thống, remote desktop/input và relay HTTP/WebSocket.
 - Tắt các feature dependency không cần thiết, dùng Axum/Tokio; giới hạn buffer/tác vụ và stream file. Release dùng `opt-level=3`, ThinLTO, một codegen unit và strip symbols.
-- Giữ template/client gốc. Không còn mã Python/C++ phụ trợ cũ trong project; module demo Rust được nhúng vào binary.
+- Giữ template/client gốc. Không còn mã Python/C++ phụ trợ cũ trong project; module runtime được chuyển sang Rust.
 - Linux/Termux dùng path bản địa; sửa thao tác file để giữ tên UTF-8, dấu nháy/backslash, quyền executable và không đưa tên file vào HTML không an toàn.
 - Sửa terminal mobile để giữ composition/IME, tiếng Việt Telex/VNI, emoji và paste, tránh gửi phím Enter/Backspace hai lần.
 - Sửa vòng đời module/log/process, cấp phát permit screenshot, cache metrics, kiểm soát session remote/agent, giới hạn relay và shutdown khi WebSocket còn mở.
@@ -49,9 +72,8 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   `0.0.0.0`, `port` là 80, `relay_port` là 8080 và `server` là null. File đã có
   được đọc trong giới hạn 64 KiB và không bị ghi đè. Host/port ưu tiên CLI,
   biến môi trường rồi JSON; `--server` ưu tiên hơn trường JSON.
-- `src/modules.rs` nhúng manifest/config/source/GUI mẫu của demo và tạo chúng
-  khi chưa có; `create_new` giữ nguyên các file người dùng đã chỉnh sửa. Không
-  cần chép source hoặc GUI bên cạnh binary khi triển khai mới.
+- `src/modules.rs` đã từng nhúng manifest/config/source/GUI mẫu của bản cũ. Mục
+  này là lịch sử trước yêu cầu JSON mới; bản hiện tại không tự tạo module mẫu.
 - `.github/workflows/build.yml` cấu hình bốn target Linux x64/ARM64 dùng
   musl và Windows x64/ARM64 MSVC dùng CRT tĩnh (`+crt-static`), cache
   Cargo/output theo target. Workflow kiểm tra ELF/CRT và chạy standalone smoke.
@@ -60,7 +82,7 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   thời điểm bổ sung mục này.
 - `README.md`, `AGENTS.md` ghi cách chạy độc lập, vị trí dữ liệu, chuyển dữ
   liệu cũ và kiểm tra cần thiết. `.gitignore` loại binary ở gốc, output CI và
-  dữ liệu bí mật; giữ manifest/config mặc định và source/client của demo.
+  dữ liệu bí mật; giữ client nguồn và module do người dùng cài.
 - Cần ghi kết quả build/test mới của bản nhúng sau khi thực hiện; các số liệu
   kích thước binary, 58 test Rust và 30 test Node ở mục trên là lịch sử của bản
   trước, không phải xác nhận cho thay đổi mới này.

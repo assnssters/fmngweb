@@ -47,12 +47,47 @@
         .tab-dropdown.show .tab-dropdown-content { display: block; }
         .xterm-viewport { overflow-y: auto !important; }
         #terminals-wrapper { position: relative; }
+        html:has(#terminals-wrapper), html:has(#terminals-wrapper) body {
+            overflow: hidden;
+            overscroll-behavior: none;
+            height: 100%;
+        }
+        html:has(#terminals-wrapper) .container-full {
+            width: 100%; max-width: none; height: calc(100dvh - var(--shell-header-offset, 12px));
+            min-height: 0; margin: 0; padding: 4px 6px;
+            box-sizing: border-box; overflow: hidden;
+        }
+        #terminals-wrapper { min-height: 0; flex: 1 1 auto !important; }
+        #terminals-wrapper > div { min-height: 0; }
+        #terminals-wrapper .xterm, #terminals-wrapper .xterm-viewport { min-height: 0; height: 100%; }
+        @media (pointer: coarse) {
+            #terminals-wrapper { padding-bottom: 92px !important; }
+        }
         .terminal-mobile-input {
-            position:absolute; bottom:8px; left:8px; width:2px; height:2px;
+            position:fixed; bottom:2px; left:-100px; width:2px; height:2px;
             padding:0; border:0; opacity:0.01; font-size:16px;
             color:transparent; caret-color:transparent; background:transparent;
-            resize:none; overflow:hidden; pointer-events:none;
+            resize:none; overflow:hidden; pointer-events:none; transform:translateZ(0);
         }
+        #mobileTerminalBar {
+            position:fixed; z-index:10050; display:none; flex-direction:column;
+            width:100vw; left:0; top:auto; padding:3px 3px max(3px, env(safe-area-inset-bottom));
+            box-sizing:border-box; background:rgba(24,24,24,.97); border:1px solid #454545;
+            border-radius:8px 8px 0 0; box-shadow:0 -3px 14px rgba(0,0,0,.55);
+            touch-action:none; user-select:none; -webkit-user-select:none;
+        }
+        @media (pointer:coarse) { #mobileTerminalBar { display:flex; } }
+        .mobile-key-row { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; }
+        .mobile-key-btn {
+            min-width:0; height:32px; padding:0 3px; border:1px solid #565656; border-radius:5px;
+            background:#292929; color:#f3f3f3; font:600 11px/1 system-ui,sans-serif;
+            touch-action:none; -webkit-tap-highlight-color:transparent;
+        }
+        .mobile-key-btn:active, .mobile-key-btn.held { background:#496a8b; border-color:#8fc7ff; }
+        .mobile-key-btn.latched { background:#bd4d1d; border-color:#ffb26d; color:#fff; }
+        .mobile-key-btn.scroll-locked { background:#bd4d1d; border-color:#ffb26d; }
+        .mobile-key-btn i { pointer-events:none; }
+        @media (max-width:380px) { .mobile-key-btn { font-size:10px; height:30px; } }
     </style>
 
     <!-- Toolbar -->
@@ -86,6 +121,27 @@
                 box-shadow:inset 0 0 10px rgba(0,0,0,0.8); position:relative;">
     </div>
 
+    <div id="mobileTerminalBar" aria-label="Phím tắt terminal">
+        <div class="mobile-key-row">
+            <button type="button" class="mobile-key-btn" data-terminal-key="escape">Esc</button>
+            <button type="button" class="mobile-key-btn" data-terminal-action="keyboard"><i class="fas fa-keyboard"></i><span class="sr-only"> Keyboard</span></button>
+            <button type="button" class="mobile-key-btn" data-terminal-action="scroll-lock" aria-pressed="false"><i class="fas fa-arrows-alt-v"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="home">Home</button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="up"><i class="fas fa-chevron-up"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="end">End</button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="pageup">PgUp</button>
+        </div>
+        <div class="mobile-key-row">
+            <button type="button" class="mobile-key-btn" data-terminal-key="tab">Tab</button>
+            <button type="button" class="mobile-key-btn" data-terminal-action="ctrl" aria-pressed="false">Ctrl</button>
+            <button type="button" class="mobile-key-btn" data-terminal-action="alt" aria-pressed="false">Alt</button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="left"><i class="fas fa-chevron-left"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="down"><i class="fas fa-chevron-down"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="right"><i class="fas fa-chevron-right"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="pagedown">PgDn</button>
+        </div>
+    </div>
+
     <!-- Copy Modal -->
     <div id="copyModal" style="display:none; position:absolute; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.8); z-index:9999; flex-direction:column; padding:10px;">
         <div style="background:#fff; flex:1; border-radius:5px; display:flex; flex-direction:column; overflow:hidden;">
@@ -108,6 +164,146 @@
 
     let tabs = {};
     let activeTabId = null;
+
+    // Mobile terminal controls live outside xterm so the Android IME cannot
+    // move them away. They use the visual viewport (the area above the IME),
+    // rather than the layout viewport, which keeps hit targets aligned after
+    // rotation, pinch zoom and browser chrome changes.
+    let mobileToolbarState = { scrollLocked: false, ctrl: false, alt: false, repeat: null };
+    function activeTerminal() { return activeTabId && tabs[activeTabId] ? tabs[activeTabId] : null; }
+    function consumeMobileModifier(data) {
+        if (!data || (!mobileToolbarState.ctrl && !mobileToolbarState.alt)) return data;
+        // Apply a latched modifier to one plain printable character. Keep the
+        // latch for composition/multicharacter input so Telex/VNI is untouched.
+        if (data.length !== 1 || !/^[a-z]$/i.test(data)) return data;
+        const letter = data.toUpperCase();
+        let result = mobileToolbarState.ctrl
+            ? String.fromCharCode(letter.charCodeAt(0) - 64)
+            : letter;
+        if (mobileToolbarState.alt) result = '\x1b' + result;
+        mobileToolbarState.ctrl = false;
+        mobileToolbarState.alt = false;
+        document.querySelectorAll('[data-terminal-action="ctrl"], [data-terminal-action="alt"]')
+            .forEach(button => {
+                button.classList.remove('latched');
+                button.setAttribute('aria-pressed', 'false');
+            });
+        return result;
+    }
+    function placeMobileTerminalBar() {
+        const bar = document.getElementById('mobileTerminalBar');
+        if (!bar || !window.visualViewport) return;
+        const viewport = window.visualViewport;
+        const top = Math.max(0, viewport.offsetTop + viewport.height - bar.offsetHeight);
+        bar.style.left = `${viewport.offsetLeft}px`;
+        bar.style.width = `${viewport.width}px`;
+        bar.style.top = `${top}px`;
+        bar.style.bottom = 'auto';
+        document.documentElement.style.setProperty('--terminal-viewport-bottom', `${top}px`);
+    }
+    function refreshMobileViewport() {
+        const header = document.querySelector('.navbar');
+        if (header) {
+            document.documentElement.style.setProperty(
+                '--shell-header-offset', `${Math.max(0, header.getBoundingClientRect().bottom + 4)}px`
+            );
+        }
+        placeMobileTerminalBar();
+        const tab = activeTerminal();
+        if (tab) {
+            requestAnimationFrame(() => {
+                tab.fitAddon.fit();
+                // Android may pan the layout viewport when an invisible
+                // textarea receives focus. Keep the terminal anchored.
+                if (document.activeElement === tab.inputBridge.input) window.scrollTo(0, 0);
+            });
+        }
+    }
+    function terminalAtBottom(tab) {
+        const buffer = tab?.term?.buffer?.active;
+        return !buffer || buffer.viewportY >= buffer.baseY - 1;
+    }
+    function sendMobileKey(name) {
+        const tab = activeTerminal();
+        if (!tab) return;
+        const data = {
+            escape:'\x1b', tab:'\t', home:'\x1b[H', up:'\x1b[A', down:'\x1b[B',
+            left:'\x1b[D', right:'\x1b[C', end:'\x1b[F', pageup:'\x1b[5~', pagedown:'\x1b[6~'
+        }[name];
+        if (!data) return;
+        let output = data;
+        if (mobileToolbarState.ctrl && name.length === 1) {
+            output = String.fromCharCode(name.toUpperCase().charCodeAt(0) - 64);
+        }
+        if (mobileToolbarState.alt) output = '\x1b' + output;
+        sendTerminalData(tab, output);
+        focusTerminal(tab, true);
+    }
+    function stopMobileKeyRepeat() {
+        if (mobileToolbarState.repeat) {
+            clearInterval(mobileToolbarState.repeat.timer);
+            mobileToolbarState.repeat = null;
+        }
+    }
+    function startMobileKeyRepeat(button, name) {
+        stopMobileKeyRepeat();
+        sendMobileKey(name);
+        // Holding arrows/navigation keys repeats at terminal-keyboard speed.
+        mobileToolbarState.repeat = {
+            timer: setTimeout(() => {
+                mobileToolbarState.repeat.timer = setInterval(() => sendMobileKey(name), 80);
+            }, 330)
+        };
+        button.classList.add('held');
+    }
+    function setupMobileTerminalBar() {
+        const bar = document.getElementById('mobileTerminalBar');
+        if (!bar || bar.dataset.ready) return;
+        bar.dataset.ready = '1';
+        const stop = () => {
+            stopMobileKeyRepeat();
+            bar.querySelectorAll('.held').forEach(button => button.classList.remove('held'));
+        };
+        bar.addEventListener('pointerdown', event => {
+            const button = event.target.closest('button');
+            if (!button) return;
+            event.preventDefault();
+            event.stopPropagation();
+            const key = button.dataset.terminalKey;
+            const action = button.dataset.terminalAction;
+            if (action === 'keyboard') { toggleKeyboard(); return; }
+            if (action === 'scroll-lock') {
+                mobileToolbarState.scrollLocked = !mobileToolbarState.scrollLocked;
+                button.classList.toggle('scroll-locked', mobileToolbarState.scrollLocked);
+                button.setAttribute('aria-pressed', String(mobileToolbarState.scrollLocked));
+                const tab = activeTerminal();
+                if (tab) {
+                    tab.scrollLocked = mobileToolbarState.scrollLocked;
+                    if (!tab.scrollLocked) tab.term.scrollToBottom();
+                }
+                return;
+            }
+            if (action === 'ctrl' || action === 'alt') {
+                mobileToolbarState[action] = !mobileToolbarState[action];
+                button.classList.toggle('latched', mobileToolbarState[action]);
+                button.setAttribute('aria-pressed', String(mobileToolbarState[action]));
+                const tab = activeTerminal();
+                if (tab) focusTerminal(tab, true);
+                return;
+            }
+            if (key) startMobileKeyRepeat(button, key);
+        }, { passive:false });
+        ['pointerup','pointercancel','pointerleave','lostpointercapture'].forEach(name =>
+            bar.addEventListener(name, stop, { passive:true }));
+        if (window.visualViewport) {
+            window.visualViewport.addEventListener('resize', refreshMobileViewport, { passive:true });
+            window.visualViewport.addEventListener('scroll', refreshMobileViewport, { passive:true });
+        }
+        window.addEventListener('resize', refreshMobileViewport, { passive:true });
+        window.addEventListener('orientationchange', () => setTimeout(refreshMobileViewport, 50), { passive:true });
+        requestAnimationFrame(refreshMobileViewport);
+    }
+    setupMobileTerminalBar();
 
     const prefersMobileKeyboard = () => navigator.maxTouchPoints > 0 &&
         window.matchMedia('(pointer: coarse)').matches;
@@ -138,8 +334,11 @@
             let common = 0;
             while (common < previous.length && common < current.length &&
                    previous[common] === current[common]) common++;
-            const data = '\x7f'.repeat(previous.length - common) +
+            let data = '\x7f'.repeat(previous.length - common) +
                 current.slice(common).join('').replace(/\n/g, '\r');
+            if (data && !data.includes('\r') && !data.includes('\x7f')) {
+                data = consumeMobileModifier(data);
+            }
             if (data && !send(data)) return false;
             committed = next;
             // Once a complete line is sent, it must not become the replacement
@@ -230,6 +429,28 @@
         listen('keydown', event => {
             if (isComposing(event)) return;
             ignoredInput = null;
+            // Ctrl/Alt are latch buttons on the mobile bar. Apply them to the
+            // next printable hardware/IME key without stealing composition
+            // events, then release the latch after the key is sent.
+            if (!event.ctrlKey && !event.altKey && !event.metaKey &&
+                /^[a-z]$/i.test(event.key) &&
+                (mobileToolbarState.ctrl || mobileToolbarState.alt)) {
+                event.preventDefault();
+                const letter = event.key.toUpperCase();
+                let data = mobileToolbarState.ctrl
+                    ? String.fromCharCode(letter.charCodeAt(0) - 64)
+                    : letter;
+                if (mobileToolbarState.alt) data = '\x1b' + data;
+                control(data);
+                mobileToolbarState.ctrl = false;
+                mobileToolbarState.alt = false;
+                document.querySelectorAll('[data-terminal-action="ctrl"], [data-terminal-action="alt"]')
+                    .forEach(button => {
+                        button.classList.remove('latched');
+                        button.setAttribute('aria-pressed', 'false');
+                    });
+                return;
+            }
             if (event.key === 'Enter') {
                 event.preventDefault();
                 handledKey = 'enter';
@@ -372,11 +593,15 @@
         };
 
         ws.onmessage = (e) => {
+            const shouldFollow = !t.scrollLocked && terminalAtBottom(t);
             if (typeof e.data === 'string') {
                 t.term.write(e.data);
             } else {
                 t.term.write(outputDecoder.decode(new Uint8Array(e.data), { stream:true }));
             }
+            if (shouldFollow) requestAnimationFrame(() => {
+                if (tabs[tabId] && !t.scrollLocked) t.term.scrollToBottom();
+            });
         };
 
         ws.onerror = () => {};
@@ -425,7 +650,7 @@
         term.open(container);
 
         const t = { id: tabId, sid, name, type, term, fitAddon, container, ws:null,
-                    mobileInputMode:prefersMobileKeyboard() };
+                    mobileInputMode:prefersMobileKeyboard(), scrollLocked:mobileToolbarState.scrollLocked };
         const input = document.createElement('textarea');
         input.className = 'terminal-mobile-input';
         input.setAttribute('aria-label', 'Nhập lệnh terminal');
@@ -482,7 +707,6 @@
         term.onData(data => {
             sendTerminalData(t, data);
         });
-
         connectWS(tabId);
         switchTab(tabId);
     }
@@ -515,8 +739,14 @@
         Object.values(tabs).forEach(t => { t.container.style.display = 'none'; });
         const t = tabs[tabId];
         t.container.style.display = 'block';
+        t.scrollLocked = mobileToolbarState.scrollLocked;
+        const lockButton = document.querySelector('[data-terminal-action="scroll-lock"]');
+        if (lockButton) {
+            lockButton.classList.toggle('scroll-locked', t.scrollLocked);
+            lockButton.setAttribute('aria-pressed', String(t.scrollLocked));
+        }
         activeTabId = tabId;
-        setTimeout(() => { t.fitAddon.fit(); focusTerminal(t); }, 50);
+        setTimeout(() => { t.fitAddon.fit(); focusTerminal(t); refreshMobileViewport(); }, 50);
         updateTabMenu();
     }
 

@@ -1,94 +1,70 @@
 {% extends 'base.html' %}
 {% block title %}App Modules{% endblock %}
 {% block content %}
-<div style="display:flex;justify-content:space-between;align-items:center;">
-  <h2 style="margin:0;"><i class="fas fa-puzzle-piece"></i> App Modules</h2>
-</div>
-
-<div class="fm-card" style="margin-top:12px;">
-  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-    <input id="module-zip" type="file" accept=".zip" style="display:none;">
-    <span id="module-zip-name" style="color:#888;min-width:220px;">Chưa chọn file</span>
-    <button class="theme-btn" onclick="document.getElementById('module-zip').click()">Chọn gói .zip</button>
-    <button class="theme-btn" onclick="importModuleZip()">Import .zip</button>
-    <button class="theme-btn" onclick="loadModules()">Refresh</button>
+<style>
+.module-import{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.module-list{display:grid;gap:8px;margin-top:12px}.module-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--card-border);border-radius:8px;background:var(--card-bg);cursor:pointer}.module-card:hover{background:var(--nav-hover-bg)}.module-muted{font-size:12px;color:#888}
+</style>
+<h2 style="margin:0"><i class="fas fa-puzzle-piece"></i> App Modules</h2>
+<div class="fm-card" style="margin-top:12px">
+  <div class="module-import">
+    <input id="module-file" type="file" accept=".json,.zip,application/json,application/zip" hidden>
+    <button class="theme-btn" type="button" id="module-pick">Chọn JSON</button>
+    <span id="module-file-name" class="module-muted">Chưa chọn file</span>
+    <button class="theme-btn" type="button" id="module-import">Import</button>
+    <button class="theme-btn" type="button" id="module-refresh">Refresh</button>
   </div>
-  <div id="modules-list" style="display:grid;gap:8px;margin-top:12px;">
-    <div style="text-align:center;color:#888;">Loading...</div>
-  </div>
+  <div id="modules-list" class="module-list"><div class="module-muted">Đang tải…</div></div>
 </div>
-
 <script>
-async function apiJson(url, opts={}) {
-  const r = await fetch(url, opts);
-  const d = await r.json();
-  if (!r.ok || d.error) throw new Error(d.error || ('HTTP ' + r.status));
-  return d;
-}
-
-async function importModuleZip() {
-  const input = document.getElementById('module-zip');
-  if (!input.files || input.files.length === 0) return alert('Chọn file .zip');
-  const fd = new FormData();
-  fd.append('file', input.files[0]);
-  try {
-    const d = await apiJson('/api/modules/import', { method:'POST', body: fd });
-    alert('Imported: ' + d.module_id);
-    input.value = '';
-    document.getElementById('module-zip-name').innerText = 'Chưa chọn file';
-    loadModules();
-  } catch (e) { alert('Import lỗi: ' + e.message); }
-}
-
-function statusHtml(running) {
-  return running
-    ? '<span style="color:#28a745;font-weight:600;">running</span>'
-    : '<span style="color:#999;font-weight:600;">stopped</span>';
-}
-
-async function loadModules() {
-  try {
-    const d = await apiJson('/api/modules/list');
-    const list = document.getElementById('modules-list');
-    list.innerHTML = '';
-    if (!d.modules || d.modules.length === 0) {
-      list.innerHTML = '<div style="text-align:center;color:#888;">No modules</div>';
-      return;
-    }
-    d.modules.forEach(m => {
-      const card = document.createElement('div');
-      card.className = 'fm-card';
-      card.style.marginTop = '0';
-      card.style.padding = '8px 10px';
-      card.style.cursor = 'pointer';
-      card.onclick = () => { window.location.href = '/app_modules/' + encodeURIComponent(m.id); };
-      const row = document.createElement('div');
-      row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;';
-      const info = document.createElement('div');
-      const name = document.createElement('b');
-      name.textContent = String(m.name ?? m.id ?? '');
-      const meta = document.createElement('span');
-      meta.style.color = '#888';
-      meta.textContent = `(${m.id ?? ''}) v${m.version ?? ''}`;
-      info.append(name, document.createTextNode(' '), meta);
-      const status = document.createElement('div');
-      status.style.cssText = 'display:flex;gap:8px;align-items:center;';
-      status.innerHTML = statusHtml(!!m.running);
-      row.append(info, status);
-      card.appendChild(row);
-      list.appendChild(card);
-    });
-  } catch (e) {
-    alert('Load modules lỗi: ' + e.message);
+(() => {
+  const file = document.getElementById('module-file');
+  const name = document.getElementById('module-file-name');
+  const list = document.getElementById('modules-list');
+  let loading = false;
+  async function api(url, options = {}) {
+    const response = await fetch(url, options);
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+    return data;
   }
-}
-
-document.getElementById('module-zip').addEventListener('change', (e) => {
-  const f = e.target.files && e.target.files[0];
-  document.getElementById('module-zip-name').innerText = f ? f.name : 'Chưa chọn file';
-});
-
-setInterval(loadModules, 2500);
-loadModules();
+  async function refresh() {
+    if (loading) return;
+    loading = true;
+    try {
+      const data = await api('/api/modules/list');
+      list.replaceChildren();
+      const items = Array.isArray(data.modules) ? data.modules : [];
+      if (!items.length) {
+        const empty = document.createElement('div'); empty.className = 'module-muted'; empty.textContent = 'Chưa có module'; list.append(empty);
+      }
+      for (const item of items) {
+        const card = document.createElement('a'); card.className = 'module-card'; card.href = `/app_modules/${encodeURIComponent(String(item.id || ''))}`; card.style.textDecoration = 'none'; card.style.color = 'inherit';
+        const info = document.createElement('div');
+        const title = document.createElement('b'); title.textContent = String(item.name || item.id || 'Module');
+        const meta = document.createElement('div'); meta.className = 'module-muted'; meta.textContent = `${String(item.id || '')} · ${String(item.version || '')}`;
+        info.append(title, meta);
+        const open = document.createElement('span'); open.className = 'module-muted'; open.textContent = 'Mở →';
+        card.append(info, open); list.append(card);
+      }
+    } catch (error) { list.textContent = `Không tải được module: ${error.message}`; }
+    finally { loading = false; }
+  }
+  file.addEventListener('change', () => { name.textContent = file.files?.[0]?.name || 'Chưa chọn file'; });
+  document.getElementById('module-pick').addEventListener('click', () => file.click());
+  document.getElementById('module-refresh').addEventListener('click', refresh);
+  document.getElementById('module-import').addEventListener('click', async event => {
+    const selected = file.files?.[0];
+    if (!selected) { name.textContent = 'Hãy chọn file JSON'; return; }
+    const form = new FormData(); form.append('file', selected);
+    event.currentTarget.disabled = true;
+    try {
+      const result = await api('/api/modules/import', { method: 'POST', body: form });
+      file.value = ''; name.textContent = 'Đã import'; await refresh();
+      if (result.module_id) location.href = `/app_modules/${encodeURIComponent(result.module_id)}`;
+    } catch (error) { name.textContent = `Import lỗi: ${error.message}`; }
+    finally { document.getElementById('module-import').disabled = false; }
+  });
+  refresh();
+})();
 </script>
 {% endblock %}

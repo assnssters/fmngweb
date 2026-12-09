@@ -4,8 +4,8 @@ Backend được viết bằng Rust: quản lý file, tiến trình, terminal PT
 module, điều khiển Windows và chuyển tiếp HTTP/WebSocket. Không cần Python,
 virtualenv, Flask hoặc chương trình C++ phụ trợ. Giữ giao diện và tài nguyên
 client gốc; sửa JavaScript cho đường dẫn Linux, bàn phím tiếng Việt và hiển thị
-dữ liệu an toàn. HTML/CSS và module demo được nhúng vào binary khi build;
-MiniJinja render trực tiếp các template đã nhúng.
+dữ liệu an toàn. HTML/CSS được nhúng vào binary khi build; MiniJinja render
+trực tiếp các template đã nhúng.
 
 ## Build và chạy
 
@@ -14,11 +14,11 @@ Cần Rust stable hỗ trợ edition 2024 và C compiler cho thư viện TLS.
 ```sh
 cargo build --release --locked
 ./target/release/winmng --setpass 'mat-khau-moi'
-./target/release/winmng --port 8080
+./target/release/winmng
 ```
 
 Bản release đã chép ra thư mục project có thể chạy trực tiếp bằng
-`./winmng --port 8080`, kể cả sau khi dọn `target/`.
+`./winmng`, kể cả sau khi dọn `target/`.
 
 Windows dùng `target\release\winmng.exe`. Có thể chép riêng binary ra thư mục
 bất kỳ rồi chạy; không cần chép HTML/CSS hoặc cài Cargo/Rust trên máy đích.
@@ -28,29 +28,29 @@ lần build tiếp theo.
 Dữ liệu có thể thay đổi mặc định nằm tại `~/.winmng` (Windows:
 `%USERPROFILE%\.winmng`). `--root PATH` đổi **thư mục dữ liệu** chứa `pass.hash`,
 ID client, `config.json`, `modules` và trạng thái relay; không đổi nguồn
-template đã nhúng.
-Khi chạy lần đầu, demo Rust cùng GUI/config mặc định được tạo trong thư mục
-đó. Các file đã có được giữ nguyên khi khởi động lại.
+template đã nhúng. Các file dữ liệu đã có được giữ nguyên khi khởi động lại.
 
 Khi chạy với thư mục dữ liệu mới, server tự tạo `config.json` như sau:
 
 ```json
 {
   "host": "0.0.0.0",
-  "port": 80,
-  "relay_port": 8080,
-  "server": null
+  "port": 8765,
+  "relay_port": 8766,
+  "server": null,
+  "terminal_home": null
 }
 ```
 
 File cấu hình đã có được đọc và giữ nguyên; trường chưa khai báo dùng giá trị
-mặc định. File phải là JSON hợp lệ và không vượt 64 KiB. Với địa chỉ/port,
+mặc định. File phải là JSON hợp lệ và không vượt 64 KiB. `terminal_home` đặt
+thư mục khởi đầu cho PTY; mặc định `~`. Với địa chỉ/port,
 ưu tiên lần lượt là cờ `--host`/`--port`, biến `HOST`/`PORT`, rồi `config.json`.
 `--server` ưu tiên hơn trường `server`; `relay_port` dùng ở chế độ `--relay`.
 Chỉnh file rồi khởi động lại server để áp dụng.
 
 Để tiếp tục dùng mật khẩu, ID và module của project cũ, chỉ định cùng thư mục
-dữ liệu cho mọi lệnh, ví dụ `./winmng --root /path/to/fmngweb --port 8080`.
+dữ liệu cho mọi lệnh, ví dụ `./winmng --root /path/to/fmngweb --port 8765`.
 Hash Werkzeug dạng scrypt và PBKDF2-SHA256 được hỗ trợ. Khi chưa có mật
 khẩu, cấu hình bằng:
 
@@ -60,7 +60,7 @@ khẩu, cấu hình bằng:
 ./target/release/winmng --reg-pass-once-file /path/to/password.txt
 # Dùng thư mục dữ liệu riêng:
 ./winmng --root /path/to/data --setpass 'mat-khau-moi'
-./winmng --root /path/to/data --port 8080
+./winmng --root /path/to/data --port 8765
 ```
 
 `--setpass` cập nhật hash rồi thoát; khởi động lại server để dùng mật khẩu mới.
@@ -72,8 +72,8 @@ file/tiến trình/terminal tuân theo tài khoản chạy server.
 Một binary phục vụ cả manager và relay:
 
 ```sh
-# Máy chủ public, mặc định port 8080 trong chế độ relay:
-./target/release/winmng --relay --port 8080
+# Máy chủ public, mặc định port 8766 trong chế độ relay:
+./target/release/winmng --relay
 # Máy được quản lý:
 ./target/release/winmng --port 8081 --server https://relay.example.com
 ```
@@ -102,7 +102,10 @@ Chuyển tiếp hỗ trợ địa chỉ bind IPv4, IPv6 và LAN cụ thể.
 - Linux hiển thị đường dẫn `/...` thật; không thêm ổ giả `C:`. Lưu file giữ
   quyền executable; tên file Unicode, dấu nháy và backslash được giữ đúng.
 - Terminal mobile giữ ngữ cảnh ghép dấu Telex/VNI, tránh gửi lặp Enter và
-  Backspace. Paste và dữ liệu PTY giữ đúng ranh giới UTF-8.
+  Backspace. Thanh phím nổi hai hàng bám theo viewport và bàn phím ảo; phím
+  modifier có trạng thái chốt, phím điều hướng hỗ trợ nhấn giữ. Chế độ giữ
+  màn hình dừng tự cuộn để đọc log cũ trong khi PTY tiếp tục chạy. Paste và
+  dữ liệu PTY giữ đúng ranh giới UTF-8.
 - Release dùng `opt-level=3`, ThinLTO, một codegen unit và strip symbols;
   ThinLTO giảm chi phí build trên thiết bị ít RAM.
 
@@ -121,9 +124,14 @@ chạy từ desktop hiện tại vẫn hoạt động khi không có quyền nà
 microphone giống bản cũ. Trên Android/Termux, hệ thống có thể chặn `/proc` và
 thông tin của tiến trình khác; metrics trả trạng thái không khả dụng khi bị chặn.
 
-Module demo chạy Rust đã được nhúng trong binary; GUI/config ban đầu cũng
-được nhúng và chỉ tạo file khi chưa có trong thư mục dữ liệu.
-Xem [modules/README.md](modules/README.md) để tạo module native.
+App Modules dùng manifest JSON định nghĩa trường nhập liệu, toggle, giao diện
+HTML nhúng, nút hành động, tham số tiến trình và file phụ. Hành động có thể
+tải executable phù hợp theo hệ điều hành/kiến trúc vào thư mục module rồi chạy
+với tham số do manifest chỉ định. Không có module mẫu hay nút start/stop chung;
+giao diện hành động do từng manifest quyết định.
+
+Lỗi khởi động và lỗi nghiêm trọng được in ra terminal và ghi vào
+`~/.winmng/winmng.log`; log cũ được xoá khi khởi động.
 
 ## Binary từ CI
 
@@ -160,11 +168,14 @@ node tests/standalone_smoke.cjs ./target/release/winmng
 cargo clean
 ```
 
-Khi triển khai lần đầu, chỉ cần binary phù hợp; server tự tạo thư mục dữ liệu
-và demo mặc định. Khi chuyển máy hoặc cập nhật binary, giữ hoặc chuyển cả thư
+Khi triển khai lần đầu, chỉ cần binary phù hợp; server tự tạo thư mục dữ liệu.
+Khi chuyển máy hoặc cập nhật binary, giữ hoặc chuyển cả thư
 mục dữ liệu để tiếp tục dùng mật khẩu, module và trạng thái cũ. Không đóng gói
 dữ liệu cá nhân vào artifact CI.
 
 `target/` là cache build có thể xoá bằng `cargo clean`. Chép binary muốn giữ
 ra ngoài `target/` trước khi dọn. Cache/build, virtualenv và toàn bộ mã
 Python/C++ của bản cũ đã được loại bỏ.
+
+Theo yêu cầu hiện tại của chủ dự án, không chạy compile hoặc test cục bộ trên
+thiết bị ít RAM; thay đổi được push để GitHub Actions build.

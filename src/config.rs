@@ -13,15 +13,19 @@ pub struct Config {
     pub port: u16,
     pub relay_port: u16,
     pub server: Option<String>,
+    pub terminal_home: Option<String>,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             host: "0.0.0.0".into(),
-            port: 80,
-            relay_port: 8080,
+            // Keep the web service away from privileged ports by default. Both
+            // values remain configurable through config.json or CLI flags.
+            port: 8765,
+            relay_port: 8766,
             server: None,
+            terminal_home: None,
         }
     }
 }
@@ -72,7 +76,7 @@ mod tests {
     fn creates_defaults_and_preserves_custom_configuration() {
         let root = std::env::temp_dir().join(format!("winmng-config-{}", crate::random_id()));
         std::fs::create_dir_all(&root).unwrap();
-        assert_eq!(load(&root).unwrap().port, 80);
+        assert_eq!(load(&root).unwrap().port, 8765);
         let custom = br#"{"port":12345,"server":"https://relay.example"}"#;
         std::fs::write(root.join("config.json"), custom).unwrap();
         let config = load(&root).unwrap();

@@ -2,6 +2,7 @@ mod assets;
 mod auth;
 mod config;
 mod files;
+mod logging;
 mod modules;
 mod relay;
 mod remote;
@@ -61,6 +62,9 @@ impl From<serde_json::Error> for ApiError {
 }
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        if self.0.is_server_error() {
+            logging::error(&format!("HTTP {}: {}", self.0, self.1));
+        }
         (self.0, axum::Json(json!({"error":self.1}))).into_response()
     }
 }
@@ -195,7 +199,6 @@ struct Options {
     admin: bool,
     agent_session: Option<u32>,
     agent_token: Option<String>,
-    builtin: Option<String>,
     state_file: Option<PathBuf>,
     help: bool,
 }
@@ -235,13 +238,42 @@ fn options() -> Result<Options, String> {
                 )
             }
             "--agent-token" => opts.agent_token = Some(args.next().ok_or("Agent token required")?),
-            "--run-builtin-module" => {
-                opts.builtin = Some(args.next().ok_or("Module name required")?)
-            }
             _ => return Err(format!("Unknown option: {arg}. Use --help.")),
         }
     }
     Ok(opts)
+}
+
+fn home_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                let mut drive = std::env::var_os("HOMEDRIVE")?;
+                drive.push(std::env::var_os("HOMEPATH")?);
+                Some(drive)
+            })
+    } else {
+        std::env::var_os("HOME").filter(|s| !s.is_empty())
+    }
+    .ok_or("cannot determine the user home directory")?;
+    Ok(PathBuf::from(home))
+}
+
+fn terminal_home(value: Option<&str>) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let home = home_dir()?;
+    let path = match value.filter(|value| !value.trim().is_empty()) {
+        None | Some("~") | Some("~/") | Some("~\\") => home,
+        Some(value) if value.starts_with("~/") || value.starts_with("~\\") => home.join(&value[2..]),
+        Some(value) => PathBuf::from(value),
+    };
+    let path = std::fs::canonicalize(&path).map_err(|error| {
+        std::io::Error::new(error.kind(), format!("Terminal home {}: {error}", path.display()))
+    })?;
+    if !path.is_dir() {
+        return Err(format!("Terminal home is not a directory: {}", path.display()).into());
+    }
+    Ok(path)
 }
 
 fn data_root(explicit: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -249,21 +281,7 @@ fn data_root(explicit: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::E
         std::fs::create_dir_all(&path)?;
         return Ok(std::fs::canonicalize(path)?);
     }
-    let home = if cfg!(windows) {
-        std::env::var_os("USERPROFILE")
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                let drive = std::env::var_os("HOMEDRIVE")?;
-                let path = std::env::var_os("HOMEPATH")?;
-                let mut combined = drive;
-                combined.push(path);
-                Some(combined)
-            })
-    } else {
-        std::env::var_os("HOME").filter(|s| !s.is_empty())
-    }
-    .ok_or("cannot determine the user home directory")?;
-    let root = PathBuf::from(home).join(".winmng");
+    let root = home_dir()?.join(".winmng");
     std::fs::create_dir_all(&root)?;
     Ok(std::fs::canonicalize(root)?)
 }
@@ -276,14 +294,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
-    if let Some(name) = opts.builtin {
-        return modules::run_builtin(&name).map_err(|e| std::io::Error::other(e).into());
-    }
     if let Some(id) = opts.agent_session {
         return remote::agent_main(id, opts.agent_token.ok_or("Agent token required")?).await;
     }
     let root = data_root(opts.root)?;
     std::fs::create_dir_all(&root)?;
+    logging::initialize(&root)?;
     let config = config::load(&root)?;
     let host = opts
         .host
@@ -324,18 +340,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if opts.admin {
         windows_agent::elevate()?;
     }
-    modules::initialize(&root)?;
+    std::fs::create_dir_all(root.join("modules"))?;
+    let terminal_root = terminal_home(config.terminal_home.as_deref())?;
     let s = AppState {
         auth: Arc::new(auth::AuthState::new(&root)?),
         files: Arc::new(files::FilesState::new(&root)),
         modules: Arc::new(modules::ModulesState::new(&root)),
         system: Arc::new(system::SystemState::new(&root)),
-        shell: Arc::new(shell::ShellState::new(&root)),
+        shell: Arc::new(shell::ShellState::new(&terminal_root)),
         remote: Arc::new(remote::RemoteState::new(&root)),
         templates: Arc::new(templates()?),
         root: root.clone(),
     };
-    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await.map_err(|error| {
+        std::io::Error::new(error.kind(), format!("Cannot listen on {host}:{port}: {error}"))
+    })?;
     remote::start_agents(&s.remote);
     if let Some(server) = opts.server.or(config.server).filter(|s| !s.is_empty()) {
         tokio::spawn(relay::start_client(server, listener.local_addr()?, root));
@@ -400,9 +419,10 @@ fn main() {
     // archive, device, or stalled filesystem keep shutdown waiting forever.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
     if let Err(e) = result {
-        eprintln!("WinMNG: {e}");
+        logging::error(e.to_string());
         std::process::exit(1);
     }
+    logging::clear();
 }
 
 #[cfg(test)]

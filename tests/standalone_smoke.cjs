@@ -66,14 +66,10 @@ async function main() {
         });
         assert.ok([302, 303].includes(auth.status), `login redirect: ${auth.status}`);
         const cookie = auth.headers.get('set-cookie').split(';')[0];
-        for (const route of ['/', '/file_manager', '/shell', '/monitor', '/app_modules', '/app_modules/demo_inline_gui']) {
+        for (const route of ['/', '/file_manager', '/shell', '/monitor', '/app_modules']) {
             const response = await fetch(base + route, { headers: { cookie } });
             assert.equal(response.status, 200, route);
             assert.ok(!(await response.text()).includes('{%'), route);
-        }
-        const moduleDir = path.join(data, 'modules/demo_inline_gui');
-        for (const name of ['manifest.json', 'module_config.json', 'main.rs', 'gui.html']) {
-            assert.ok((await fs.stat(path.join(moduleDir, name))).isFile(), name);
         }
         async function api(route, body) {
             const response = await fetch(base + route, {
@@ -84,10 +80,36 @@ async function main() {
             assert.equal(response.status, 200, route);
             return response.json();
         }
-        await api('/api/modules/run', { id: 'demo_inline_gui' });
-        await until(async () => (await api('/api/modules/logs?id=demo_inline_gui')).lines.some(line => line.includes('demo_inline_gui started')), 'module startup');
-        await api('/api/modules/stop', { id: 'demo_inline_gui' });
-        console.log('Standalone binary: embedded pages/CSS, home config, authentication and built-in module passed.');
+        const fixture = {
+            id: 'smoke_module', name: 'Smoke module', version: '1.0.0',
+            html: '<section><h3 data-module-title>Smoke</h3><p>Inline module UI</p></section>',
+            ui: { fields: [
+                { key: 'message', type: 'text', label: 'Message', default: 'module-ok' },
+                { key: 'unlock', type: 'toggle', label: 'Unlock', default: false }
+            ], actions: [{
+                id: 'run', label: 'Run', program: process.platform === 'win32' ? 'cmd.exe' : 'echo',
+                args: process.platform === 'win32' ? ['/c', 'echo', '$config.message'] : ['$config.message'],
+                arg_options: [{ key: 'unlock', flag: '--unlock' }]
+            }] }
+        };
+        const form = new FormData();
+        form.append('file', new Blob([JSON.stringify(fixture)], { type: 'application/json' }), 'smoke_module.json');
+        const imported = await fetch(base + '/api/modules/import', { method: 'POST', headers: { cookie }, body: form });
+        const importedData = await imported.json();
+        assert.equal(imported.status, 200, JSON.stringify(importedData));
+        assert.equal(importedData.module_id, 'smoke_module');
+        const detail = await api('/api/modules/detail?id=smoke_module');
+        assert.equal(detail.manifest.html, fixture.html);
+        assert.equal(detail.config.message, 'module-ok');
+        const action = await api('/api/modules/action', {
+            id: 'smoke_module', action_id: 'run', values: { message: 'action-ok', unlock: true }
+        });
+        assert.equal(action.status, 'ok');
+        const saved = await api('/api/modules/detail?id=smoke_module');
+        assert.equal(saved.config.message, 'action-ok');
+        const gui = await api('/api/modules/gui_fragment?id=smoke_module');
+        assert.match(gui.fragment, /Inline module UI/);
+        console.log('Standalone binary: embedded pages/CSS, home config, JSON module UI, action and authentication passed.');
     } catch (error) {
         console.error(output);
         throw error;
