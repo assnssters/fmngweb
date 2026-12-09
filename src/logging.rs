@@ -23,7 +23,9 @@ pub fn initialize(root: &Path) -> io::Result<()> {
         options.mode(0o600);
     }
     options.open(&path)?;
-    *LOG_PATH.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
+    *LOG_PATH
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(path);
     Ok(())
 }
 
@@ -38,7 +40,9 @@ pub fn error(message: impl AsRef<str>) {
 }
 
 fn append(message: &str) -> io::Result<()> {
-    let guard = LOG_PATH.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = LOG_PATH
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let Some(path) = guard.as_ref() else {
         return Ok(());
     };
@@ -88,4 +92,3 @@ pub fn clear() {
         eprintln!("WinMNG: cannot clear diagnostic log: {error}");
     }
 }
-

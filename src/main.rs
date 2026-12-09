@@ -264,11 +264,16 @@ fn terminal_home(value: Option<&str>) -> Result<PathBuf, Box<dyn std::error::Err
     let home = home_dir()?;
     let path = match value.filter(|value| !value.trim().is_empty()) {
         None | Some("~") | Some("~/") | Some("~\\") => home,
-        Some(value) if value.starts_with("~/") || value.starts_with("~\\") => home.join(&value[2..]),
+        Some(value) if value.starts_with("~/") || value.starts_with("~\\") => {
+            home.join(&value[2..])
+        }
         Some(value) => PathBuf::from(value),
     };
     let path = std::fs::canonicalize(&path).map_err(|error| {
-        std::io::Error::new(error.kind(), format!("Terminal home {}: {error}", path.display()))
+        std::io::Error::new(
+            error.kind(),
+            format!("Terminal home {}: {error}", path.display()),
+        )
     })?;
     if !path.is_dir() {
         return Err(format!("Terminal home is not a directory: {}", path.display()).into());
@@ -352,9 +357,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         templates: Arc::new(templates()?),
         root: root.clone(),
     };
-    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await.map_err(|error| {
-        std::io::Error::new(error.kind(), format!("Cannot listen on {host}:{port}: {error}"))
-    })?;
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port))
+        .await
+        .map_err(|error| {
+            std::io::Error::new(
+                error.kind(),
+                format!("Cannot listen on {host}:{port}: {error}"),
+            )
+        })?;
     remote::start_agents(&s.remote);
     if let Some(server) = opts.server.or(config.server).filter(|s| !s.is_empty()) {
         tokio::spawn(relay::start_client(server, listener.local_addr()?, root));
@@ -473,15 +483,28 @@ mod integration_tests {
             assert!(!html.contains("{{ url_for"));
             assert!(html.contains("style.css"), "{page}");
         }
+        let module_id = "<script>\"x\"</script>";
         let html = render(
             &state,
             "app_module_detail.html",
-            context! {module_id=>"<script>\"x\"</script>"},
+            context! {module_id=>module_id},
         )
         .unwrap()
         .0;
-        assert!(!html.contains("<script>\"x\"</script>"));
-        assert!(html.contains("&lt;script&gt;"));
+        assert!(!html.contains(module_id));
+        let module_id_json = html
+            .split_once("const moduleId = ")
+            .unwrap()
+            .1
+            .split_once("; let detail")
+            .unwrap()
+            .0;
+        assert!(!module_id_json.contains('<'));
+        assert!(!module_id_json.contains('>'));
+        assert_eq!(
+            serde_json::from_str::<String>(module_id_json).unwrap(),
+            module_id
+        );
         let html = render(
             &state,
             "login.html",

@@ -11,6 +11,7 @@ const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const timers = [];
 const sandbox = {
     navigator: { maxTouchPoints: 0 },
+    document: { getElementById() { return null; } },
     window: { addEventListener() {}, matchMedia() { return { matches: false }; } },
     TextEncoder,
     TextDecoder,

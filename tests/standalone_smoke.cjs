@@ -109,6 +109,9 @@ async function main() {
         assert.equal(saved.config.message, 'action-ok');
         const gui = await api('/api/modules/gui_fragment?id=smoke_module');
         assert.match(gui.fragment, /Inline module UI/);
+        const frame = await fetch(base + '/app_modules/smoke_module/gui_frame', { headers: { cookie } });
+        assert.equal(frame.status, 200, 'inline module GUI frame');
+        assert.match(await frame.text(), /Inline module UI/);
         console.log('Standalone binary: embedded pages/CSS, home config, JSON module UI, action and authentication passed.');
     } catch (error) {
         console.error(output);

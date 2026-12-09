@@ -10,6 +10,23 @@ Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi 
 - Tự xử lý và kiểm tra nhiều lượt các lỗi đường dẫn Linux, terminal tiếng Việt trên mobile và lỗi phát hiện thêm. Chủ dự án yêu cầu phối hợp 6 agent.
 - Giữ `pass.hash`, ID client, trạng thái relay, cấu hình module và dữ liệu người dùng.
 
+## Sửa GUI module trả 404 trong CI — 2026-12-09
+
+- CI Linux ARM64 đã chạy binary và báo standalone smoke thất bại tại
+  `/api/modules/gui_fragment?id=smoke_module` (404 thay vì 200).
+- `src/modules.rs`: nhận HTML trực tiếp từ `manifest.html`, `gui.html` hoặc
+  `gui.file` mà không yêu cầu khai báo thêm `gui.kind/type`. Giữ hỗ trợ
+  manifest cũ và giới hạn kích thước/đường dẫn file. Cả route fragment và
+  iframe dùng chung phần xử lý đã sửa.
+- Thêm regression cho các nguồn HTML và manifest cũ; standalone smoke vẫn
+  dùng HTML trực tiếp và kiểm tra thêm route iframe thực tế của client.
+- Kết quả Actions của commit trước cũng báo lỗi định dạng Rust. Đã chạy
+  formatter để ghi lại định dạng; cập nhật regression escape ID module theo
+  vị trí JSON trong JavaScript của client hiện tại và mock DOM tối thiểu cho
+  test bàn phím sau khi client thêm thanh điều khiển mobile.
+- Chỉ rà mã, không chạy compile/test/check cục bộ theo yêu cầu; commit/push
+  để GitHub Actions xác minh bản sửa, chưa có kết quả CI mới.
+
 ## Terminal mobile, module JSON và vận hành — 2026-12-09
 
 - Yêu cầu mới ghi đè quy trình kiểm tra trước đây: không compile, test hoặc
