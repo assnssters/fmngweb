@@ -1,8 +1,131 @@
 {% extends 'base.html' %}
 
-{% block title %}File Manager - Quản lý VPS{% endblock %}
+{% block title %}File Manager - Server Manager{% endblock %}
 
 {% block content %}
+<script>
+window.WinMNGSettings?.registerTranslations({
+    "vi": {
+        "File Manager - Server Manager": "File Manager - Quản lý VPS",
+        "Go up one level": "Lên 1 Cấp Lùi (Back Level)",
+        "Server path": "Đường dẫn trên server",
+        "Refresh": "Tải lại (Refresh)",
+        "Search this folder...": "Search file/folder trong thư mục hiện tại...",
+        "Paste a file download URL...": "Dán URL Tệp Tin Cần Tải...",
+        "File / Folder name": "Tên Tệp Tin / Thư Mục",
+        "Size": "Kích thước",
+        "Modified": "Ngày sửa",
+        "Actions": "Thao Tác",
+        "Loading...": "Đang tải dữ liệu...",
+        "Close": "Đóng",
+        "Wrap long lines": "Tự xuống hàng nếu quá dài",
+        "Select at least one file or folder.": "Chưa chọn file/folder nào!",
+        "The clipboard is empty.": "Chưa có Copy hay Cut file nào!",
+        "Paste failed: ": "Quá trình Paste gặp lỗi: ",
+        "Delete permanently (Shift+Delete).": "Xóa vĩnh viễn (Shift+Delete).",
+        "Delete failed: ": "Bot báo lỗi xóa quyền Admin: ",
+        "No drives found": "Không tìm thấy ổ đĩa",
+        "Could not load drives.": "Không tải được danh sách ổ đĩa",
+        "Could not open this folder: ": "Cảnh báo Truy xuất: Thư mục gõ sai hoặc bị cấm mở! ",
+        "This folder is empty.": "Thư mục Trống (Empty)",
+        "File Manager connection failed or timed out.": "Lỗi Timeout kết nối File Manager",
+        "Rename": "Đổi tên",
+        "Properties": "Thuộc tính",
+        "Download to this device": "Tải xuống Máy tính Phía Client (Download Local)",
+        "Open a drive or folder first.": "Hãy mở một ổ/thư mục trước",
+        "Search failed: ": "Search lỗi: ",
+        "No results found.": "Không tìm thấy kết quả",
+        "Search connection failed or timed out.": "Search timeout/lỗi kết nối",
+        "Select a drive or folder first.": "Hãy chọn một ổ/thư mục trước",
+        "Create file": "Tạo File Mới",
+        "Location:": "Nơi tạo:",
+        "File name, including extension (e.g. index.js or list.txt):": "Tên File Mới (kèm đuôi extension, vd: index.js, list.txt):",
+        "The file name cannot be empty.": "Không được để trống tên file",
+        "Error: ": "Lỗi: ",
+        "Larger than 1 MB": "Kích thước > 1MB",
+        "Too large": "Quá lớn",
+        "Read only": "Chỉ đọc",
+        "Larger than 4.7 MB": "Kích thước > 4.7MB",
+        "File actions": "Thao tác File",
+        "Path copied: ": "Đã copy đường dẫn: ",
+        "Copy failed: ": "Lỗi copy: ",
+        "Copy the path below:": "Copy đường dẫn bên dưới:",
+        "ERROR:": "LỖI:",
+        "Could not load file content.": "Lỗi kết nối / mất nội dung.",
+        "The name cannot be empty.": "Tên không được bỏ trống",
+        "Save failed: ": "Lỗi khi lưu: ",
+        "Saved.": "Lưu thành công!",
+        "Current name:": "Tên hiện tại:",
+        "New name:": "Tên mới:",
+        "Confirm rename": "Xác nhận đổi tên",
+        "Before:": "Trước:",
+        "After:": "Sau:",
+        "Rename this file?": "Bác có chắc muốn đổi tên file này không?",
+        "Rename failed": "Lỗi đổi tên",
+        "Could not load properties: ": "Không lấy được thuộc tính: ",
+        "General": "Thông tin chung",
+        "Folder": "Thư mục",
+        "Type": "Loại",
+        "Path": "Đường dẫn",
+        "Timestamps": "Thời gian",
+        "Created": "Ngày tạo",
+        "Accessed": "Truy cập",
+        "Permissions": "Quyền truy cập",
+        "Mode": "Chế độ",
+        "Read / Write / Execute": "Đọc / Ghi / Chạy",
+        "✔ Read": "✔ Đọc",
+        "✘ Read": "✘ Đọc",
+        "✔ Write": "✔ Ghi",
+        "✘ Write": "✘ Ghi",
+        "✔ Execute": "✔ Chạy",
+        "✘ Execute": "✘ Chạy",
+        "Disk usage": "Thông tin ổ đĩa",
+        "Total": "Tổng dung lượng",
+        "Used": "Đã dùng",
+        "Free": "Còn trống",
+        "Archive name": "Tên file nén",
+        "Archive format": "Định dạng nén",
+        "Compression level": "Mức nén",
+        "Existing files": "Xử lý file đã tồn tại",
+        "Select at least one archive.": "Chưa chọn file nén nào",
+        "Enter a file download URL.": "Vui lòng nhập Link tải file!",
+        "Files": "Tệp",
+        "Upload": "Tải lên",
+        "File Explorer": "Quản lý file",
+        "Search": "Tìm kiếm",
+        "Clear": "Xóa tìm kiếm",
+        "Download file from URL": "Tải file từ URL",
+        "Create File": "Tạo file",
+        "Upload File": "Tải file lên",
+        "Copy Selected": "Sao chép đã chọn",
+        "Cut Selected": "Cắt đã chọn",
+        "Compress": "Nén",
+        "Extract": "Giải nén",
+        "Delete Selected": "Xóa đã chọn",
+        "Transfers": "Truyền file",
+        "Cancel": "Hủy",
+        "Next": "Tiếp",
+        "Confirm": "Xác nhận",
+        "Wrap": "Xuống dòng",
+        "Save": "Lưu",
+        "Back": "Quay lại",
+        "Yes": "Có",
+        "No": "Không",
+        "Copy Options": "Tùy chọn sao chép",
+        "Confirm Copy": "Xác nhận sao chép",
+        "Cut Options": "Tùy chọn cắt",
+        "Confirm Cut": "Xác nhận cắt",
+        "Delete Options": "Tùy chọn xóa",
+        "Confirm Delete": "Xác nhận xóa",
+        "Compress Options": "Tùy chọn nén",
+        "Confirm Compress": "Xác nhận nén",
+        "Extract Options": "Tùy chọn giải nén",
+        "Confirm Extract": "Xác nhận giải nén",
+        "Storage Check": "Kiểm tra dung lượng"
+    }
+});
+</script>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ace.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ext-modelist.js"></script>
 <style>
@@ -229,48 +352,48 @@
 </style>
 
 <div style="display: flex; justify-content: space-between; align-items: center;">
-    <h2 style="margin: 0;"><i class="fas fa-folder-open"></i> File Explorer</h2>
+    <h2 style="margin: 0;"><i class="fas fa-folder-open"></i> <span data-i18n="File Explorer">File Explorer</span></h2>
 </div>
 
 <div class="fm-card" id="file-explorer-card">
     <!-- ROW 1 TOOLBAR -->
     <div class="fm-toolbar">
-        <button class="fm-btn fm-btn-primary" onclick="goUp()" title="Lên 1 Cấp Lùi (Back Level)"><i
+        <button class="fm-btn fm-btn-primary" onclick="goUp()" title="Go up one level" data-i18n-title="Go up one level"><i
                 class="fas fa-level-up-alt"></i></button>
         <input type="text" id="current-path" class="fm-path-input" value="" style="flex: 1.5;"
-            placeholder="Đường dẫn trên server" onkeypress="if(event.key === 'Enter') loadFiles(this.value)">
-        <button class="fm-btn fm-btn-primary" onclick="loadFiles()" title="Tải lại (Refresh)"><i
+            placeholder="Server path" data-i18n-placeholder="Server path" onkeypress="if(event.key === 'Enter') loadFiles(this.value)">
+        <button class="fm-btn fm-btn-primary" onclick="loadFiles()" title="Refresh" data-i18n-title="Refresh"><i
                 class="fas fa-sync-alt"></i></button>
         <input type="text" id="search-keyword" class="fm-path-input" style="flex: 1;"
-            placeholder="Search file/folder trong thư mục hiện tại..." onkeypress="if(event.key === 'Enter') searchFilesInCurrentFolder()">
-        <button class="fm-btn fm-btn-primary" style="background:#6f42c1;" onclick="searchFilesInCurrentFolder()"><i class="fas fa-search"></i> Search</button>
-        <button class="fm-btn fm-btn-primary" style="background:#495057;" onclick="clearSearchAndReload()"><i class="fas fa-times"></i> Clear</button>
+            placeholder="Search this folder..." data-i18n-placeholder="Search this folder..." onkeypress="if(event.key === 'Enter') searchFilesInCurrentFolder()">
+        <button class="fm-btn fm-btn-primary" style="background:#6f42c1;" onclick="searchFilesInCurrentFolder()"><i class="fas fa-search"></i> <span data-i18n="Search">Search</span></button>
+        <button class="fm-btn fm-btn-primary" style="background:#495057;" onclick="clearSearchAndReload()"><i class="fas fa-times"></i> <span data-i18n="Clear">Clear</span></button>
 
         <input type="text" id="wget-url" class="fm-path-input" style="flex: 2; margin-left: 10px;"
-            placeholder="Dán URL Tệp Tin Cần Tải...">
+            placeholder="Paste a file download URL..." data-i18n-placeholder="Paste a file download URL...">
         <button class="fm-btn fm-btn-success" onclick="wgetDownload()"><i class="fas fa-cloud-download-alt"></i>
-            Download file from URL</button>
+            <span data-i18n="Download file from URL">Download file from URL</span></button>
         <button class="fm-btn fm-btn-primary" style="background:#28a745; color:#fff; border-left: 1px solid #1e7e34;"
-            onclick="createNewFile()"><i class="fas fa-file-medical"></i> Create File</button>
+            onclick="createNewFile()"><i class="fas fa-file-medical"></i> <span data-i18n="Create File">Create File</span></button>
         <button class="fm-btn fm-btn-primary" style="background:#ff9800; color:#fff; border-left: 1px solid #e08e0b;"
-            onclick="document.getElementById('file-upload').click()"><i class="fas fa-upload"></i> Upload File</button>
+            onclick="document.getElementById('file-upload').click()"><i class="fas fa-upload"></i> <span data-i18n="Upload File">Upload File</span></button>
         <input type="file" id="file-upload" multiple style="display: none;" onchange="uploadFiles(this)">
     </div>
 
     <!-- ROW 2 ADVANCED ACTIONS -->
     <div class="fm-toolbar" style="margin-top: 5px; gap: 8px;">
         <button class="fm-btn fm-btn-primary" style="background:#6c757d;" onclick="copySelected()"><i
-                class="fas fa-copy"></i> Copy Selected</button>
+                class="fas fa-copy"></i> <span data-i18n="Copy Selected">Copy Selected</span></button>
         <button class="fm-btn fm-btn-primary" style="background:#e0a800;" onclick="cutSelected()"><i
-                class="fas fa-cut"></i> Cut Selected</button>
+                class="fas fa-cut"></i> <span data-i18n="Cut Selected">Cut Selected</span></button>
         <button class="fm-btn fm-btn-primary" style="background:#17a2b8;" onclick="pasteClipboard()"><i
                 class="fas fa-paste"></i> Paste (<span id="clip-count">0</span>)</button>
         <button class="fm-btn fm-btn-primary" style="background:#5a67d8;" onclick="compressSelected()"><i
-                class="fas fa-file-archive"></i> Compress</button>
+                class="fas fa-file-archive"></i> <span data-i18n="Compress">Compress</span></button>
         <button class="fm-btn fm-btn-primary" style="background:#20c997;" onclick="extractSelected()"><i
-                class="fas fa-box-open"></i> Extract</button>
+                class="fas fa-box-open"></i> <span data-i18n="Extract">Extract</span></button>
         <button class="fm-btn" style="background: #dc3545; margin-left: auto;" onclick="deleteSelected()"><i
-                class="fas fa-trash-alt"></i> Delete Selected</button>
+                class="fas fa-trash-alt"></i> <span data-i18n="Delete Selected">Delete Selected</span></button>
     </div>
 
     <div style="overflow-x: auto; margin-top: 10px;">
@@ -279,16 +402,16 @@
                 <tr>
                     <th style="width: 30px;"><input type="checkbox" id="selectAll" onclick="toggleAll(this)"></th>
                     <th style="width: 40px;"></th>
-                    <th>Tên Tệp Tin / Thư Mục</th>
-                    <th style="width: 100px;">Dung Lượng</th>
-                    <th style="width: 180px;">Ngày Sửa</th>
-                    <th style="width: 100px;">Thao Tác</th>
+                    <th data-i18n="File / Folder name">File / Folder name</th>
+                    <th style="width: 100px;" data-i18n="Size">Size</th>
+                    <th style="width: 180px;" data-i18n="Modified">Modified</th>
+                    <th style="width: 100px;" data-i18n="Actions">Actions</th>
                 </tr>
             </thead>
             <tbody id="file-list">
                 <tr>
                     <td colspan="6" style="text-align: center; padding: 20px;"><i class="fas fa-spinner fa-spin"></i>
-                        Đang tải dữ liệu...</td>
+                        Loading...</td>
                 </tr>
             </tbody>
         </table>
@@ -298,7 +421,7 @@
 <!-- Transfer Manager Floating Widget -->
 <div class="transfer-widget" id="transferWidget">
     <div class="transfer-widget-header">
-        <span><i class="fas fa-exchange-alt"></i> Transfers</span>
+        <span><i class="fas fa-exchange-alt"></i> <span data-i18n="Transfers">Transfers</span></span>
         <button onclick="document.getElementById('transferWidget').style.display='none'" style="background:none; border:none; color:#fff; cursor:pointer; font-size:16px;">&times;</button>
     </div>
     <div class="transfer-widget-body" id="transferList"></div>
@@ -309,19 +432,19 @@
         <h3 class="fm-modal-title" id="actionModalTitle"></h3>
         <div class="fm-modal-body" id="actionModalBody"></div>
         <div class="fm-modal-actions">
-            <button class="fm-btn" style="background:#6c757d;" onclick="closeActionModal()">Cancel</button>
-            <button class="fm-btn fm-btn-primary" id="actionModalNextBtn">Next</button>
+            <button class="fm-btn" style="background:#6c757d;" onclick="closeActionModal()" data-i18n="Cancel">Cancel</button>
+            <button class="fm-btn fm-btn-primary" id="actionModalNextBtn" data-i18n="Next">Next</button>
         </div>
     </div>
 </div>
 
 <div class="fm-modal" id="confirmModal">
     <div class="fm-modal-card">
-        <h3 class="fm-modal-title" id="confirmModalTitle">Confirm</h3>
+        <h3 class="fm-modal-title" id="confirmModalTitle" data-i18n="Confirm">Confirm</h3>
         <div class="fm-modal-body" id="confirmModalBody"></div>
         <div class="fm-modal-actions">
-            <button class="fm-btn" style="background:#6c757d;" onclick="closeConfirmModal()">Cancel</button>
-            <button class="fm-btn fm-btn-primary" id="confirmModalOkBtn">Confirm</button>
+            <button class="fm-btn" style="background:#6c757d;" onclick="closeConfirmModal()" data-i18n="Cancel">Cancel</button>
+            <button class="fm-btn fm-btn-primary" id="confirmModalOkBtn" data-i18n="Confirm">Confirm</button>
         </div>
     </div>
 </div>
@@ -338,7 +461,7 @@
         </div>
         <div class="fi-body" id="fi-body"></div>
         <div class="fi-footer">
-            <button class="fm-btn" style="background:#6c757d;" onclick="document.getElementById('fileInfoModal').style.display='none'">Đóng</button>
+            <button class="fm-btn" style="background:#6c757d;" onclick="document.getElementById('fileInfoModal').style.display='none'" data-i18n="Close">Close</button>
         </div>
     </div>
 </div>
@@ -361,11 +484,11 @@
                     <option value="16px">16px</option>
                     <option value="18px">18px</option>
                 </select>
-                <label style="color:#ccc; font-size:13px; display:flex; align-items:center; gap:4px; cursor:pointer;" title="Tự xuống hàng nếu quá dài">
+                <label style="color:#ccc; font-size:13px; display:flex; align-items:center; gap:4px; cursor:pointer;" title="Wrap long lines" data-i18n-title="Wrap long lines">
                     <input type="checkbox" onchange="getEditor().setOption('wrap', this.checked)"> Wrap
                 </label>
-                <button class="fm-btn fm-btn-success" id="editor-save-btn" onclick="saveFileEditor()" style="padding:6px 10px; font-size:13px;"><i class="fas fa-save"></i> Save</button>
-                <button class="fm-btn" style="background:#dc3545; padding:6px 10px; font-size:13px;" onclick="closeEditor()"><i class="fas fa-level-up-alt"></i> Back</button>
+                <button class="fm-btn fm-btn-success" id="editor-save-btn" onclick="saveFileEditor()" style="padding:6px 10px; font-size:13px;"><i class="fas fa-save"></i> <span data-i18n="Save">Save</span></button>
+                <button class="fm-btn" style="background:#dc3545; padding:6px 10px; font-size:13px;" onclick="closeEditor()"><i class="fas fa-level-up-alt"></i> <span data-i18n="Back">Back</span></button>
             </div>
         </div>
         <div class="editor-body">
@@ -374,6 +497,7 @@
 </div>
 
 <script>
+    function fileText(value) { return window.WinMNGSettings?.t(value, value) || value; }
     let currentPath = '';
     let clipboardFiles = [];
     let clipboardAction = 'copy';
@@ -382,8 +506,9 @@
     let _confirmModalOk = null;
 
     function openActionModal(title, bodyHtml, onNext) {
-        document.getElementById('actionModalTitle').innerText = title;
+        document.getElementById('actionModalTitle').innerText = fileText(title);
         document.getElementById('actionModalBody').innerHTML = bodyHtml;
+        window.WinMNGSettings?.translate(document.getElementById('actionModalBody'));
         _actionModalNext = onNext;
         document.getElementById('actionModal').style.display = 'flex';
     }
@@ -392,8 +517,9 @@
         _actionModalNext = null;
     }
     function openConfirmModal(title, bodyHtml, onConfirm) {
-        document.getElementById('confirmModalTitle').innerText = title;
+        document.getElementById('confirmModalTitle').innerText = fileText(title);
         document.getElementById('confirmModalBody').innerHTML = bodyHtml;
+        window.WinMNGSettings?.translate(document.getElementById('confirmModalBody'));
         _confirmModalOk = onConfirm;
         document.getElementById('confirmModal').style.display = 'flex';
     }
@@ -416,15 +542,15 @@
 
     function copySelected() {
         const selected = getSelectedPaths();
-        if (selected.length === 0) return alert("Chưa chọn file/folder nào!");
+        if (selected.length === 0) return alert(fileText("Select at least one file or folder."));
         openActionModal(
             'Copy Options',
-            `<div>Đã chọn <b>${selected.length}</b> mục.</div>`,
+            `<div>Selected <b>${selected.length}</b> items.</div>`,
             () => {
                 closeActionModal();
                 openConfirmModal(
                     'Confirm Copy',
-                    `Xác nhận copy <b>${selected.length}</b> mục vào clipboard?`,
+                    `Copy <b>${selected.length}</b> items to the clipboard?`,
                     () => {
                         clipboardFiles = selected;
                         clipboardAction = 'copy';
@@ -438,15 +564,15 @@
 
     function cutSelected() {
         const selected = getSelectedPaths();
-        if (selected.length === 0) return alert("Chưa chọn file/folder nào!");
+        if (selected.length === 0) return alert(fileText("Select at least one file or folder."));
         openActionModal(
             'Cut Options',
-            `<div>Đã chọn <b>${selected.length}</b> mục.</div>`,
+            `<div>Selected <b>${selected.length}</b> items.</div>`,
             () => {
                 closeActionModal();
                 openConfirmModal(
                     'Confirm Cut',
-                    `Xác nhận cut <b>${selected.length}</b> mục vào clipboard?`,
+                    `Cut <b>${selected.length}</b> items to the clipboard?`,
                     () => {
                         clipboardFiles = selected;
                         clipboardAction = 'cut';
@@ -459,7 +585,7 @@
     }
 
     function pasteClipboard() {
-        if (clipboardFiles.length === 0) return alert("Chưa có Copy hay Cut file nào!");
+        if (clipboardFiles.length === 0) return alert(fileText("The clipboard is empty."));
         document.getElementById('clip-count').innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
 
         fetch('/api/files/paste', {
@@ -467,7 +593,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ sources: clipboardFiles, dest: currentPath, action: clipboardAction })
         }).then(res => res.json()).then(data => {
-            if (data.error) alert("Quá trình Paste gặp lỗi: " + data.error);
+            if (data.error) alert(fileText("Paste failed: ") + data.error);
             if (clipboardAction === 'cut' && !data.error) clipboardFiles = [];
             document.getElementById('clip-count').innerText = clipboardFiles.length;
             loadFiles();
@@ -476,22 +602,22 @@
 
     function deleteSelected() {
         const paths = getSelectedPaths();
-        if (paths.length === 0) return alert("Chưa chọn file/folder nào!");
+        if (paths.length === 0) return alert(fileText("Select at least one file or folder."));
         openActionModal(
             'Delete Options',
-            `<div>Số mục sẽ xóa: <b>${paths.length}</b></div><div style="margin-top:6px;color:#ff6b6b;">Xóa vĩnh viễn (Shift+Delete).</div>`,
+            `<div>Items to delete: <b>${paths.length}</b></div><div style="margin-top:6px;color:#ff6b6b;" data-i18n="Delete permanently (Shift+Delete).">Delete permanently (Shift+Delete).</div>`,
             () => {
                 closeActionModal();
                 openConfirmModal(
                     'Confirm Delete',
-                    `Bạn chắc chắn muốn xóa vĩnh viễn <b>${paths.length}</b> mục?`,
+                    `Permanently delete <b>${paths.length}</b> items?`,
                     () => {
                         fetch('/api/files/delete', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ paths: paths })
                         }).then(res => res.json()).then(data => {
-                            if (data.error) alert("Bot báo lỗi xóa quyền Admin: " + data.error);
+                            if (data.error) alert(fileText("Delete failed: ") + data.error);
                             document.getElementById('selectAll').checked = false;
                             loadFiles();
                         });
@@ -512,7 +638,7 @@
 
     function formatDate(ts) {
         const d = new Date(ts * 1000);
-        return d.toLocaleString('vi-VN');
+        return d.toLocaleString(window.WinMNGSettings?.get().language === 'vi' ? 'vi-VN' : 'en-US');
     }
 
     function parentPath(path) {
@@ -558,9 +684,9 @@
                 const tbody = document.getElementById('file-list');
                 tbody.innerHTML = '';
                 const drives = Array.isArray(data.drives) ? data.drives : [];
-                document.getElementById('current-path').placeholder = data.default_path || 'Đường dẫn trên server';
+                document.getElementById('current-path').placeholder = data.default_path || 'Server path';
                 if (drives.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">Không tìm thấy ổ đĩa</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">No drives found</td></tr>';
                     return;
                 }
                 currentPath = '';
@@ -580,7 +706,7 @@
                     tbody.appendChild(tr);
                 });
             }).catch(() => {
-                alert('Không tải được danh sách ổ đĩa');
+                alert(fileText('Could not load drives.'));
             });
     }
 
@@ -599,7 +725,7 @@
             .then(res => res.json())
             .then(data => {
                 if (data.error) {
-                    alert("Cảnh báo Truy xuất: Thư mục gõ sai hoặc bị cấm mở! " + data.error);
+                    alert(fileText("Could not open this folder: ") + data.error);
                     document.getElementById('current-path').value = currentPath;
                     return;
                 }
@@ -610,14 +736,14 @@
                 tbody.innerHTML = '';
 
                 if (data.items.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: #888;">Thư mục Trống (Empty)</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: #888;">This folder is empty.</td></tr>';
                     return;
                 }
 
                 data.items.forEach(item => tbody.appendChild(fileRow(item)));
             })
             .catch(err => {
-                alert("Lỗi Timeout kết nối File Manager");
+                alert(fileText("File Manager connection failed or timed out."));
             });
     }
 
@@ -632,8 +758,8 @@
             <td style="color:#888;font-size:13px;">${item.is_dir ? '' : formatSize(item.size)}</td>
             <td style="color:#888;font-size:13px;">${formatDate(item.mtime)}</td>
             <td class="fm-actions">
-                <button title="Đổi tên"><i class="fas fa-i-cursor"></i></button>
-                <button title="Thuộc tính"><i class="fas fa-info-circle"></i></button>
+                <button title="Rename"><i class="fas fa-i-cursor"></i></button>
+                <button title="Properties"><i class="fas fa-info-circle"></i></button>
             </td>`;
         tr.querySelector('.file-chk').value = item.name;
         tr.children[2].textContent = item.name;
@@ -645,7 +771,7 @@
             const download = document.createElement('a');
             download.href = '/api/files/download?path=' + encodeURIComponent(fullPath);
             download.style.cssText = 'color:#007acc;font-size:16px;';
-            download.title = 'Tải xuống Máy tính Phía Client (Download Local)';
+            download.title = 'Download to this device';
             download.innerHTML = '<i class="fas fa-cloud-download-alt"></i>';
             actions.appendChild(download);
         }
@@ -653,7 +779,7 @@
     }
 
     function searchFilesInCurrentFolder() {
-        if (!currentPath) return alert('Hãy mở một ổ/thư mục trước');
+        if (!currentPath) return alert(fileText('Open a drive or folder first.'));
         const keyword = (document.getElementById('search-keyword').value || '').trim();
         if (!keyword) return loadFiles();
         fetch('/api/files/search', {
@@ -661,7 +787,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ path: currentPath, keyword })
         }).then(r => r.json()).then(data => {
-            if (data.error) return alert('Search lỗi: ' + data.error);
+            if (data.error) return alert(fileText('Search failed: ') + data.error);
             if (data.path) {
                 currentPath = data.path;
                 document.getElementById('current-path').value = currentPath;
@@ -669,11 +795,11 @@
             const tbody = document.getElementById('file-list');
             tbody.innerHTML = '';
             if (!data.items || data.items.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">Không tìm thấy kết quả</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">No results found.</td></tr>';
                 return;
             }
             data.items.forEach(item => tbody.appendChild(fileRow(item)));
-        }).catch(() => alert('Search timeout/lỗi kết nối'));
+        }).catch(() => alert(fileText('Search connection failed or timed out.')));
     }
 
     function clearSearchAndReload() {
@@ -682,23 +808,23 @@
     }
 
     function createNewFile() {
-        if (!currentPath) return alert('Hãy chọn một ổ/thư mục trước');
-        openActionModal('📝 Tạo File Mới', `
+        if (!currentPath) return alert(fileText('Select a drive or folder first.'));
+        openActionModal('📝 Create file', `
             <div style="display:flex;flex-direction:column;gap:10px;">
-                <div style="font-size:12px;color:#888;">Nơi tạo: <span style="color:#28a745">${escapeHtml(currentPath)}</span></div>
-                <div style="font-size:12px;color:#888;">Tên File Mới (kèm đuôi extension, vd: index.js, list.txt):</div>
+                <div style="font-size:12px;color:#888;">Location: <span style="color:#28a745">${escapeHtml(currentPath)}</span></div>
+                <div style="font-size:12px;color:#888;" data-i18n="File name, including extension (e.g. index.js or list.txt):">File name, including extension (e.g. index.js or list.txt):</div>
                 <input id="new-filename-input" class="fm-path-input" value="new_file.txt" style="font-size:14px;padding:8px 10px;" autocomplete="off" spellcheck="false">
             </div>
         `, () => {
             const fileName = document.getElementById('new-filename-input').value.trim();
-            if (!fileName) return alert("Không được để trống tên file");
+            if (!fileName) return alert(fileText("The file name cannot be empty."));
             const fullPath = joinPath(currentPath, fileName);
             fetch('/api/files/write', {
                 method: 'POST',
                 headers: {'Content-Type': 'application/json'},
                 body: JSON.stringify({ path: fullPath, content: "" })
             }).then(r=>r.json()).then(d=>{
-                if (d.error) return alert("Lỗi: " + d.error);
+                if (d.error) return alert(fileText("Error: ") + d.error);
                 closeActionModal();
                 // Optionally open it immediately
                 openEditor(fileName, fullPath, 'edit');
@@ -729,18 +855,18 @@
                         ? `<button id="file-action-edit" class="fm-btn fm-btn-success" style="display:flex;flex-direction:column;align-items:center;padding:16px;">
                                <i class="fas fa-edit" style="font-size:24px;margin-bottom:8px;"></i> Edit File
                            </button>` 
-                        : `<button class="fm-btn" style="background:#6c757d;opacity:0.6;cursor:not-allowed;display:flex;flex-direction:column;align-items:center;padding:16px;" title="Kích thước > 1MB">
-                               <i class="fas fa-edit" style="font-size:24px;margin-bottom:8px;"></i> Edit (Quá lớn)
+                        : `<button class="fm-btn" style="background:#6c757d;opacity:0.6;cursor:not-allowed;display:flex;flex-direction:column;align-items:center;padding:16px;" title="Larger than 1 MB">
+                               <i class="fas fa-edit" style="font-size:24px;margin-bottom:8px;"></i> Edit (Too large)
                            </button>`
                     }
                 </div>
                 <div>
                     ${size <= 4.7 * 1024 * 1024 
                         ? `<button id="file-action-read" class="fm-btn" style="background:#17a2b8;width:100%;padding:12px;">
-                               <i class="fas fa-book-open"></i> Read (Chỉ đọc)
+                               <i class="fas fa-book-open"></i> Read (Read only)
                            </button>`
-                        : `<button class="fm-btn" style="background:#6c757d;opacity:0.6;cursor:not-allowed;width:100%;padding:12px;" title="Kích thước > 4.7MB">
-                               <i class="fas fa-book-open"></i> Read (Quá lớn)
+                        : `<button class="fm-btn" style="background:#6c757d;opacity:0.6;cursor:not-allowed;width:100%;padding:12px;" title="Larger than 4.7 MB">
+                               <i class="fas fa-book-open"></i> Read (Too large)
                            </button>`
                     }
                 </div>
@@ -751,7 +877,7 @@
                 </div>
             </div>
         `;
-        openConfirmModal('Thao tác File', html, () => closeConfirmModal());
+        openConfirmModal('File actions', html, () => closeConfirmModal());
         document.getElementById('file-action-shell').onclick = () => runAsShell(fullPath);
         document.getElementById('file-action-copy').onclick = () => copyTextToClipboard(fullPath);
         const edit = document.getElementById('file-action-edit');
@@ -771,12 +897,12 @@
     function copyTextToClipboard(text) {
         if (navigator.clipboard) {
             navigator.clipboard.writeText(text).then(() => {
-                alert('Đã copy đường dẫn: ' + text);
+                alert(fileText('Path copied: ') + text);
                 closeConfirmModal();
-            }).catch(err => alert('Lỗi copy: ' + err));
+            }).catch(err => alert(fileText('Copy failed: ') + err));
         } else {
             // Fallback for older browsers
-            prompt("Copy đường dẫn bên dưới:", text);
+            prompt(fileText("Copy the path below:"), text);
         }
     }
 
@@ -817,7 +943,7 @@
         const modeObj = modelist.getModeForPath(name);
         editor.session.setMode(modeObj.mode);
 
-        editor.setValue(`Đang tải nội dung ${name}...\nAce Editor: Khử lag khi scroll file lớn bằng Virtual Scrolling.\nXin vui lòng chờ...`, -1);
+        editor.setValue(`Loading ${name}...\nPlease wait...`, -1);
         editor.setReadOnly(true);
         nameInput.value = name;
         _currentEditorInfo = { path: fullPath, mode: mode, originalName: name };
@@ -842,7 +968,7 @@
             body: JSON.stringify({ path: fullPath, max_bytes: Math.floor(4.7 * 1024 * 1024) })
         }).then(r=>r.json()).then(d=>{
             if (d.error) {
-                editor.setValue(`LỖI: ${d.error}`, -1);
+                editor.setValue(`ERROR: ${d.error}`, -1);
                 editor.setReadOnly(true);
                 saveBtn.style.display = 'none';
                 return;
@@ -850,7 +976,7 @@
             editor.setValue(d.content, -1);
             if (mode === 'edit') editor.setReadOnly(false);
         }).catch(err => {
-            editor.setValue("Lỗi kết nối / mất nội dung.", -1);
+            editor.setValue("Could not load file content.", -1);
         });
     }
 
@@ -866,14 +992,14 @@
         if (!_aceEditor) return;
         const content = _aceEditor.getValue();
 
-        if (!newName) return alert('Tên không được bỏ trống');
+        if (!newName) return alert(fileText('The name cannot be empty.'));
         
         fetch('/api/files/write', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({ path: fullPath, content: content, new_name: newName })
         }).then(r=>r.json()).then(d=>{
-            if (d.error) return alert('Lỗi khi lưu: ' + d.error);
+            if (d.error) return alert(fileText('Save failed: ') + d.error);
             // Cập nhật info nếu đổi tên
             _currentEditorInfo.path = d.path; 
             _currentEditorInfo.originalName = newName;
@@ -884,7 +1010,7 @@
             _aceEditor.session.setMode(modeObj.mode);
             document.getElementById('editor-mode-badge').textContent = 'EDIT (' + modeObj.name.toUpperCase() + ')';
 
-            alert('Lưu thành công!');
+            alert(fileText('Saved.'));
             loadFiles(); // reload background
         });
     }
@@ -892,11 +1018,11 @@
     function renamePath(fullPath, oldName) {
         // --- Bước 1: Nhập tên mới ---
         openActionModal(
-            '✏️ Đổi tên',
+            '✏️ Rename',
             `<div style="display:flex;flex-direction:column;gap:10px;">
-                <div style="font-size:12px;color:#888;">Tên hiện tại:</div>
+                <div style="font-size:12px;color:#888;" data-i18n="Current name:">Current name:</div>
                 <div style="font-weight:600;word-break:break-all;padding:6px 10px;background:var(--bg-color);border-radius:6px;border:1px solid var(--card-border);">${escapeHtml(oldName)}</div>
-                <div style="font-size:12px;color:#888;">Tên mới:</div>
+                <div style="font-size:12px;color:#888;" data-i18n="New name:">New name:</div>
                 <input id="rename-input" class="fm-path-input" value="${escapeHtml(oldName)}" style="font-size:14px;padding:8px 10px;" autocomplete="off" spellcheck="false">
             </div>`,
             () => {
@@ -905,15 +1031,15 @@
                 closeActionModal();
                 // --- Bước 2: Xác nhận ---
                 openConfirmModal(
-                    '✅ Xác nhận đổi tên',
+                    '✅ Confirm rename',
                     `<div style="display:flex;flex-direction:column;gap:10px;">
                         <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 10px;font-size:13px;">
-                            <span style="color:#888;">Trước:</span>
+                            <span style="color:#888;" data-i18n="Before:">Before:</span>
                             <span style="font-weight:600;word-break:break-all;">${escapeHtml(oldName)}</span>
-                            <span style="color:#888;">Sau:</span>
+                            <span style="color:#888;" data-i18n="After:">After:</span>
                             <span style="font-weight:600;color:#28a745;word-break:break-all;">${escapeHtml(newName)}</span>
                         </div>
-                        <p style="margin:0;font-size:12px;color:#888;">Bác có chắc muốn đổi tên file này không?</p>
+                        <p style="margin:0;font-size:12px;color:#888;">Rename this file?</p>
                     </div>`,
                     () => {
                         closeConfirmModal();
@@ -923,7 +1049,7 @@
                             body: JSON.stringify({ old_path: fullPath, new_name: newName })
                         }).then(r => r.json()).then(d => {
                             if (d.error) {
-                                openConfirmModal('❌ Lỗi đổi tên', `<p style="color:#dc3545;">${escapeHtml(d.error)}</p>`, () => closeConfirmModal());
+                                openConfirmModal('❌ Rename failed', `<p style="color:#dc3545;">${escapeHtml(d.error)}</p>`, () => closeConfirmModal());
                                 document.getElementById('confirmModalOkBtn').textContent = 'OK';
                                 return;
                             }
@@ -979,7 +1105,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ path: fullPath })
         }).then(r => r.json()).then(d => {
-            if (d.error) return alert('Không lấy được thuộc tính: ' + d.error);
+            if (d.error) return alert(fileText('Could not load properties: ') + d.error);
             const p = d.properties;
             const isDir = p.is_dir;
             document.getElementById('fi-icon').textContent = isDir ? '📁' : getFileIcon(p.name);
@@ -988,46 +1114,47 @@
 
             const perms = p.permissions || {};
             const disk  = p.disk || {};
-            const mkBadge = (ok, yes='Có', no='Không') =>
-                `<span class="fi-badge ${ok ? 'fi-badge-ok' : 'fi-badge-no'}">${ok ? yes : no}</span>`;
+            const mkBadge = (ok, yes='Yes', no='No') =>
+                `<span class="fi-badge ${ok ? 'fi-badge-ok' : 'fi-badge-no'}">${escapeHtml(fileText(ok ? yes : no))}</span>`;
 
             document.getElementById('fi-body').innerHTML = `
                 <!-- Thông tin chung -->
                 <div class="fi-section">
-                    <div class="fi-section-title">📋 Thông tin chung</div>
-                    <div class="fi-row"><span class="fi-label">Loại</span><span class="fi-value">${isDir ? '📁 Thư mục' : '📄 File'}</span></div>
-                    <div class="fi-row"><span class="fi-label">Kích thước</span><span class="fi-value">${formatSize(p.size)}</span></div>
-                    <div class="fi-row"><span class="fi-label">Đường dẫn</span><span class="fi-value">${escapeHtml(p.path)}</span></div>
+                    <div class="fi-section-title">📋 <span data-i18n="General">General</span></div>
+                    <div class="fi-row"><span class="fi-label" data-i18n="Type">Type</span><span class="fi-value">${isDir ? '📁 Folder' : '📄 File'}</span></div>
+                    <div class="fi-row"><span class="fi-label" data-i18n="Size">Size</span><span class="fi-value">${formatSize(p.size)}</span></div>
+                    <div class="fi-row"><span class="fi-label" data-i18n="Path">Path</span><span class="fi-value">${escapeHtml(p.path)}</span></div>
                 </div>
                 <!-- Thời gian -->
                 <div class="fi-section">
-                    <div class="fi-section-title">🕐 Thời gian</div>
-                    <div class="fi-row"><span class="fi-label">Ngày tạo</span><span class="fi-value">${formatDate(p.created)}</span></div>
-                    <div class="fi-row"><span class="fi-label">Ngày sửa</span><span class="fi-value">${formatDate(p.modified)}</span></div>
-                    ${p.accessed ? `<div class="fi-row"><span class="fi-label">Truy cập</span><span class="fi-value">${formatDate(p.accessed)}</span></div>` : ''}
+                    <div class="fi-section-title">🕐 <span data-i18n="Timestamps">Timestamps</span></div>
+                    <div class="fi-row"><span class="fi-label" data-i18n="Created">Created</span><span class="fi-value">${formatDate(p.created)}</span></div>
+                    <div class="fi-row"><span class="fi-label" data-i18n="Modified">Modified</span><span class="fi-value">${formatDate(p.modified)}</span></div>
+                    ${p.accessed ? `<div class="fi-row"><span class="fi-label" data-i18n="Accessed">Accessed</span><span class="fi-value">${formatDate(p.accessed)}</span></div>` : ''}
                 </div>
                 <!-- Quyền -->
                 <div class="fi-section">
-                    <div class="fi-section-title">🔐 Quyền truy cập</div>
-                    <div class="fi-row"><span class="fi-label">Chế độ</span><span class="fi-value" style="font-family:monospace;">${escapeHtml(perms.mode || '—')}</span></div>
+                    <div class="fi-section-title">🔐 <span data-i18n="Permissions">Permissions</span></div>
+                    <div class="fi-row"><span class="fi-label" data-i18n="Mode">Mode</span><span class="fi-value" style="font-family:monospace;">${escapeHtml(perms.mode || '—')}</span></div>
                     <div class="fi-row">
-                        <span class="fi-label">Đọc / Ghi / Chạy</span>
+                        <span class="fi-label" data-i18n="Read / Write / Execute">Read / Write / Execute</span>
                         <span class="fi-value">
-                            ${mkBadge(perms.read,  '✔ Đọc',  '✘ Đọc')}
-                            ${mkBadge(perms.write, '✔ Ghi',  '✘ Ghi')}
-                            ${mkBadge(perms.execute,'✔ Chạy','✘ Chạy')}
+                            ${mkBadge(perms.read,  '✔ Read',  '✘ Read')}
+                            ${mkBadge(perms.write, '✔ Write',  '✘ Write')}
+                            ${mkBadge(perms.execute,'✔ Execute','✘ Execute')}
                         </span>
                     </div>
-                    <div class="fi-row"><span class="fi-label">Chỉ đọc</span><span class="fi-value">${mkBadge(!p.readonly, 'Không', 'Chỉ đọc')}</span></div>
+                    <div class="fi-row"><span class="fi-label" data-i18n="Read only">Read only</span><span class="fi-value">${mkBadge(!p.readonly, 'No', 'Read only')}</span></div>
                 </div>
                 <!-- Ổ đĩa -->
                 ${disk.total ? `<div class="fi-section">
-                    <div class="fi-section-title">💾 Thông tin ổ đĩa</div>
-                    <div class="fi-row"><span class="fi-label">Tổng dung lượng</span><span class="fi-value">${formatSize(disk.total)}</span></div>
-                    <div class="fi-row"><span class="fi-label">Đã dùng</span><span class="fi-value">${formatSize(disk.total - disk.free)}</span></div>
-                    <div class="fi-row"><span class="fi-label">Còn trống</span><span class="fi-value" style="color:#28a745;">${formatSize(disk.free)}</span></div>
+                    <div class="fi-section-title">💾 <span data-i18n="Disk usage">Disk usage</span></div>
+                    <div class="fi-row"><span class="fi-label" data-i18n="Total">Total</span><span class="fi-value">${formatSize(disk.total)}</span></div>
+                    <div class="fi-row"><span class="fi-label" data-i18n="Used">Used</span><span class="fi-value">${formatSize(disk.total - disk.free)}</span></div>
+                    <div class="fi-row"><span class="fi-label" data-i18n="Free">Free</span><span class="fi-value" style="color:#28a745;">${formatSize(disk.free)}</span></div>
                 </div>` : ''}
             `;
+            window.WinMNGSettings?.translate(document.getElementById('fi-body'));
             document.getElementById('fileInfoModal').style.display = 'flex';
         });
     }
@@ -1046,19 +1173,19 @@
 
     function compressSelected() {
         const paths = getSelectedPaths();
-        if (paths.length === 0) return alert('Chưa chọn file/folder nào!');
+        if (paths.length === 0) return alert(fileText('Select at least one file or folder.'));
         const formats = (archiveCaps?.compress_formats || ['zip']).map(f => `<option value="${escapeHtml(f)}">${escapeHtml(f.toUpperCase())}</option>`).join('');
         openActionModal(
             'Compress Options',
             `<div style="display:grid; gap:8px;">
-                <div>Đã chọn <b>${paths.length}</b> mục.</div>
-                <div><b>Tên file nén</b></div>
+                <div>Selected <b>${paths.length}</b> items.</div>
+                <div><b data-i18n="Archive name">Archive name</b></div>
                 <input id="dlg-archive-name" class="fm-path-input" value="archive.zip" placeholder="Archive name">
-                <div><b>Định dạng nén</b></div>
+                <div><b data-i18n="Archive format">Archive format</b></div>
                 <select id="dlg-archive-format" class="fm-path-input">${formats}</select>
-                <div><b>Mức nén</b></div>
+                <div><b data-i18n="Compression level">Compression level</b></div>
                 <select id="dlg-archive-level" class="fm-path-input"><option value="fast">Fast</option><option value="normal" selected>Normal</option><option value="max">Max</option></select>
-                <div><b>Xử lý file đã tồn tại</b></div>
+                <div><b data-i18n="Existing files">Existing files</b></div>
                 <select id="dlg-archive-overwrite" class="fm-path-input"><option value="all">Replace</option><option value="skip" selected>Skip</option></select>
             </div>`,
             () => {
@@ -1074,13 +1201,13 @@
                 closeActionModal();
                 openConfirmModal(
                     'Confirm Compress',
-                    `Nén <b>${paths.length}</b> mục với format <b>${escapeHtml(payload.format)}</b>, level <b>${escapeHtml(payload.level)}</b>?`,
+                    `Compress <b>${paths.length}</b> items as <b>${escapeHtml(payload.format)}</b> with level <b>${escapeHtml(payload.level)}</b>?`,
                     () => {
                         closeConfirmModal();
                         startArchiveTask(payload, (info) => {
                             openConfirmModal(
                                 'Storage Check',
-                                `Cần ~<b>${fmtMB(info.needed_bytes)} MB</b>, trống ~<b>${fmtMB(info.free_bytes)} MB</b>.<br>Nhấn Confirm để Next, hoặc Cancel để bỏ.`,
+                                `About <b>${fmtMB(info.needed_bytes)} MB</b> required; <b>${fmtMB(info.free_bytes)} MB</b> available.<br>Select Confirm to continue or Cancel to stop.`,
                                 () => {
                                     closeConfirmModal();
                                     payload.force = true;
@@ -1096,12 +1223,12 @@
 
     function extractSelected() {
         const paths = getSelectedPaths();
-        if (paths.length === 0) return alert('Chưa chọn file nén nào');
+        if (paths.length === 0) return alert(fileText('Select at least one archive.'));
         openActionModal(
             'Extract Options',
             `<div style="display:grid; gap:8px;">
-                <div>Đã chọn <b>${paths.length}</b> file nén.</div>
-                <div><b>Xử lý file đã tồn tại</b></div>
+                <div>Selected <b>${paths.length}</b> archives.</div>
+                <div><b data-i18n="Existing files">Existing files</b></div>
                 <select id="dlg-extract-overwrite" class="fm-path-input"><option value="all">Replace</option><option value="skip" selected>Skip</option></select>
             </div>`,
             () => {
@@ -1114,13 +1241,13 @@
                 closeActionModal();
                 openConfirmModal(
                     'Confirm Extract',
-                    `Giải nén <b>${paths.length}</b> file vào <b>${escapeHtml(currentPath)}</b>?`,
+                    `Extract <b>${paths.length}</b> archives into <b>${escapeHtml(currentPath)}</b>?`,
                     () => {
                         closeConfirmModal();
                         startArchiveTask(payload, (info) => {
                             openConfirmModal(
                                 'Storage Check',
-                                `Cần ~<b>${fmtMB(info.needed_bytes)} MB</b>, trống ~<b>${fmtMB(info.free_bytes)} MB</b>.<br>Nhấn Confirm để Next, hoặc Cancel để bỏ.`,
+                                `About <b>${fmtMB(info.needed_bytes)} MB</b> required; <b>${fmtMB(info.free_bytes)} MB</b> available.<br>Select Confirm to continue or Cancel to stop.`,
                                 () => {
                                     closeConfirmModal();
                                     payload.force = true;
@@ -1275,7 +1402,7 @@
 
     function wgetDownload() {
         const url = document.getElementById('wget-url').value;
-        if (!url) { alert("Vui lòng nhập Link tải file!"); return; }
+        if (!url) { alert(fileText("Enter a file download URL.")); return; }
         document.getElementById('wget-url').value = '';
         resetTransferStateForNewRun();
 
@@ -1284,7 +1411,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url: url, path: currentPath })
         }).then(r => r.json()).then(data => {
-            if (data.error) { alert('Error: ' + data.error); return; }
+            if (data.error) { alert(fileText('Error: ') + data.error); return; }
             serverTaskIds.push(data.task_id);
             startTransferPolling();
         });

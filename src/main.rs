@@ -21,7 +21,7 @@ use axum::{
 };
 use minijinja::{Environment, context, value::Kwargs};
 use serde_json::json;
-use std::{path::PathBuf, sync::Arc};
+use std::{io::IsTerminal, path::PathBuf, sync::Arc};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -137,6 +137,9 @@ async fn shell_page(State(s): State<AppState>) -> Result<Html<String>, ApiError>
 async fn monitor_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
     render(&s, "monitor.html", context! {})
 }
+async fn settings_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
+    render(&s, "settings.html", context! {})
+}
 async fn modules_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
     render(&s, "app_modules.html", context! {})
 }
@@ -174,6 +177,7 @@ fn router(s: AppState) -> Router {
         .route("/file_manager", get(file_page))
         .route("/shell", get(shell_page))
         .route("/monitor", get(monitor_page))
+        .route("/settings", get(settings_page))
         .route("/app_modules", get(modules_page))
         .route("/app_modules/{id}", get(module_page))
         .merge(files::router())
@@ -200,6 +204,11 @@ struct Options {
     agent_session: Option<u32>,
     agent_token: Option<String>,
     state_file: Option<PathBuf>,
+    remote_backend: Option<String>,
+    remote_fps: Option<u32>,
+    remote_quality: Option<u8>,
+    remote_scale: Option<f64>,
+    allow_remote_input: bool,
     help: bool,
 }
 fn options() -> Result<Options, String> {
@@ -229,6 +238,37 @@ fn options() -> Result<Options, String> {
             "--state-file" => {
                 opts.state_file = Some(args.next().ok_or("State file required")?.into())
             }
+            "--remote-backend" => {
+                opts.remote_backend = Some(
+                    args.next()
+                        .ok_or("--remote-backend requires auto, x11, wayland, gpu, or windows")?,
+                )
+            }
+            "--remote-fps" => {
+                opts.remote_fps = Some(
+                    args.next()
+                        .ok_or("--remote-fps requires a number")?
+                        .parse()
+                        .map_err(|_| "Invalid remote FPS")?,
+                )
+            }
+            "--remote-quality" => {
+                opts.remote_quality = Some(
+                    args.next()
+                        .ok_or("--remote-quality requires a number")?
+                        .parse()
+                        .map_err(|_| "Invalid remote JPEG quality")?,
+                )
+            }
+            "--remote-scale" => {
+                opts.remote_scale = Some(
+                    args.next()
+                        .ok_or("--remote-scale requires a number")?
+                        .parse()
+                        .map_err(|_| "Invalid remote scale")?,
+                )
+            }
+            "--allow-remote-input" => opts.allow_remote_input = true,
             "--agent-session" => {
                 opts.agent_session = Some(
                     args.next()
@@ -295,7 +335,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let opts = options().map_err(std::io::Error::other)?;
     if opts.help {
         println!(
-            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 80] [--root PATH] [--server URL]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8080] [--state-file PATH]\n\n--admin requests Windows administrator privileges.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
+            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\n\n--admin requests Windows administrator privileges.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
         );
         return Ok(());
     }
@@ -305,7 +345,23 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let root = data_root(opts.root)?;
     std::fs::create_dir_all(&root)?;
     logging::initialize(&root)?;
-    let config = config::load(&root)?;
+    let mut config = config::load(&root)?;
+    if let Some(value) = opts.remote_backend {
+        config.remote_desktop.backend = value;
+    }
+    if let Some(value) = opts.remote_fps {
+        config.remote_desktop.fps = value;
+    }
+    if let Some(value) = opts.remote_quality {
+        config.remote_desktop.quality = value;
+    }
+    if let Some(value) = opts.remote_scale {
+        config.remote_desktop.scale = value;
+    }
+    if opts.allow_remote_input {
+        config.remote_desktop.allow_input = true;
+    }
+    config.validate()?;
     let host = opts
         .host
         .or_else(|| std::env::var("HOST").ok())
@@ -323,7 +379,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .state_file
             .or_else(|| std::env::var_os("SVTWINMNG_STATE").map(PathBuf::from))
             .unwrap_or_else(|| root.join("svtwinmng/svtwinmng_state.json"));
-        return relay::serve(&host, port, path).await;
+        let relay_token = config
+            .relay
+            .token
+            .clone()
+            .or_else(|| std::env::var("WINMNG_RELAY_TOKEN").ok());
+        return relay::serve_with_token(&host, port, path, relay_token).await;
     }
     if opts.reset_id {
         let id = random_id();
@@ -345,6 +406,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if opts.admin {
         windows_agent::elevate()?;
     }
+    if !root.join("pass.hash").try_exists()?
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+    {
+        auth::setup_password_interactive(&root)?;
+    }
     std::fs::create_dir_all(root.join("modules"))?;
     let terminal_root = terminal_home(config.terminal_home.as_deref())?;
     let s = AppState {
@@ -353,7 +420,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         modules: Arc::new(modules::ModulesState::new(&root)),
         system: Arc::new(system::SystemState::new(&root)),
         shell: Arc::new(shell::ShellState::new(&terminal_root)),
-        remote: Arc::new(remote::RemoteState::new(&root)),
+        remote: Arc::new(remote::RemoteState::new_with_config(
+            &root,
+            config.remote_desktop.clone(),
+        )),
         templates: Arc::new(templates()?),
         root: root.clone(),
     };
@@ -367,7 +437,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         })?;
     remote::start_agents(&s.remote);
     if let Some(server) = opts.server.or(config.server).filter(|s| !s.is_empty()) {
-        tokio::spawn(relay::start_client(server, listener.local_addr()?, root));
+        let relay_token = config
+            .relay
+            .token
+            .clone()
+            .or_else(|| std::env::var("WINMNG_RELAY_TOKEN").ok());
+        tokio::spawn(relay::start_client_with_token(
+            server,
+            listener.local_addr()?,
+            root,
+            relay_token,
+        ));
     }
     println!(
         "WinMNG listening on http://{} (Rust)",
@@ -476,6 +556,7 @@ mod integration_tests {
             "file_manager.html",
             "shell.html",
             "monitor.html",
+            "settings.html",
             "app_modules.html",
         ] {
             let html = render(&state, page, context! {}).unwrap().0;

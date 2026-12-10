@@ -38,7 +38,20 @@ Khi chạy với thư mục dữ liệu mới, server tự tạo `config.json` n
   "port": 8765,
   "relay_port": 8766,
   "server": null,
-  "terminal_home": null
+  "terminal_home": null,
+  "remote_desktop": {
+    "backend": "auto",
+    "default_xstartup": "xterm",
+    "fps": 25,
+    "quality": 70,
+    "scale": 0.7,
+    "allow_input": false
+  },
+  "relay": {
+    "token": null,
+    "advertise": null,
+    "heartbeat_secs": 20
+  }
 }
 ```
 
@@ -48,6 +61,27 @@ thư mục khởi đầu cho PTY; mặc định `~`. Với địa chỉ/port,
 ưu tiên lần lượt là cờ `--host`/`--port`, biến `HOST`/`PORT`, rồi `config.json`.
 `--server` ưu tiên hơn trường `server`; `relay_port` dùng ở chế độ `--relay`.
 Chỉnh file rồi khởi động lại server để áp dụng.
+
+`remote_desktop` chọn backend capture (`auto`, `x11`, `wayland`, `gpu`,
+`windows`); bàn phím, chuột và clipboard dùng cùng phiên/backend capture.
+FPS, JPEG quality và scale được giới hạn khi đọc cấu hình. `allow_input`
+mặc định là `false`. Chỉnh capture, input và chất lượng trong hộp bánh răng
+ngay trong tab **Remote desktop**; trang **Settings** chung chỉ đặt lệnh
+`default_xstartup`. Các tùy chọn này được lưu vào `config.json`.
+`relay.token` là token đăng ký tùy chọn dùng chung giữa relay và agent;
+không đưa token thật vào Git.
+
+Trong hộp cài đặt của Remote desktop, chọn **X11** hoặc **Wayland**, nhập
+lệnh startup và bấm **Create session** để tạo màn hình mới. X11 cần `Xvfb`
+và `ffmpeg`; Wayland cần `sway` (backend headless wlroots) và `grim`.
+Lệnh startup phải giữ ứng dụng/desktop chạy, ví dụ `exec xterm` cho X11
+hoặc `exec foot` cho Wayland khi đã cài ứng dụng tương ứng. Phiên tạo thành
+công xuất hiện trong danh sách màn hình. **Open log** mở hộp realtime giữ
+90 dòng cuối, có **Copy all**; chỉ các phiên tạo ở đây mới có log này.
+Nếu server màn hình, lệnh startup hoặc capture khởi động lỗi, tiến trình
+của phiên mới được dừng và log lỗi vẫn còn để xem.
+Khi manager chạy bằng root, desktop và startup chạy dưới người gọi `sudo`
+nếu có; nếu không, chúng chạy dưới `nobody` với home tạm `/tmp`.
 
 Để tiếp tục dùng mật khẩu, ID và module của project cũ, chỉ định cùng thư mục
 dữ liệu cho mọi lệnh, ví dụ `./winmng --root /path/to/fmngweb --port 8765`.
@@ -133,6 +167,43 @@ giao diện hành động do từng manifest quyết định.
 Lỗi khởi động và lỗi nghiêm trọng được in ra terminal và ghi vào
 `~/.winmng/winmng.log`; log cũ được xoá khi khởi động.
 
+## Giao diện và Settings
+
+Giao diện mặc định dùng tiếng Anh. Mở **Settings** trong menu chính hoặc biểu
+tượng bánh răng để chọn English/Tiếng Việt, giao diện sáng/tối, cỡ chữ terminal
+(8–32 px), số dòng lịch sử (0–10.000), và điều khiển cảm ứng cho ứng dụng
+terminal. Tùy chọn được lưu riêng trong trình duyệt, áp dụng ngay và đồng bộ
+giữa các tab cùng trình duyệt; không sửa `config.json` của server.
+
+Terminal tự điều chỉnh vùng hiển thị và kích thước PTY theo `visualViewport`
+khi bàn phím mobile mở, xoay màn hình hoặc zoom. Phím phụ và khoảng trống trên
+thanh phím giữ nguyên trạng thái bàn phím; nút Keyboard dùng để mở/ẩn bàn phím.
+Ứng dụng như `htop` nhận đúng phím trong chế độ application cursor và sự kiện
+chạm/scroll khi ứng dụng bật mouse tracking; ứng dụng chỉ dùng bàn phím trong
+alternate screen có thể nhận Up/Down khi vuốt. Không ép gửi chuột tới chương
+trình không yêu cầu giao thức chuột.
+
+Task Manager cập nhật theo mẫu metrics thay vì dựng lại giao diện mỗi frame;
+giữ lại ô CPU và hiển thị tối đa 128 core mỗi trang trên máy có nhiều core.
+Quét process dùng bộ lấy mẫu riêng để không chặn CPU metrics. Kết nối metrics
+có timeout, fallback và tự kết nối lại.
+
+Danh sách process chỉ tải đoạn đang hiển thị cùng một đoạn đệm phía trên và
+một đoạn phía dưới, mỗi đoạn có số dòng theo chiều cao bảng. Hai đoạn đệm chỉ
+lưu trong bộ nhớ client, không dựng thành dòng DOM. Cuộn tới vùng mới sẽ dùng
+đệm hoặc tải cửa sổ mới; client không giữ toàn bộ danh sách. Tìm kiếm, lọc và
+sắp xếp chạy trên toàn snapshot ở server trước khi lấy đoạn cần gửi.
+
+`GET /api/processes` nhận `offset`, `limit` (1–128, mặc định 20), `q`
+(tối đa 256 byte UTF-8), `filter=all|system|user`,
+`sort=cpu|mem|pid|name|user|status` và `order=asc|desc`. Response giữ
+`status`, `processes`, `restricted`, `sampled_at` và thêm `total`,
+`total_all`, `offset`, `limit`, `window_start`. `processes` chỉ gồm tối đa
+ba đoạn, từ `max(0, offset-limit)` tới `min(total, offset+2*limit)`; hai
+đầu danh sách có thể thiếu đoạn đệm. Gọi không có query cũng trả cửa sổ
+giới hạn, không trả toàn bộ process. Snapshot hệ điều hành vẫn dùng chung
+cache 2 giây trong backend; cơ chế này giảm dữ liệu truyền và RAM client.
+
 ## Binary từ CI
 
 Workflow [build.yml](.github/workflows/build.yml) build release cho bốn target:
@@ -177,5 +248,15 @@ dữ liệu cá nhân vào artifact CI.
 ra ngoài `target/` trước khi dọn. Cache/build, virtualenv và toàn bộ mã
 Python/C++ của bản cũ đã được loại bỏ.
 
-Theo yêu cầu hiện tại của chủ dự án, không chạy compile hoặc test cục bộ trên
-thiết bị ít RAM; thay đổi được push để GitHub Actions build.
+Yêu cầu mới nhất của chủ dự án cho phép cài công cụ Rust, kiểm tra, build và
+chạy cục bộ. Khi smoke test, dùng home hoặc `--root` tạm để bảo toàn dữ liệu
+thật. Linux x64 có thể build binary musl độc lập như sau:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc \
+CC_x86_64_unknown_linux_musl=musl-gcc \
+cargo build --release --locked --target x86_64-unknown-linux-musl
+cp target/x86_64-unknown-linux-musl/release/winmng ./winmng
+./winmng --help
+```

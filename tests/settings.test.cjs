@@ -1,0 +1,112 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const source = fs.readFileSync(path.join(__dirname, '..', 'static', 'settings.js'), 'utf8');
+
+function environment(initial = {}, blocked = false) {
+    const stored = new Map(Object.entries(initial));
+    const handlers = new Map();
+    const classes = new Set();
+    const nodes = [];
+    const document = {
+        documentElement: { lang: 'en', classList: { toggle(name, enabled) { if (enabled) classes.add(name); else classes.delete(name); } } },
+        body: { classList: { toggle() {} } },
+        querySelectorAll(selector) { return nodes.filter(node => node.matches(selector)); },
+        addEventListener(type, listener) { handlers.set(`document:${type}`, listener); }
+    };
+    const window = {
+        localStorage: {
+            getItem(key) { if (blocked) throw new Error('storage disabled'); return stored.get(key) ?? null; },
+            setItem(key, value) { if (blocked) throw new Error('storage disabled'); stored.set(key, value); }
+        },
+        addEventListener(type, listener) { handlers.set(type, listener); },
+        dispatchEvent(event) { handlers.get(event.type)?.(event); }
+    };
+    vm.runInNewContext(source, { window, document, CustomEvent: class {
+        constructor(type, options) { this.type = type; this.detail = options.detail; }
+    } });
+    return { api: window.WinMNGSettings, stored, handlers, classes, nodes, document };
+}
+
+test('preferences persist, clamp expensive options, and preserve unrelated values', () => {
+    const { api, stored } = environment();
+    assert.equal(api.get().language, 'en');
+    api.set({ language: 'vi', terminalFontSize: 99, terminalScrollback: -20, terminalTouchMouse: false, unknown: 'discard' });
+    assert.deepEqual(JSON.parse(stored.get('winmng.settings')), {
+        language: 'vi', terminalFontSize: 32, terminalScrollback: 0, terminalTouchMouse: false
+    });
+    api.set({ terminalFontSize: '18.4', terminalScrollback: 1000000 });
+    assert.equal(api.get().terminalFontSize, 18);
+    assert.equal(api.get().terminalScrollback, 10000);
+    assert.equal(api.get().language, 'vi');
+    assert.equal(api.get().terminalTouchMouse, false);
+    const copy = api.get();
+    copy.language = 'en';
+    assert.equal(api.get().language, 'vi');
+    const restarted = environment(Object.fromEntries(stored));
+    assert.equal(restarted.api.get().terminalFontSize, 18);
+    assert.equal(restarted.api.get().language, 'vi');
+});
+
+test('malformed or unavailable browser storage leaves safe working defaults', () => {
+    for (const raw of ['{broken', 'null', '[]', '{"terminalFontSize":"Infinity","terminalScrollback":false}']) {
+        const { api } = environment({ 'winmng.settings': raw });
+        assert.equal(api.get().language, 'en');
+        assert.equal(api.get().terminalFontSize, 14);
+        assert.equal(api.get().terminalScrollback, 2000);
+    }
+    const { api } = environment({}, true);
+    api.set({ terminalFontSize: 20, language: 'vi' });
+    assert.equal(api.get().terminalFontSize, 20);
+    assert.equal(api.get().language, 'vi');
+});
+
+test('live subscriptions and cross-tab updates deliver independent settings objects', () => {
+    const { api, stored, handlers } = environment();
+    const seen = [];
+    const unsubscribe = api.subscribe(value => { seen.push(value.terminalFontSize); value.terminalFontSize = -1; });
+    api.set({ terminalFontSize: 19 });
+    assert.equal(api.get().terminalFontSize, 19);
+    stored.set('winmng.settings', JSON.stringify({ language: 'vi', terminalFontSize: 21 }));
+    handlers.get('storage')({ key: 'winmng.settings' });
+    assert.equal(api.get().language, 'vi');
+    assert.equal(api.get().terminalFontSize, 21);
+    unsubscribe();
+    api.set({ terminalFontSize: 22 });
+    assert.deepEqual(seen, [19, 21]);
+});
+
+test('language changes restore English and assign translations as text and attributes', () => {
+    const { api, nodes, document } = environment();
+    const attributes = new Map([['data-i18n', 'label'], ['title', 'Original title'], ['data-i18n-title', 'title']]);
+    const node = {
+        textContent: 'English label',
+        matches(selector) { return attributes.has(selector.slice(1, -1)); },
+        getAttribute(name) { return attributes.get(name) ?? null; },
+        setAttribute(name, value) { attributes.set(name, value); },
+        set innerHTML(_) { throw new Error('translations must never assign HTML'); }
+    };
+    nodes.push(node);
+    api.registerTranslations({ vi: { label: '<img src=x onerror=alert(1)>', title: 'Tiêu đề' } });
+    api.set({ language: 'vi' });
+    assert.equal(document.documentElement.lang, 'vi');
+    assert.equal(node.textContent, '<img src=x onerror=alert(1)>');
+    assert.equal(attributes.get('title'), 'Tiêu đề');
+    api.set({ language: 'en' });
+    assert.equal(node.textContent, 'English label');
+    assert.equal(attributes.get('title'), 'Original title');
+});
+
+test('existing dark theme persists independently of terminal preferences', () => {
+    const { api, stored, classes } = environment({ theme: 'dark' });
+    assert.equal(api.getTheme(), 'dark');
+    assert.ok(classes.has('dark-theme'));
+    api.set({ terminalFontSize: 18 });
+    assert.equal(stored.get('theme'), 'dark');
+    api.setTheme('light');
+    assert.ok(!classes.has('dark-theme'));
+    assert.equal(stored.get('theme'), 'light');
+});

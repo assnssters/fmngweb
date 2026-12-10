@@ -1,22 +1,43 @@
 {% extends 'base.html' %}
 {% block title %}App Modules{% endblock %}
 {% block content %}
+<script>
+window.WinMNGSettings?.registerTranslations({
+    "vi": {
+        "Choose JSON": "Chọn JSON",
+        "No file selected": "Chưa chọn file",
+        "Loading…": "Đang tải…",
+        "No modules installed": "Chưa có module",
+        "Open →": "Mở →",
+        "Could not load modules: ": "Không tải được module: ",
+        "Choose a JSON file first.": "Hãy chọn file JSON",
+        "Imported": "Đã import",
+        "Import failed: ": "Import lỗi: ",
+        "Import": "Nhập",
+        "Refresh": "Tải lại",
+        "App Modules": "Module ứng dụng",
+        "No": "Không"
+    }
+});
+</script>
+
 <style>
 .module-import{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.module-list{display:grid;gap:8px;margin-top:12px}.module-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--card-border);border-radius:8px;background:var(--card-bg);cursor:pointer}.module-card:hover{background:var(--nav-hover-bg)}.module-muted{font-size:12px;color:#888}
 </style>
-<h2 style="margin:0"><i class="fas fa-puzzle-piece"></i> App Modules</h2>
+<h2 style="margin:0"><i class="fas fa-puzzle-piece"></i> <span data-i18n="App Modules">App Modules</span></h2>
 <div class="fm-card" style="margin-top:12px">
   <div class="module-import">
     <input id="module-file" type="file" accept=".json,.zip,application/json,application/zip" hidden>
-    <button class="theme-btn" type="button" id="module-pick">Chọn JSON</button>
-    <span id="module-file-name" class="module-muted">Chưa chọn file</span>
-    <button class="theme-btn" type="button" id="module-import">Import</button>
-    <button class="theme-btn" type="button" id="module-refresh">Refresh</button>
+    <button class="theme-btn" type="button" id="module-pick" data-i18n="Choose JSON">Choose JSON</button>
+    <span id="module-file-name" class="module-muted">No file selected</span>
+    <button class="theme-btn" type="button" id="module-import" data-i18n="Import">Import</button>
+    <button class="theme-btn" type="button" id="module-refresh" data-i18n="Refresh">Refresh</button>
   </div>
-  <div id="modules-list" class="module-list"><div class="module-muted">Đang tải…</div></div>
+  <div id="modules-list" class="module-list"><div class="module-muted" data-i18n="Loading…">Loading…</div></div>
 </div>
 <script>
 (() => {
+  const text = value => window.WinMNGSettings?.t(value, value) || value;
   const file = document.getElementById('module-file');
   const name = document.getElementById('module-file-name');
   const list = document.getElementById('modules-list');
@@ -35,7 +56,7 @@
       list.replaceChildren();
       const items = Array.isArray(data.modules) ? data.modules : [];
       if (!items.length) {
-        const empty = document.createElement('div'); empty.className = 'module-muted'; empty.textContent = 'Chưa có module'; list.append(empty);
+        const empty = document.createElement('div'); empty.className = 'module-muted'; empty.textContent = text('No modules installed'); list.append(empty);
       }
       for (const item of items) {
         const card = document.createElement('a'); card.className = 'module-card'; card.href = `/app_modules/${encodeURIComponent(String(item.id || ''))}`; card.style.textDecoration = 'none'; card.style.color = 'inherit';
@@ -43,25 +64,25 @@
         const title = document.createElement('b'); title.textContent = String(item.name || item.id || 'Module');
         const meta = document.createElement('div'); meta.className = 'module-muted'; meta.textContent = `${String(item.id || '')} · ${String(item.version || '')}`;
         info.append(title, meta);
-        const open = document.createElement('span'); open.className = 'module-muted'; open.textContent = 'Mở →';
+        const open = document.createElement('span'); open.className = 'module-muted'; open.textContent = text('Open →');
         card.append(info, open); list.append(card);
       }
-    } catch (error) { list.textContent = `Không tải được module: ${error.message}`; }
+    } catch (error) { list.textContent = text('Could not load modules: ') + error.message; }
     finally { loading = false; }
   }
-  file.addEventListener('change', () => { name.textContent = file.files?.[0]?.name || 'Chưa chọn file'; });
+  file.addEventListener('change', () => { name.textContent = file.files?.[0]?.name || text('No file selected'); });
   document.getElementById('module-pick').addEventListener('click', () => file.click());
   document.getElementById('module-refresh').addEventListener('click', refresh);
   document.getElementById('module-import').addEventListener('click', async event => {
     const selected = file.files?.[0];
-    if (!selected) { name.textContent = 'Hãy chọn file JSON'; return; }
+    if (!selected) { name.textContent = text('Choose a JSON file first.'); return; }
     const form = new FormData(); form.append('file', selected);
     event.currentTarget.disabled = true;
     try {
       const result = await api('/api/modules/import', { method: 'POST', body: form });
-      file.value = ''; name.textContent = 'Đã import'; await refresh();
+      file.value = ''; name.textContent = text('Imported'); await refresh();
       if (result.module_id) location.href = `/app_modules/${encodeURIComponent(result.module_id)}`;
-    } catch (error) { name.textContent = `Import lỗi: ${error.message}`; }
+    } catch (error) { name.textContent = text('Import failed: ') + error.message; }
     finally { document.getElementById('module-import').disabled = false; }
   });
   refresh();

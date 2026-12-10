@@ -53,25 +53,32 @@
             height: 100%;
         }
         html:has(#terminals-wrapper) .container-full {
-            width: 100%; max-width: none; height: calc(100dvh - var(--shell-header-offset, 12px));
+            position: fixed; left: var(--shell-viewport-left, 0px);
+            top: calc(var(--shell-viewport-top, 0px) + var(--shell-navbar-height, 64px));
+            width: var(--shell-viewport-width, 100%); max-width: none;
+            height: calc(var(--shell-viewport-height, 100dvh) - var(--shell-navbar-height, 64px) - var(--shell-bar-height, 0px));
             min-height: 0; margin: 0; padding: 4px 6px;
             box-sizing: border-box; overflow: hidden;
         }
-        #terminals-wrapper { min-height: 0; flex: 1 1 auto !important; }
+        html:has(#terminals-wrapper) .navbar {
+            position: fixed; top: var(--shell-viewport-top, 0px); left: var(--shell-viewport-left, 0px);
+            width: var(--shell-viewport-width, 100%); max-width: none; margin: 0;
+            box-sizing: border-box; z-index: 100;
+        }
+        #terminals-wrapper { min-height: 0; flex: 1 1 auto !important; box-sizing: border-box; }
         #terminals-wrapper > div { min-height: 0; }
         #terminals-wrapper .xterm, #terminals-wrapper .xterm-viewport { min-height: 0; height: 100%; }
-        @media (pointer: coarse) {
-            #terminals-wrapper { padding-bottom: 92px !important; }
-        }
+        #terminals-wrapper .terminal-tui-touch { touch-action: none; }
         .terminal-mobile-input {
-            position:fixed; bottom:2px; left:-100px; width:2px; height:2px;
+            position:fixed; top:var(--shell-input-top, 70px); left:calc(var(--shell-viewport-left, 0px) + 8px);
+            width:2px; height:2px;
             padding:0; border:0; opacity:0.01; font-size:16px;
             color:transparent; caret-color:transparent; background:transparent;
             resize:none; overflow:hidden; pointer-events:none; transform:translateZ(0);
         }
         #mobileTerminalBar {
             position:fixed; z-index:10050; display:none; flex-direction:column;
-            width:100vw; left:0; top:auto; padding:3px 3px max(3px, env(safe-area-inset-bottom));
+            width:100vw; left:0; bottom:0; padding:3px 3px max(3px, env(safe-area-inset-bottom));
             box-sizing:border-box; background:rgba(24,24,24,.97); border:1px solid #454545;
             border-radius:8px 8px 0 0; box-shadow:0 -3px 14px rgba(0,0,0,.55);
             touch-action:none; user-select:none; -webkit-user-select:none;
@@ -91,24 +98,24 @@
     </style>
 
     <!-- Toolbar -->
-    <div style="display:flex; gap:4px; justify-content:flex-end; align-items:center; padding:2px 6px;
+    <div style="display:flex; flex:0 0 auto; gap:4px; justify-content:flex-end; align-items:center; padding:2px 6px;
                 background:#1e1e1e; border-radius:6px 6px 0 0; border-bottom:1px solid #333;">
         <button onclick="showCopyModal()" class="theme-btn"
             style="padding:3px 8px; font-size:11px; background:#17a2b8; border-radius:3px; margin-right:auto;"
-            title="Kiểu Text thuần để bôi đen/copy">
-            <i class="fas fa-copy"></i> Select
+            title="Select and copy terminal text" data-i18n-title="shell.copyTitle">
+            <i class="fas fa-copy"></i> <span data-i18n="shell.select">Select</span>
         </button>
 
         <button onclick="createNewTab('admin')" class="theme-btn"
             style="padding:3px 8px; font-size:11px; background:#007acc; border-radius:3px; color:#fff;"
-            title="Tạo Tab PowerShell Server Mới">
+            title="Create a new shell tab" data-i18n-title="shell.newTab">
             <i class="fas fa-plus"></i> Tab
         </button>
         <div class="tab-dropdown" id="tabDropdown">
             <button onclick="toggleTabMenu()" class="theme-btn"
                 style="padding:3px 8px; font-size:11px; background:#28a745; border-radius:3px; min-width:70px;"
-                title="Quản lý Tab">
-                <i class="fas fa-list"></i> Tabs (<span id="tab-count">0</span>)
+                title="Manage terminal tabs" data-i18n-title="shell.manageTabs">
+                <i class="fas fa-list"></i> <span data-i18n="shell.tabs">Tabs</span> (<span id="tab-count">0</span>)
             </button>
             <div class="tab-dropdown-content" id="tabMenuList"></div>
         </div>
@@ -121,13 +128,13 @@
                 box-shadow:inset 0 0 10px rgba(0,0,0,0.8); position:relative;">
     </div>
 
-    <div id="mobileTerminalBar" aria-label="Phím tắt terminal">
+    <div id="mobileTerminalBar" aria-label="Terminal shortcuts" data-i18n-aria-label="shell.shortcuts">
         <div class="mobile-key-row">
             <button type="button" class="mobile-key-btn" data-terminal-key="escape">Esc</button>
-            <button type="button" class="mobile-key-btn" data-terminal-action="keyboard"><i class="fas fa-keyboard"></i><span class="sr-only"> Keyboard</span></button>
-            <button type="button" class="mobile-key-btn" data-terminal-action="scroll-lock" aria-pressed="false"><i class="fas fa-arrows-alt-v"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-action="keyboard" aria-label="Show or hide keyboard" data-i18n-aria-label="shell.keyboard"><i class="fas fa-keyboard"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-action="scroll-lock" aria-label="Hold terminal scroll position" data-i18n-aria-label="shell.scrollLock" aria-pressed="false"><i class="fas fa-arrows-alt-v"></i></button>
             <button type="button" class="mobile-key-btn" data-terminal-key="home">Home</button>
-            <button type="button" class="mobile-key-btn" data-terminal-key="up"><i class="fas fa-chevron-up"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="up" aria-label="Up"><i class="fas fa-chevron-up"></i></button>
             <button type="button" class="mobile-key-btn" data-terminal-key="end">End</button>
             <button type="button" class="mobile-key-btn" data-terminal-key="pageup">PgUp</button>
         </div>
@@ -135,9 +142,9 @@
             <button type="button" class="mobile-key-btn" data-terminal-key="tab">Tab</button>
             <button type="button" class="mobile-key-btn" data-terminal-action="ctrl" aria-pressed="false">Ctrl</button>
             <button type="button" class="mobile-key-btn" data-terminal-action="alt" aria-pressed="false">Alt</button>
-            <button type="button" class="mobile-key-btn" data-terminal-key="left"><i class="fas fa-chevron-left"></i></button>
-            <button type="button" class="mobile-key-btn" data-terminal-key="down"><i class="fas fa-chevron-down"></i></button>
-            <button type="button" class="mobile-key-btn" data-terminal-key="right"><i class="fas fa-chevron-right"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="left" aria-label="Left"><i class="fas fa-chevron-left"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="down" aria-label="Down"><i class="fas fa-chevron-down"></i></button>
+            <button type="button" class="mobile-key-btn" data-terminal-key="right" aria-label="Right"><i class="fas fa-chevron-right"></i></button>
             <button type="button" class="mobile-key-btn" data-terminal-key="pagedown">PgDn</button>
         </div>
     </div>
@@ -146,8 +153,8 @@
     <div id="copyModal" style="display:none; position:absolute; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.8); z-index:9999; flex-direction:column; padding:10px;">
         <div style="background:#fff; flex:1; border-radius:5px; display:flex; flex-direction:column; overflow:hidden;">
             <div style="padding:10px; background:#e0e0e0; display:flex; justify-content:space-between; align-items:center; color:#000;">
-                <span style="font-weight:bold;">Select</span>
-                <button onclick="document.getElementById('copyModal').style.display='none'" style="background:#dc3545; color:#fff; border:none; padding:5px 15px; border-radius:3px; font-weight:bold; cursor:pointer;">Đóng</button>
+                <span style="font-weight:bold;" data-i18n="shell.select">Select</span>
+                <button onclick="document.getElementById('copyModal').style.display='none'" style="background:#dc3545; color:#fff; border:none; padding:5px 15px; border-radius:3px; font-weight:bold; cursor:pointer;" data-i18n="shell.close">Close</button>
             </div>
             <textarea id="copyTextarea" style="flex:1; width:100%; border:none; padding:10px; font-family:'Fira Code', Consolas, monospace; font-size:13px; resize:none; color:#333;" readonly></textarea>
         </div>
@@ -155,15 +162,27 @@
 
 
 <script>
-    window.onclick = function(e) {
+    window.addEventListener('click', function(e) {
         if (!e.target.closest('.tab-dropdown button')) {
             document.querySelectorAll('.tab-dropdown.show').forEach(el => el.classList.remove('show'));
         }
-    };
+    });
     function toggleTabMenu() { document.getElementById('tabDropdown').classList.toggle('show'); }
 
     let tabs = {};
     let activeTabId = null;
+    const terminalSettings = () => window.WinMNGSettings?.get() || {
+        terminalFontSize: 14, terminalScrollback: 2000, terminalTouchMouse: true
+    };
+    const shellText = (key, fallback) => window.WinMNGSettings?.t(key, fallback) || fallback;
+    window.WinMNGSettings?.registerTranslations({ vi: {
+        'shell.copyTitle':'Chọn và sao chép nội dung terminal', 'shell.select':'Chọn văn bản',
+        'shell.newTab':'Tạo tab shell mới', 'shell.manageTabs':'Quản lý tab terminal',
+        'shell.tabs':'Các tab', 'shell.shortcuts':'Phím tắt terminal',
+        'shell.keyboard':'Mở hoặc ẩn bàn phím', 'shell.scrollLock':'Giữ vị trí cuộn terminal',
+        'shell.close':'Đóng', 'shell.noTabs':'Chưa có tab nào', 'shell.closeTab':'Đóng tab',
+        'shell.input':'Nhập lệnh terminal'
+    } });
 
     // Mobile terminal controls live outside xterm so the Android IME cannot
     // move them away. They use the visual viewport (the area above the IME),
@@ -171,6 +190,15 @@
     // rotation, pinch zoom and browser chrome changes.
     let mobileToolbarState = { scrollLocked: false, ctrl: false, alt: false, repeat: null };
     function activeTerminal() { return activeTabId && tabs[activeTabId] ? tabs[activeTabId] : null; }
+    function clearMobileModifiers() {
+        mobileToolbarState.ctrl = false;
+        mobileToolbarState.alt = false;
+        document.querySelectorAll('[data-terminal-action="ctrl"], [data-terminal-action="alt"]')
+            .forEach(button => {
+                button.classList.remove('latched');
+                button.setAttribute('aria-pressed', 'false');
+            });
+    }
     function consumeMobileModifier(data) {
         if (!data || (!mobileToolbarState.ctrl && !mobileToolbarState.alt)) return data;
         // Apply a latched modifier to one plain printable character. Keep the
@@ -179,69 +207,136 @@
         const letter = data.toUpperCase();
         let result = mobileToolbarState.ctrl
             ? String.fromCharCode(letter.charCodeAt(0) - 64)
-            : letter;
+            : data;
         if (mobileToolbarState.alt) result = '\x1b' + result;
-        mobileToolbarState.ctrl = false;
-        mobileToolbarState.alt = false;
-        document.querySelectorAll('[data-terminal-action="ctrl"], [data-terminal-action="alt"]')
-            .forEach(button => {
-                button.classList.remove('latched');
-                button.setAttribute('aria-pressed', 'false');
-            });
+        clearMobileModifiers();
         return result;
     }
     function placeMobileTerminalBar() {
         const bar = document.getElementById('mobileTerminalBar');
-        if (!bar || !window.visualViewport) return;
-        const viewport = window.visualViewport;
-        const top = Math.max(0, viewport.offsetTop + viewport.height - bar.offsetHeight);
+        if (!bar) return;
+        const viewport = window.visualViewport || {
+            offsetTop:0, offsetLeft:0, width:window.innerWidth, height:window.innerHeight
+        };
+        // The bar and shell use the same visible rectangle, including after a
+        // browser pan or pinch zoom. No 100vh/keyboard-height estimate is used.
+        const top = Math.max(viewport.offsetTop, viewport.offsetTop + viewport.height - bar.offsetHeight);
         bar.style.left = `${viewport.offsetLeft}px`;
         bar.style.width = `${viewport.width}px`;
         bar.style.top = `${top}px`;
         bar.style.bottom = 'auto';
-        document.documentElement.style.setProperty('--terminal-viewport-bottom', `${top}px`);
+        document.documentElement.style.setProperty('--shell-bar-height', `${bar.offsetHeight}px`);
     }
+    let viewportFrame = null;
     function refreshMobileViewport() {
+        const viewport = window.visualViewport || {
+            offsetTop:0, offsetLeft:0, width:window.innerWidth, height:window.innerHeight
+        };
+        const style = document.documentElement.style;
+        style.setProperty('--shell-viewport-top', `${viewport.offsetTop}px`);
+        style.setProperty('--shell-viewport-left', `${viewport.offsetLeft}px`);
+        style.setProperty('--shell-viewport-width', `${viewport.width}px`);
+        style.setProperty('--shell-viewport-height', `${viewport.height}px`);
         const header = document.querySelector('.navbar');
-        if (header) {
-            document.documentElement.style.setProperty(
-                '--shell-header-offset', `${Math.max(0, header.getBoundingClientRect().bottom + 4)}px`
-            );
-        }
+        const headerHeight = header?.offsetHeight || 0;
+        style.setProperty('--shell-navbar-height', `${headerHeight}px`);
+        // Keep the IME target inside the visible shell; an offscreen textarea
+        // makes Android pan the entire document to bring its caret into view.
+        style.setProperty('--shell-input-top', `${viewport.offsetTop + Math.min(headerHeight + 8, viewport.height - 4)}px`);
         placeMobileTerminalBar();
-        const tab = activeTerminal();
-        if (tab) {
-            requestAnimationFrame(() => {
-                tab.fitAddon.fit();
-                // Android may pan the layout viewport when an invisible
-                // textarea receives focus. Keep the terminal anchored.
-                if (document.activeElement === tab.inputBridge.input) window.scrollTo(0, 0);
-            });
-        }
+        if (viewportFrame !== null) return;
+        viewportFrame = requestAnimationFrame(() => {
+            viewportFrame = null;
+            const tab = activeTerminal();
+            if (tab && tab.container.clientWidth > 0 && tab.container.clientHeight > 0) tab.fitAddon.fit();
+        });
     }
     function terminalAtBottom(tab) {
         const buffer = tab?.term?.buffer?.active;
         return !buffer || buffer.viewportY >= buffer.baseY - 1;
     }
+    function rememberTerminalScroll(tab, line = tab.term.buffer.active.viewportY) {
+        const buffer = tab.term.buffer.active;
+        if (buffer.type !== 'normal') return;
+        tab.heldScrollMarker?.dispose();
+        tab.heldScrollMarker = tab.term.registerMarker(line - buffer.baseY - buffer.cursorY);
+        tab.heldScrollY = line;
+    }
+    function setTerminalScrollLock(tab, locked) {
+        tab.scrollLocked = locked;
+        if (locked) rememberTerminalScroll(tab);
+        else {
+            tab.heldScrollMarker?.dispose();
+            tab.heldScrollMarker = null;
+            tab.heldScrollY = null;
+            tab.restoringScrollY = null;
+            tab.term.scrollToBottom();
+        }
+    }
+    function restoreTerminalScroll(tab) {
+        if (!tab.scrollLocked || tab.term.buffer.active.type !== 'normal') return;
+        // Markers move when bounded scrollback trims older lines. Once the
+        // held line itself is evicted, pin to the oldest remaining line.
+        const marker = tab.heldScrollMarker;
+        const line = marker?.isDisposed ? 0 : marker?.line ?? tab.heldScrollY ?? 0;
+        if (!marker || marker.isDisposed) rememberTerminalScroll(tab, line);
+        tab.heldScrollY = line;
+        tab.restoringScrollY = line;
+        tab.term.scrollToLine(line);
+    }
+    function setupTerminalOutput(tab) {
+        const viewport = tab.container.querySelector('.xterm-viewport');
+        // xterm registers its scroll listener while opening. This listener
+        // runs afterwards, so native wheel/touch/scrollbar movement already
+        // updated viewportY. Restoring our own position does not move the pin.
+        viewport?.addEventListener('scroll', () => {
+            if (!tab.scrollLocked || tab.term.buffer.active.type !== 'normal') return;
+            const line = tab.term.buffer.active.viewportY;
+            if (line === tab.restoringScrollY) { tab.restoringScrollY = null; return; }
+            rememberTerminalScroll(tab, line);
+            tab.restoringScrollY = null;
+        }, { passive:true });
+        // xterm handles wheel/touch scrolling on its descendants first. Move
+        // the pin immediately after that input, before queued output parses.
+        const rememberUserScroll = () => {
+            if (!tab.scrollLocked || tab.term.buffer.active.type !== 'normal') return;
+            rememberTerminalScroll(tab);
+            tab.restoringScrollY = null;
+        };
+        tab.container.addEventListener('wheel', rememberUserScroll, { passive:true });
+        tab.container.addEventListener('touchmove', rememberUserScroll, { passive:true });
+    }
+    function writeTerminalOutput(tab, data) {
+        if (tab.scrollLocked && !tab.heldScrollMarker && tab.heldScrollY == null) rememberTerminalScroll(tab);
+        // write() is asynchronous; restoring before its callback would let
+        // xterm's own automatic follow override Hold, especially at bottom.
+        tab.term.write(data, () => restoreTerminalScroll(tab));
+    }
+    function terminalKeySequence(term, name, modifiers = {}) {
+        const modifier = 1 + (modifiers.shift ? 1 : 0) + (modifiers.alt ? 2 : 0) + (modifiers.ctrl ? 4 : 0);
+        const cursor = { up:'A', down:'B', right:'C', left:'D', home:'H', end:'F' }[name];
+        if (cursor) {
+            if (modifier > 1) return `\x1b[1;${modifier}${cursor}`;
+            return `\x1b${term?.modes?.applicationCursorKeysMode ? 'O' : '['}${cursor}`;
+        }
+        const page = { pageup:5, pagedown:6, delete:3 }[name];
+        if (page) return `\x1b[${page}${modifier > 1 ? ';' + modifier : ''}~`;
+        if (name === 'tab') return modifiers.shift ? '\x1b[Z' : '\t';
+        if (name === 'escape') return '\x1b';
+        return undefined;
+    }
     function sendMobileKey(name) {
         const tab = activeTerminal();
         if (!tab) return;
-        const data = {
-            escape:'\x1b', tab:'\t', home:'\x1b[H', up:'\x1b[A', down:'\x1b[B',
-            left:'\x1b[D', right:'\x1b[C', end:'\x1b[F', pageup:'\x1b[5~', pagedown:'\x1b[6~'
-        }[name];
+        const data = terminalKeySequence(tab.term, name, mobileToolbarState);
         if (!data) return;
-        let output = data;
-        if (mobileToolbarState.ctrl && name.length === 1) {
-            output = String.fromCharCode(name.toUpperCase().charCodeAt(0) - 64);
-        }
-        if (mobileToolbarState.alt) output = '\x1b' + output;
-        sendTerminalData(tab, output);
-        focusTerminal(tab, true);
+        if (tab.inputBridge.control(data)) clearMobileModifiers();
     }
     function stopMobileKeyRepeat() {
         if (mobileToolbarState.repeat) {
+            clearTimeout(mobileToolbarState.repeat.delay);
             clearInterval(mobileToolbarState.repeat.timer);
+            mobileToolbarState.repeat.button.classList.remove('held');
             mobileToolbarState.repeat = null;
         }
     }
@@ -249,11 +344,11 @@
         stopMobileKeyRepeat();
         sendMobileKey(name);
         // Holding arrows/navigation keys repeats at terminal-keyboard speed.
-        mobileToolbarState.repeat = {
-            timer: setTimeout(() => {
-                mobileToolbarState.repeat.timer = setInterval(() => sendMobileKey(name), 80);
-            }, 330)
-        };
+        const repeat = { button, delay:null, timer:null };
+        mobileToolbarState.repeat = repeat;
+        repeat.delay = setTimeout(() => {
+            if (mobileToolbarState.repeat === repeat) repeat.timer = setInterval(() => sendMobileKey(name), 80);
+        }, 330);
         button.classList.add('held');
     }
     function setupMobileTerminalBar() {
@@ -264,11 +359,7 @@
             stopMobileKeyRepeat();
             bar.querySelectorAll('.held').forEach(button => button.classList.remove('held'));
         };
-        bar.addEventListener('pointerdown', event => {
-            const button = event.target.closest('button');
-            if (!button) return;
-            event.preventDefault();
-            event.stopPropagation();
+        const press = button => {
             const key = button.dataset.terminalKey;
             const action = button.dataset.terminalAction;
             if (action === 'keyboard') { toggleKeyboard(); return; }
@@ -277,24 +368,50 @@
                 button.classList.toggle('scroll-locked', mobileToolbarState.scrollLocked);
                 button.setAttribute('aria-pressed', String(mobileToolbarState.scrollLocked));
                 const tab = activeTerminal();
-                if (tab) {
-                    tab.scrollLocked = mobileToolbarState.scrollLocked;
-                    if (!tab.scrollLocked) tab.term.scrollToBottom();
-                }
+                if (tab) setTerminalScrollLock(tab, mobileToolbarState.scrollLocked);
                 return;
             }
             if (action === 'ctrl' || action === 'alt') {
                 mobileToolbarState[action] = !mobileToolbarState[action];
                 button.classList.toggle('latched', mobileToolbarState[action]);
                 button.setAttribute('aria-pressed', String(mobileToolbarState[action]));
-                const tab = activeTerminal();
-                if (tab) focusTerminal(tab, true);
                 return;
             }
-            if (key) startMobileKeyRepeat(button, key);
+            if (key) {
+                if (['up','down','left','right','home','end','pageup','pagedown'].includes(key)) {
+                    startMobileKeyRepeat(button, key);
+                } else sendMobileKey(key);
+            }
+        };
+        // Cancel focus changes on the WHOLE bar, including row gaps, padding
+        // and icons. Refocusing an already blurred textarea opens the IME;
+        // letting a button take focus closes it. Extra keys do neither.
+        const preserveFocus = event => { event.preventDefault(); event.stopPropagation(); };
+        bar.addEventListener('touchstart', preserveFocus, { passive:false });
+        bar.addEventListener('mousedown', preserveFocus);
+        bar.addEventListener('pointerdown', event => {
+            preserveFocus(event);
+            if (event.isPrimary === false || (event.button !== undefined && event.button !== 0)) return;
+            const button = event.target.closest('button');
+            if (!button || !bar.contains(button)) return;
+            if (event.pointerId !== undefined) bar.setPointerCapture?.(event.pointerId);
+            press(button);
         }, { passive:false });
+        bar.addEventListener('click', event => {
+            preserveFocus(event);
+            // Keyboard/screen-reader activation has no pointerdown. Synthetic
+            // touch clicks are swallowed so a key can never execute twice.
+            if (event.detail === 0) {
+                const button = event.target.closest('button');
+                if (button && bar.contains(button)) { press(button); stop(); }
+            }
+        });
         ['pointerup','pointercancel','pointerleave','lostpointercapture'].forEach(name =>
             bar.addEventListener(name, stop, { passive:true }));
+        window.addEventListener('pointerup', stop, { passive:true });
+        window.addEventListener('pointercancel', stop, { passive:true });
+        window.addEventListener('blur', stop);
+        document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); });
         if (window.visualViewport) {
             window.visualViewport.addEventListener('resize', refreshMobileViewport, { passive:true });
             window.visualViewport.addEventListener('scroll', refreshMobileViewport, { passive:true });
@@ -310,7 +427,7 @@
 
     // Keep the browser's editable text intact while an IME replaces its current
     // word. InputEvent.data alone is only the latest intermediate fragment.
-    function createTerminalInputBridge(input, send) {
+    function createTerminalInputBridge(input, send, options = {}) {
         let committed = '';
         let composing = false;
         let compositionTimer = null;
@@ -436,19 +553,8 @@
                 /^[a-z]$/i.test(event.key) &&
                 (mobileToolbarState.ctrl || mobileToolbarState.alt)) {
                 event.preventDefault();
-                const letter = event.key.toUpperCase();
-                let data = mobileToolbarState.ctrl
-                    ? String.fromCharCode(letter.charCodeAt(0) - 64)
-                    : letter;
-                if (mobileToolbarState.alt) data = '\x1b' + data;
+                const data = consumeMobileModifier(event.key);
                 control(data);
-                mobileToolbarState.ctrl = false;
-                mobileToolbarState.alt = false;
-                document.querySelectorAll('[data-terminal-action="ctrl"], [data-terminal-action="alt"]')
-                    .forEach(button => {
-                        button.classList.remove('latched');
-                        button.setAttribute('aria-pressed', 'false');
-                    });
                 return;
             }
             if (event.key === 'Enter') {
@@ -464,12 +570,13 @@
                 return;
             }
             // Hardware keyboards on tablets retain normal terminal controls.
-            const keys = {
-                ArrowUp:'\x1b[A', ArrowDown:'\x1b[B', ArrowRight:'\x1b[C', ArrowLeft:'\x1b[D',
-                Home:'\x1b[H', End:'\x1b[F', PageUp:'\x1b[5~', PageDown:'\x1b[6~',
-                Escape:'\x1b', Tab:event.shiftKey ? '\x1b[Z' : '\t'
+            const keyNames = {
+                ArrowUp:'up', ArrowDown:'down', ArrowRight:'right', ArrowLeft:'left',
+                Home:'home', End:'end', PageUp:'pageup', PageDown:'pagedown', Escape:'escape', Tab:'tab'
             };
-            let data = keys[event.key];
+            let data = terminalKeySequence(options.term, keyNames[event.key], {
+                ctrl:event.ctrlKey, alt:event.altKey, shift:event.shiftKey
+            });
             if (event.ctrlKey && !event.altKey && !event.metaKey && /^[a-z]$/i.test(event.key)) {
                 data = String.fromCharCode(event.key.toUpperCase().charCodeAt(0) - 64);
             }
@@ -486,7 +593,7 @@
             handledKey = null;
         });
         return {
-            input, commit,
+            input, commit, control,
             clearContext() {
                 composing = false;
                 clearTimeout(compositionTimer);
@@ -528,6 +635,119 @@
         return true;
     }
 
+    function sendTerminalBinary(tab, data) {
+        if (!tab.ws || tab.ws.readyState !== WebSocket.OPEN) return false;
+        const bytes = typeof data === 'string'
+            ? Uint8Array.from(data, character => character.charCodeAt(0) & 255) : data;
+        for (let offset = 0; offset < bytes.length; offset += 32768) tab.ws.send(bytes.slice(offset, offset + 32768));
+        return true;
+    }
+
+    function terminalCellAt(tab, touch) {
+        const screen = tab.container.querySelector('.xterm-screen');
+        if (!screen) return null;
+        const rect = screen.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0 || touch.clientX < rect.left || touch.clientX >= rect.right ||
+            touch.clientY < rect.top || touch.clientY >= rect.bottom) return null;
+        return {
+            x:Math.min(tab.term.cols, Math.floor((touch.clientX - rect.left) * tab.term.cols / rect.width) + 1),
+            y:Math.min(tab.term.rows, Math.floor((touch.clientY - rect.top) * tab.term.rows / rect.height) + 1),
+            cellHeight:rect.height / tab.term.rows
+        };
+    }
+
+    function terminalMouseSequence(tab, position, button, release = false) {
+        if (!position || tab.term.modes.mouseTrackingMode === 'none' ||
+            (release && tab.term.modes.mouseTrackingMode === 'x10')) return null;
+        const { x, y } = position;
+        if (tab.mouseEncoding === 'sgr') return `\x1b[<${button};${x};${y}${release ? 'm' : 'M'}`;
+        const code = release ? 3 : button;
+        if (tab.mouseEncoding === 'urxvt') return `\x1b[${code + 32};${x};${y}M`;
+        if (tab.mouseEncoding === 'utf8') return '\x1b[M' + String.fromCodePoint(code + 32, x + 32, y + 32);
+        // Default X10/VT200 reports carry byte coordinates, NOT UTF-8 text.
+        if (x > 223 || y > 223) return null;
+        return Uint8Array.of(27, 91, 77, code + 32, x + 32, y + 32);
+    }
+
+    function sendTerminalMouse(tab, position, button, release = false) {
+        const data = terminalMouseSequence(tab, position, button, release);
+        if (!data) return false;
+        return typeof data === 'string' ? sendTerminalData(tab, data) : sendTerminalBinary(tab, data);
+    }
+
+    function terminalTouchActive(tab) {
+        return terminalSettings().terminalTouchMouse &&
+            (tab.term.modes.mouseTrackingMode !== 'none' || tab.term.buffer.active.type === 'alternate');
+    }
+
+    function setupTerminalTouch(tab) {
+        const { container, term } = tab;
+        let gesture = null;
+        const cancelNative = event => { event.preventDefault(); event.stopImmediatePropagation(); };
+        container.addEventListener('touchstart', event => {
+            if (event.touches.length !== 1) { gesture = null; return; }
+            const touch = event.touches[0];
+            const interactive = terminalTouchActive(tab);
+            gesture = { x:touch.clientX, y:touch.clientY, lastY:touch.clientY,
+                at:Date.now(), moved:false, interactive };
+            if (interactive) cancelNative(event);
+            else {
+                if (!tab.mobileInputMode) tab.inputBridge.clearContext();
+                tab.mobileInputMode = true;
+                if (term.textarea) term.textarea.readOnly = true;
+            }
+        }, { capture:true, passive:false });
+        container.addEventListener('touchmove', event => {
+            if (!gesture || event.touches.length !== 1) { gesture = null; return; }
+            const touch = event.touches[0];
+            if (Math.hypot(touch.clientX - gesture.x, touch.clientY - gesture.y) > 12) gesture.moved = true;
+            if (!gesture.interactive) return;
+            cancelNative(event);
+            const position = terminalCellAt(tab, touch);
+            if (!position || !gesture.moved) return;
+            const distance = touch.clientY - gesture.lastY;
+            const steps = Math.min(5, Math.floor(Math.abs(distance) / Math.max(8, position.cellHeight)));
+            if (!steps) return;
+            for (let index = 0; index < steps; index++) {
+                if (term.modes.mouseTrackingMode !== 'none') sendTerminalMouse(tab, position, distance > 0 ? 64 : 65);
+                else tab.inputBridge.control(terminalKeySequence(term, distance > 0 ? 'up' : 'down'));
+            }
+            gesture.lastY = touch.clientY;
+        }, { capture:true, passive:false });
+        container.addEventListener('touchend', event => {
+            const ended = gesture;
+            gesture = null;
+            if (!ended) return;
+            if (ended.interactive) cancelNative(event);
+            const touch = event.changedTouches[0];
+            if (!touch || event.touches.length || ended.moved || Date.now() - ended.at > 600 ||
+                Math.hypot(touch.clientX - ended.x, touch.clientY - ended.y) > 12) return;
+            if (ended.interactive) {
+                const position = terminalCellAt(tab, touch);
+                // Only send mouse events when the application requested them.
+                // Tapping a TUI never steals focus or opens/closes the IME.
+                sendTerminalMouse(tab, position, 0);
+                sendTerminalMouse(tab, position, 0, true);
+            } else {
+                cancelNative(event);
+                focusTerminal(tab, true);
+            }
+        }, { capture:true, passive:false });
+        container.addEventListener('touchcancel', () => { gesture = null; }, { passive:true });
+        const encodings = { 1005:'utf8', 1006:'sgr', 1015:'urxvt' };
+        for (const [final, enabled] of [['h',true], ['l',false]]) {
+            term.parser.registerCsiHandler({ prefix:'?', final }, params => {
+                for (const parameter of params) {
+                    const encoding = encodings[parameter];
+                    if (encoding && (enabled || tab.mouseEncoding === encoding)) tab.mouseEncoding = enabled ? encoding : 'legacy';
+                }
+                return false; // Let xterm apply the negotiated terminal modes.
+            });
+        }
+        term.parser.registerEscHandler({ final:'c' }, () => { tab.mouseEncoding = 'legacy'; return false; });
+        term.onWriteParsed(() => container.classList.toggle('terminal-tui-touch', terminalTouchActive(tab)));
+    }
+
     function focusTerminal(tab, mobile = tab.mobileInputMode) {
         if (tab.mobileInputMode !== mobile) tab.inputBridge.clearContext();
         tab.mobileInputMode = mobile;
@@ -537,7 +757,10 @@
     }
 
     function toggleKeyboard() {
-        if (activeTabId && tabs[activeTabId]) focusTerminal(tabs[activeTabId], true);
+        const tab = activeTerminal();
+        if (!tab) return;
+        if (document.activeElement === tab.inputBridge.input) tab.inputBridge.input.blur();
+        else focusTerminal(tab, true);
     }
 
     function showCopyModal() {
@@ -593,15 +816,11 @@
         };
 
         ws.onmessage = (e) => {
-            const shouldFollow = !t.scrollLocked && terminalAtBottom(t);
             if (typeof e.data === 'string') {
-                t.term.write(e.data);
+                writeTerminalOutput(t, e.data);
             } else {
-                t.term.write(outputDecoder.decode(new Uint8Array(e.data), { stream:true }));
+                writeTerminalOutput(t, outputDecoder.decode(new Uint8Array(e.data), { stream:true }));
             }
-            if (shouldFollow) requestAnimationFrame(() => {
-                if (tabs[tabId] && !t.scrollLocked) t.term.scrollToBottom();
-            });
         };
 
         ws.onerror = () => {};
@@ -640,9 +859,9 @@
         const term = new Terminal({
             cursorBlink: true,
             fontFamily: "'Fira Code', Consolas, monospace",
-            fontSize: 13,
+            fontSize: terminalSettings().terminalFontSize,
             allowTransparency: false,
-            scrollback: 5000,
+            scrollback: terminalSettings().terminalScrollback,
             theme: { background: '#0d0d0d', foreground: '#f0f0f0', cursor: '#f0f0f0' }
         });
         const fitAddon = new FitAddon.FitAddon();
@@ -650,10 +869,12 @@
         term.open(container);
 
         const t = { id: tabId, sid, name, type, term, fitAddon, container, ws:null,
-                    mobileInputMode:prefersMobileKeyboard(), scrollLocked:mobileToolbarState.scrollLocked };
+                    mobileInputMode:prefersMobileKeyboard(), scrollLocked:mobileToolbarState.scrollLocked,
+                    mouseEncoding:'legacy' };
         const input = document.createElement('textarea');
         input.className = 'terminal-mobile-input';
-        input.setAttribute('aria-label', 'Nhập lệnh terminal');
+        input.setAttribute('aria-label', shellText('shell.input', 'Terminal command input'));
+        input.setAttribute('data-i18n-aria-label', 'shell.input');
         input.setAttribute('autocomplete', 'off');
         input.setAttribute('autocorrect', 'off');
         input.setAttribute('autocapitalize', 'off');
@@ -661,7 +882,7 @@
         input.spellcheck = false;
         input.rows = 1;
         container.appendChild(input);
-        t.inputBridge = createTerminalInputBridge(input, data => sendTerminalData(t, data));
+        t.inputBridge = createTerminalInputBridge(input, data => sendTerminalData(t, data), { term });
         tabs[tabId] = t;
         if (term.textarea) {
             term.textarea.readOnly = t.mobileInputMode;
@@ -669,26 +890,8 @@
                 if (t.mobileInputMode) t.inputBridge.focus();
             });
         }
-        let touchStart = null;
-        container.addEventListener('touchstart', event => {
-            if (event.touches.length !== 1) { touchStart = null; return; }
-            touchStart = { x:event.touches[0].clientX, y:event.touches[0].clientY, at:Date.now() };
-            if (!t.mobileInputMode) t.inputBridge.clearContext();
-            t.mobileInputMode = true;
-            if (term.textarea) term.textarea.readOnly = true;
-        }, { capture:true, passive:true });
-        container.addEventListener('touchend', event => {
-            const touch = event.changedTouches[0];
-            if (!touchStart || !touch || event.touches.length || Date.now() - touchStart.at > 600 ||
-                Math.hypot(touch.clientX - touchStart.x, touch.clientY - touchStart.y) > 12) {
-                touchStart = null;
-                return;
-            }
-            touchStart = null;
-            event.preventDefault();
-            event.stopPropagation();
-            focusTerminal(t, true);
-        }, { capture:true, passive:false });
+        setupTerminalTouch(t);
+        setupTerminalOutput(t);
         container.addEventListener('pointerdown', event => {
             if (event.pointerType === 'mouse') {
                 if (t.mobileInputMode) t.inputBridge.clearContext();
@@ -699,6 +902,7 @@
 
         // Forward resizes & keystrokes
         term.onResize(size => {
+            restoreTerminalScroll(t);
             const w = tabs[tabId]?.ws;
             if (w && w.readyState === WebSocket.OPEN) {
                 w.send('\x01' + size.cols + ';' + size.rows);
@@ -707,6 +911,7 @@
         term.onData(data => {
             sendTerminalData(t, data);
         });
+        term.onBinary(data => sendTerminalBinary(t, data));
         connectWS(tabId);
         switchTab(tabId);
     }
@@ -722,6 +927,7 @@
         // Disconnect WS
         if (t.ws) { t.ws.onclose = null; try { t.ws.close(); } catch(e) {} }
         t.inputBridge.dispose();
+        t.heldScrollMarker?.dispose();
         t.term.dispose();
         t.container.remove();
         delete tabs[tabId];
@@ -739,14 +945,16 @@
         Object.values(tabs).forEach(t => { t.container.style.display = 'none'; });
         const t = tabs[tabId];
         t.container.style.display = 'block';
-        t.scrollLocked = mobileToolbarState.scrollLocked;
+        if (t.scrollLocked !== mobileToolbarState.scrollLocked) setTerminalScrollLock(t, mobileToolbarState.scrollLocked);
         const lockButton = document.querySelector('[data-terminal-action="scroll-lock"]');
         if (lockButton) {
             lockButton.classList.toggle('scroll-locked', t.scrollLocked);
             lockButton.setAttribute('aria-pressed', String(t.scrollLocked));
         }
         activeTabId = tabId;
-        setTimeout(() => { t.fitAddon.fit(); focusTerminal(t); refreshMobileViewport(); }, 50);
+        // Restoring a server session must not summon the keyboard. Explicit
+        // terminal taps and the Keyboard key are the mobile focus actions.
+        setTimeout(() => { refreshMobileViewport(); if (!t.mobileInputMode) focusTerminal(t); }, 50);
         updateTabMenu();
     }
 
@@ -758,7 +966,10 @@
         menu.innerHTML  = '';
 
         if (keys.length === 0) {
-            menu.innerHTML = '<div style="color:#aaa;cursor:default;padding:10px 16px;">Chưa có tab nào</div>';
+            const empty = document.createElement('div');
+            empty.style.cssText = 'color:#aaa;cursor:default;padding:10px 16px;';
+            empty.textContent = shellText('shell.noTabs', 'No terminal tabs');
+            menu.appendChild(empty);
             return;
         }
 
@@ -768,15 +979,17 @@
             if (key === activeTabId) div.className = 'active';
             div.onclick = () => switchTab(key);
 
-            const icon = t.type === 'admin'
-                ? '<i class="fas fa-shield-alt" style="color:#ffcc00;margin-right:5px"></i>'
-                : '<i class="fas fa-terminal" style="margin-right:5px"></i>';
+            const icon = document.createElement('i');
+            icon.className = t.type === 'admin' ? 'fas fa-shield-alt' : 'fas fa-terminal';
+            icon.style.marginRight = '5px';
+            if (t.type === 'admin') icon.style.color = '#ffcc00';
             const txt = document.createElement('span');
-            txt.innerHTML = icon + t.name;
+            txt.appendChild(icon);
+            txt.appendChild(document.createTextNode(t.name));
 
             const btn = document.createElement('button');
             btn.className = 'close-tab-btn';
-            btn.title     = 'Đóng tab';
+            btn.title     = shellText('shell.closeTab', 'Close tab');
             btn.innerHTML = '<i class="fas fa-times"></i>';
             btn.onclick   = (e) => closeTab(key, e);
 
@@ -786,10 +999,14 @@
         });
     }
 
-    window.addEventListener('resize', () => {
-        if (activeTabId && tabs[activeTabId]) {
-            tabs[activeTabId].fitAddon.fit();
-        }
+    window.WinMNGSettings?.subscribe(settings => {
+        Object.values(tabs).forEach(tab => {
+            tab.term.options.fontSize = settings.terminalFontSize;
+            tab.term.options.scrollback = settings.terminalScrollback;
+            tab.container.classList.toggle('terminal-tui-touch', terminalTouchActive(tab));
+        });
+        updateTabMenu();
+        refreshMobileViewport();
     });
 
     // ─── On page load: restore existing sessions from server ────────────────

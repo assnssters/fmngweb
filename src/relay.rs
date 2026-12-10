@@ -22,6 +22,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use subtle::ConstantTimeEq;
 use tokio::{
     sync::{Semaphore, mpsc, oneshot},
     task::JoinSet,
@@ -106,6 +107,9 @@ struct Inner {
 struct Relay {
     inner: Mutex<Inner>,
     state_path: PathBuf,
+    /// Optional shared secret for agent registration.  It is deliberately
+    /// kept out of the persisted relay state and never echoed in responses.
+    token: Option<String>,
 }
 type Shared = Arc<Relay>;
 
@@ -160,6 +164,20 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+#[allow(dead_code)]
+fn configured_token() -> Option<String> {
+    std::env::var("WINMNG_RELAY_TOKEN")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty() && value.len() <= 4096)
+}
+fn token_matches(expected: Option<&str>, received: &str) -> bool {
+    let Some(expected) = expected else {
+        // An unset token preserves the v1 protocol for existing deployments.
+        return true;
+    };
+    expected.as_bytes().ct_eq(received.as_bytes()).into()
 }
 fn proxy_error(code: StatusCode, message: impl ToString) -> Response {
     (code, message.to_string()).into_response()
@@ -242,10 +260,20 @@ fn state_router(state: Shared) -> Router {
         .layer(DefaultBodyLimit::disable())
         .with_state(state)
 }
+#[allow(dead_code)]
 pub async fn serve(
     host: &str,
     port: u16,
     state_path: PathBuf,
+) -> Result<(), Box<dyn std::error::Error>> {
+    serve_with_token(host, port, state_path, configured_token()).await
+}
+
+pub async fn serve_with_token(
+    host: &str,
+    port: u16,
+    state_path: PathBuf,
+    token: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let records = match tokio::fs::read(&state_path).await {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
@@ -262,6 +290,7 @@ pub async fn serve(
             ..Default::default()
         }),
         state_path,
+        token,
     });
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
     println!(
@@ -375,6 +404,12 @@ async fn control(socket: WebSocket, state: Shared) {
         let kind = text_field(&data, "type");
         if kind == "hello" {
             if !identity.is_empty() {
+                break;
+            }
+            if !token_matches(state.token.as_deref(), text_field(&data, "token")) {
+                // Do not reveal whether the ID or token was the part that
+                // failed. Closing the control channel also prevents an
+                // unauthenticated peer from probing relay capacity.
                 break;
             }
             let requested = text_field(&data, "id");
@@ -1008,7 +1043,17 @@ fn control_url(server: &str) -> String {
     };
     format!("{s}/winmng/ws")
 }
+#[allow(dead_code)]
 pub async fn start_client(server: String, local_addr: SocketAddr, root: PathBuf) {
+    start_client_with_token(server, local_addr, root, configured_token()).await
+}
+
+pub async fn start_client_with_token(
+    server: String,
+    local_addr: SocketAddr,
+    root: PathBuf,
+    relay_token: Option<String>,
+) {
     let local_addr = local_endpoint(local_addr);
     let path = root.join("winmng_client_id.txt");
     let id = tokio::fs::read_to_string(&path)
@@ -1038,19 +1083,39 @@ pub async fn start_client(server: String, local_addr: SocketAddr, root: PathBuf)
     println!("[Forward] server={server} id={id}");
     let mut delay = 3;
     loop {
-        match client_connection(&url, &id, local_addr, http.clone()).await {
+        let connected_at = Instant::now();
+        match client_connection_with_token(&url, &id, local_addr, http.clone(), relay_token.clone())
+            .await
+        {
             Ok(()) => delay = 3,
             Err(e) => eprintln!("[Forward] reconnect in {delay}s: {e}"),
+        }
+        // A connection that survived a full heartbeat interval was healthy;
+        // do not let an earlier outage leave the process at its maximum
+        // backoff forever.  Short failures still use exponential backoff.
+        if connected_at.elapsed() >= Duration::from_secs(30) {
+            delay = 3;
         }
         tokio::time::sleep(Duration::from_secs(delay)).await;
         delay = (delay * 2).min(30);
     }
 }
+#[allow(dead_code)]
 async fn client_connection(
     url: &str,
     id: &str,
     local_addr: SocketAddr,
     http: reqwest::Client,
+) -> Result<(), String> {
+    client_connection_with_token(url, id, local_addr, http, configured_token()).await
+}
+
+async fn client_connection_with_token(
+    url: &str,
+    id: &str,
+    local_addr: SocketAddr,
+    http: reqwest::Client,
+    relay_token: Option<String>,
 ) -> Result<(), String> {
     let (socket, _) = tokio::time::timeout(
         Duration::from_secs(10),
@@ -1076,9 +1141,11 @@ async fn client_connection(
         let _ = sink.close().await;
     });
     let _writer_guard = AbortOnDrop(writer.abort_handle());
-    tx.send(json!({"type":"hello","id":id,"port":local_addr.port(),"addr":local_addr.ip().to_string(),"stream":true}))
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut hello = json!({"type":"hello","id":id,"port":local_addr.port(),"addr":local_addr.ip().to_string(),"stream":true});
+    if let Some(token) = relay_token {
+        hello["token"] = Value::String(token);
+    }
+    tx.send(hello).await.map_err(|e| e.to_string())?;
     let permits = Arc::new(Semaphore::new(MAX_PENDING));
     let mut jobs = JoinSet::new();
     let mut requests: HashMap<String, ByteTx> = HashMap::new();
@@ -1358,6 +1425,7 @@ mod tests {
         let state = Arc::new(Relay {
             inner: Mutex::new(Inner::default()),
             state_path: PathBuf::new(),
+            token: None,
         });
         let (wire, _) = mpsc::channel(1);
         let guard = PendingGuard {
@@ -1425,6 +1493,13 @@ mod tests {
             control_url("https://example.com/"),
             "wss://example.com/winmng/ws"
         );
+    }
+    #[test]
+    fn registration_token_is_constant_time_and_optional_for_legacy_relays() {
+        assert!(token_matches(None, "anything"));
+        assert!(token_matches(Some("relay-secret"), "relay-secret"));
+        assert!(!token_matches(Some("relay-secret"), "relay-secreX"));
+        assert!(!token_matches(Some("relay-secret"), ""));
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_peers_stream_http_forward_cookies_and_authenticate_ws() {
@@ -1499,6 +1574,7 @@ mod tests {
         let state = Arc::new(Relay {
             inner: Mutex::new(Inner::default()),
             state_path: std::env::temp_dir().join(format!("relay-{}.json", crate::random_id())),
+            token: None,
         });
         let relay = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await

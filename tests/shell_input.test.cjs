@@ -54,13 +54,13 @@ class Input {
         return event;
     }
 }
-function bridge() {
+function bridge(options) {
     const input = new Input();
     const sent = [];
     const controller = sandbox.createTerminalInputBridge(input, data => {
         sent.push(data);
         return true;
-    });
+    }, options);
     return { input, sent, controller };
 }
 function change(input, value, inputType = 'insertText', fields = {}) {
@@ -228,4 +228,258 @@ test('large paste splits below the wire limit and preserves Unicode', () => {
     assert(sent.length > 1);
     assert.equal(sent.join(''), text);
     for (const chunk of sent) assert(Buffer.byteLength(chunk) <= 32768);
+});
+
+test('navigation follows application cursor mode and encodes modifiers', () => {
+    const term = { modes: { applicationCursorKeysMode:true } };
+    assert.equal(sandbox.terminalKeySequence(term, 'up'), '\x1bOA');
+    assert.equal(sandbox.terminalKeySequence(term, 'home'), '\x1bOH');
+    assert.equal(sandbox.terminalKeySequence(term, 'down', {ctrl:true}), '\x1b[1;5B');
+    assert.equal(sandbox.terminalKeySequence(term, 'left', {alt:true,shift:true}), '\x1b[1;4D');
+    assert.equal(sandbox.terminalKeySequence(term, 'pageup', {ctrl:true}), '\x1b[5;5~');
+    term.modes.applicationCursorKeysMode = false;
+    assert.equal(sandbox.terminalKeySequence(term, 'up'), '\x1b[A');
+    const {input,sent} = bridge({term});
+    term.modes.applicationCursorKeysMode = true;
+    input.fire('keydown', {key:'ArrowDown'});
+    assert.deepEqual(sent, ['\x1bOB']);
+});
+
+test('extra navigation commits IME context and clears it before new text', () => {
+    const {input,sent,controller} = bridge();
+    change(input, 'Việt');
+    assert.equal(controller.control('\x1b[A'), true);
+    assert.equal(input.value, '');
+    change(input, 'mới');
+    assert.equal(sent.join(''), 'Việt\x1b[Amới');
+    input.fire('compositionstart');
+    change(input, 'mới tiếng', 'insertCompositionText', {isComposing:true});
+    assert.equal(controller.control('\x1b[A'), false);
+    input.fire('compositionend');
+    flushTimers();
+    assert.equal(sent.join(''), 'Việt\x1b[Amới tiếng');
+});
+
+function classes() {
+    const values = new Set();
+    return {
+        add(value) { values.add(value); }, remove(value) { values.delete(value); },
+        toggle(value, enabled = !values.has(value)) {
+            if (enabled) values.add(value); else values.delete(value);
+        }, contains(value) { return values.has(value); }
+    };
+}
+function toolbarClient() {
+    const bar = new Input();
+    bar.dataset = {};
+    bar.style = {};
+    bar.offsetHeight = 72;
+    bar.querySelectorAll = () => [];
+    bar.contains = button => buttons.includes(button);
+    const buttons = [];
+    const css = {};
+    const doc = {
+        getElementById:id => id === 'mobileTerminalBar' ? bar : null,
+        querySelector:() => ({offsetHeight:60}), querySelectorAll:() => [],
+        addEventListener() {}, documentElement:{style:{setProperty:(key,value) => {css[key]=value;}}}
+    };
+    const context = {
+        navigator:{maxTouchPoints:1}, document:doc, TextEncoder, TextDecoder, Uint8Array,
+        WebSocket:{OPEN:1}, requestAnimationFrame:() => 1,
+        setTimeout, clearTimeout, setInterval, clearInterval,
+        window:{addEventListener() {}, matchMedia:() => ({matches:true}),
+            visualViewport:{offsetLeft:7,offsetTop:9,width:390,height:480,addEventListener() {}}}
+    };
+    vm.createContext(context);
+    vm.runInContext(script, context);
+    const sent = [];
+    let focusCount = 0;
+    const input = new Input();
+    input.blur = () => { focusCount--; doc.activeElement = null; };
+    const tab = {term:{modes:{applicationCursorKeysMode:true},textarea:{}},
+        inputBridge:{input,control(data) {sent.push(data);return true;},clearContext() {},
+            focus() {focusCount++;doc.activeElement=input;}},mobileInputMode:true};
+    context.testTab = tab;
+    vm.runInContext("tabs.test=testTab;activeTabId='test'", context);
+    function button(dataset) {
+        const result = {dataset,classList:classes(),setAttribute() {}};
+        result.closest = () => result;
+        buttons.push(result);
+        return result;
+    }
+    function fire(type, target, fields={}) {
+        return bar.fire(type, {target,stopPropagation() {},...fields});
+    }
+    return {context,bar,css,doc,tab,sent,button,fire,focusCount:() => focusCount};
+}
+
+test('all extra-key touch targets preserve keyboard focus and suppress duplicate clicks', () => {
+    const client = toolbarClient();
+    const up = client.button({terminalKey:'up'});
+    client.doc.activeElement = client.tab.inputBridge.input;
+    assert(client.fire('pointerdown',up,{pointerId:1,button:0}).defaultPrevented);
+    client.fire('pointerup',up);
+    client.fire('click',up,{detail:1});
+    assert.deepEqual(client.sent,['\x1bOA']);
+    assert.equal(client.focusCount(),0);
+    assert.equal(client.doc.activeElement,client.tab.inputBridge.input);
+    const gap = {closest:() => null};
+    assert(client.fire('pointerdown',gap).defaultPrevented);
+    assert(client.fire('touchstart',gap).defaultPrevented);
+    const ctrl = client.button({terminalAction:'ctrl'});
+    client.fire('pointerdown',ctrl);
+    assert.equal(client.focusCount(),0);
+    client.doc.activeElement = null;
+    client.fire('pointerdown',up);
+    client.fire('pointercancel',up);
+    assert.equal(client.sent.at(-1),'\x1b[1;5A');
+    assert.equal(client.doc.activeElement,null);
+    const keyboard = client.button({terminalAction:'keyboard'});
+    client.fire('pointerdown',keyboard);
+    assert.equal(client.focusCount(),1);
+    client.fire('pointerdown',keyboard);
+    assert.equal(client.focusCount(),0);
+});
+
+test('shell and toolbar use the visible viewport after keyboard, zoom and rotation changes', () => {
+    const client = toolbarClient();
+    client.context.refreshMobileViewport();
+    assert.equal(client.css['--shell-viewport-height'],'480px');
+    assert.equal(client.css['--shell-navbar-height'],'60px');
+    assert.equal(client.css['--shell-bar-height'],'72px');
+    assert.equal(client.bar.style.top,'417px');
+    assert.equal(client.bar.style.left,'7px');
+    assert.equal(client.bar.style.width,'390px');
+    Object.assign(client.context.window.visualViewport,{offsetLeft:20,offsetTop:15,width:640,height:270});
+    client.context.refreshMobileViewport();
+    assert.equal(client.css['--shell-viewport-width'],'640px');
+    assert.equal(client.css['--shell-viewport-height'],'270px');
+    assert.equal(client.bar.style.top,'213px');
+    assert.equal(client.bar.style.left,'20px');
+});
+
+test('TUI mouse coordinates and negotiated reports retain exact byte values', () => {
+    const term = {cols:100,rows:20,modes:{mouseTrackingMode:'vt200'}};
+    const tab = {term,mouseEncoding:'sgr',container:{querySelector:() => ({
+        getBoundingClientRect:() => ({left:10,top:20,right:410,bottom:220,width:400,height:200})
+    })}};
+    const position = sandbox.terminalCellAt(tab,{clientX:212,clientY:71});
+    assert.equal(position.x,51);
+    assert.equal(position.y,6);
+    assert.equal(sandbox.terminalMouseSequence(tab,position,0),'\x1b[<0;51;6M');
+    assert.equal(sandbox.terminalMouseSequence(tab,position,0,true),'\x1b[<0;51;6m');
+    tab.mouseEncoding = 'legacy';
+    const raw = sandbox.terminalMouseSequence(tab,{x:200,y:10},0);
+    assert.deepEqual([...raw],[27,91,77,32,232,42]);
+    const sent = [];
+    tab.ws = {readyState:1,send(data) {sent.push([...data]);}};
+    assert.equal(sandbox.sendTerminalBinary(tab,String.fromCharCode(27,91,77,32,232,42)),true);
+    assert.deepEqual(sent,[[27,91,77,32,232,42]]);
+    term.modes.mouseTrackingMode = 'x10';
+    assert.equal(sandbox.terminalMouseSequence(tab,position,0,true),null);
+    term.modes.mouseTrackingMode = 'none';
+    assert.equal(sandbox.terminalMouseSequence(tab,position,0),null);
+    assert.equal(sandbox.terminalCellAt(tab,{clientX:500,clientY:71}),null);
+});
+
+test('TUI touch taps report mouse without changing keyboard focus and swipes scroll the app', () => {
+    const container = new Input();
+    container.querySelector = () => ({getBoundingClientRect:() => ({
+        left:0,top:0,right:400,bottom:200,width:400,height:200
+    })});
+    container.classList = classes();
+    const sent = [];
+    const controls = [];
+    let focusCount = 0;
+    const term = {cols:80,rows:20,modes:{mouseTrackingMode:'vt200',applicationCursorKeysMode:true},
+        buffer:{active:{type:'alternate'}},parser:{registerCsiHandler() {},registerEscHandler() {}},
+        onWriteParsed() {}};
+    const tab = {container,term,mouseEncoding:'sgr',ws:{readyState:1,send:data => sent.push(data)},
+        mobileInputMode:true,inputBridge:{focus() {focusCount++;},control:data => controls.push(data)}};
+    sandbox.setupTerminalTouch(tab);
+    const fields = {stopImmediatePropagation() {}};
+    function touch(type,x,y) {
+        return container.fire(type,{...fields,touches:type === 'touchend' ? [] : [{clientX:x,clientY:y}],
+            changedTouches:[{clientX:x,clientY:y}]});
+    }
+    assert(touch('touchstart',42,35).defaultPrevented);
+    assert(touch('touchend',42,35).defaultPrevented);
+    assert.deepEqual(sent,['\x1b[<0;9;4M','\x1b[<0;9;4m']);
+    assert.equal(focusCount,0);
+    sent.length = 0;
+    touch('touchstart',42,35);
+    touch('touchmove',42,65);
+    touch('touchend',42,65);
+    assert.equal(sent.length,3);
+    assert(sent.every(data => data.startsWith('\x1b[<64;')));
+    assert.equal(focusCount,0);
+    term.modes.mouseTrackingMode = 'none';
+    touch('touchstart',42,35);
+    touch('touchmove',42,65);
+    touch('touchend',42,65);
+    assert.deepEqual(controls,['\x1bOA','\x1bOA','\x1bOA']);
+    assert.equal(focusCount,0);
+});
+
+test('Hold pins output at bottom across asynchronous writes, user scroll and history eviction', () => {
+    const container = new Input();
+    const viewport = new Input();
+    container.querySelector = () => viewport;
+    const buffer = {type:'normal',viewportY:10,baseY:10,cursorY:2};
+    const markers = [];
+    const pending = [];
+    let rendered = '';
+    const term = {buffer:{active:buffer},
+        registerMarker(offset) {
+            const marker = {line:buffer.baseY + buffer.cursorY + offset,isDisposed:false,
+                dispose() {this.isDisposed=true;}};
+            markers.push(marker);
+            return marker;
+        },
+        scrollToLine(line) {buffer.viewportY=Math.max(0,Math.min(buffer.baseY,line));},
+        scrollToBottom() {buffer.viewportY=buffer.baseY;},
+        write(data,callback) {
+            pending.push(() => {
+                rendered += data;
+                const atBottom = buffer.viewportY === buffer.baseY;
+                buffer.baseY++;
+                if (atBottom) buffer.viewportY=buffer.baseY;
+                callback();
+            });
+        }
+    };
+    const tab = {term,container,scrollLocked:false};
+    sandbox.setupTerminalOutput(tab);
+    sandbox.setTerminalScrollLock(tab,true);
+    for (const data of ['first','second','third']) sandbox.writeTerminalOutput(tab,data);
+    assert.equal(rendered,'');
+    pending.shift()();
+    assert.equal(buffer.viewportY,10);
+    pending.shift()();
+    assert.equal(buffer.viewportY,10);
+    // A user can select a different held position while output is queued.
+    buffer.viewportY=5;
+    viewport.fire('scroll');
+    pending.shift()();
+    assert.equal(buffer.viewportY,5);
+    assert.equal(rendered,'firstsecondthird');
+    // Markers move when old history is trimmed and dispose when evicted.
+    const marker = tab.heldScrollMarker;
+    marker.line=2;
+    sandbox.writeTerminalOutput(tab,'more');
+    pending.shift()();
+    assert.equal(buffer.viewportY,2);
+    marker.isDisposed=true;
+    sandbox.writeTerminalOutput(tab,'trimmed');
+    pending.shift()();
+    assert.equal(buffer.viewportY,0);
+    assert.equal(tab.heldScrollMarker.line,0);
+    const lastMarker = tab.heldScrollMarker;
+    sandbox.setTerminalScrollLock(tab,false);
+    assert.equal(lastMarker.isDisposed,true);
+    assert.equal(buffer.viewportY,buffer.baseY);
+    sandbox.writeTerminalOutput(tab,'unlocked');
+    pending.shift()();
+    assert.equal(buffer.viewportY,buffer.baseY);
+    assert.equal(rendered,'firstsecondthirdmoretrimmedunlocked');
 });

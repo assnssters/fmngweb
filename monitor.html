@@ -3,9 +3,57 @@
 {% block container_class %}container-full{% endblock %}
 
 {% block content %}
+<script>
+window.WinMNGSettings?.registerTranslations({
+    "vi": {
+        "Drag toolbar": "Kéo lôi thanh điều khiển",
+        "Toggle audio": "Bật/Tắt Âm thanh",
+        "Connecting to WebSocket...": "Kết nối WebSocket...",
+        "Done": "Xong",
+        "Touch controls": "Hướng Dẫn",
+        "Tap with one finger to left-click. Hold to right-click. Hold and drag to move. Use two fingers to scroll.": "Chạm 1 ngón: Chuột trái (Click). Giữ lâu 1 ngón: Chuột phải. Đè & Kéo: Di chuyển. 2 ngón: Cuộn.",
+        "Cancel": "Hủy",
+        "Back": "Quay lại",
+        "No": "Không",
+        "RDP Settings": "Cài đặt điều khiển từ xa",
+        "Monitor": "Màn hình",
+        "Resolution": "Độ phân giải",
+        "Auto (Scale)": "Tự động (co giãn)",
+        "Clipboard Sync": "Đồng bộ bảng nhớ tạm",
+        "Client → Server": "Thiết bị → Máy chủ",
+        "Server → Client": "Máy chủ → Thiết bị",
+        "Capture backend": "Bộ capture",
+        "Allow remote keyboard and mouse": "Cho phép bàn phím và chuột từ xa",
+        "New desktop session": "Tạo phiên màn hình mới",
+        "Session type": "Loại phiên",
+        "Startup command": "Lệnh khởi động",
+        "Create session": "Tạo phiên",
+        "Open log": "Mở log",
+        "Startup log": "Log khởi động",
+        "Copy all": "Sao chép tất cả",
+        "Close": "Đóng",
+        "Last 90 lines · live": "90 dòng gần nhất · trực tiếp",
+        "Only sessions created here have a startup log.": "Chỉ phiên tạo tại đây có log khởi động.",
+        "Creating session…": "Đang tạo phiên…",
+        "Startup failed": "Khởi động thất bại",
+        "Log copied.": "Đã sao chép log.",
+        "Copy failed. Select and copy the log text.": "Không sao chép được. Hãy chọn và sao chép nội dung log.",
+        "No displays available. Create a desktop session in settings.": "Chưa có màn hình. Tạo phiên màn hình trong cài đặt.",
+        "Session running": "Phiên đang chạy",
+        "Session stopped": "Phiên đã dừng",
+        "Could not load desktop sessions.": "Không tải được các phiên màn hình.",
+        "Could not create desktop session.": "Không tạo được phiên màn hình.",
+        "Saved.": "Đã lưu.",
+        "Startup command is required.": "Cần nhập lệnh khởi động.",
+        "Startup command exceeds 8192 bytes.": "Lệnh khởi động vượt quá 8192 byte.",
+        "Session created, but its status is unavailable.": "Đã tạo phiên nhưng không tải được trạng thái."
+    }
+});
+</script>
+
 <style>
     .container-full {
-        height: calc(100vh - 90px) !important;
+        height: calc(100dvh - 90px) !important;
         margin: 5px auto !important;
         max-width: 98% !important;
     }
@@ -15,15 +63,38 @@
         position: relative;
         min-height: 0;
         min-width: 0;
+        width: 100%;
+    }
+
+    #remote-viewport {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: auto;
+        overscroll-behavior: contain;
+        touch-action: none;
+        -webkit-overflow-scrolling: touch;
+        background: #000;
+    }
+
+    #hidden-input {
+        position: fixed !important;
+        left: 4px;
+        top: 4px;
     }
 
     #monitor-box {
         background: #000;
         border-radius: 8px;
         position: relative;
-        display: inline-block;
-        max-width: 100%;
-        max-height: 100%;
+        display: block;
+        flex: 0 0 auto;
+        max-width: none;
+        max-height: none;
+        min-width: min(320px, 100%);
+        min-height: 180px;
         box-shadow: 0 3px 15px rgba(0, 0, 0, 0.4);
     }
 
@@ -58,23 +129,162 @@
         font-size: 18px;
         touch-action: none;
     }
+
+    #rdp-settings-modal,
+    #rdp-log-modal {
+        position: fixed;
+        inset: 0;
+        z-index: 1200;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+        background: rgba(0, 0, 0, 0.6);
+        backdrop-filter: blur(4px);
+    }
+
+    .rdp-dialog {
+        box-sizing: border-box;
+        background: #1e1e2e;
+        border-radius: 12px;
+        padding: 20px;
+        width: 360px;
+        max-width: 100%;
+        max-height: calc(100dvh - 32px);
+        overflow: auto;
+        color: #fff;
+    }
+
+    .rdp-field {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px;
+        border-radius: 6px;
+        background: #2a2a3e;
+        color: #fff;
+        border: 1px solid #555;
+    }
+
+    .rdp-label {
+        display: block;
+        font-size: 12px;
+        color: #bbb;
+        margin-bottom: 5px;
+    }
+
+    .rdp-button {
+        padding: 8px 12px;
+        border: none;
+        border-radius: 6px;
+        background: #4a6cf7;
+        color: #fff;
+        font-weight: 600;
+        cursor: pointer;
+    }
+
+    .rdp-button:disabled {
+        opacity: 0.5;
+        cursor: default;
+    }
+
+    #rdp-log-modal { z-index: 1201; }
+    #rdp-startup-log {
+        box-sizing: border-box;
+        width: 100%;
+        height: min(260px, 45dvh);
+        overflow: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        background: #101018;
+        border: 1px solid #444;
+        border-radius: 6px;
+        padding: 10px;
+        font-size: 12px;
+        user-select: text;
+    }
+
+    #screen-canvas {
+        display: block;
+        max-width: none !important;
+        max-height: none !important;
+        pointer-events: none;
+    }
+
+    #remote-keybar {
+        display: none;
+        position: fixed;
+        left: 50%;
+        bottom: calc(8px + var(--remote-keyboard-inset, 0px));
+        transform: translateX(-50%);
+        z-index: 110;
+        align-items: center;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 5px;
+        max-width: calc(100vw - 12px);
+        padding: 5px;
+        border-radius: 12px;
+        background: rgba(15, 15, 20, .82);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+    }
+
+    .remote-key {
+        min-width: 38px;
+        min-height: 36px;
+        padding: 5px 9px;
+        border: 1px solid rgba(255,255,255,.25);
+        border-radius: 8px;
+        background: #30303a;
+        color: #fff;
+        font: 600 12px/1 system-ui, sans-serif;
+        touch-action: manipulation;
+    }
+
+    .remote-key.active { background: #bd3348; border-color: #ff8b9b; }
+    .remote-zoom-value { min-width: 42px; padding: 0 2px; color: #fff; text-align: center; font-size: 11px; }
+
+    #monitor-wrapper:fullscreen {
+        position: fixed;
+        inset: 0;
+        z-index: 2000;
+        width: 100vw;
+        height: 100vh;
+        height: 100dvh;
+        min-height: 0;
+        max-width: none;
+        margin: 0 !important;
+        padding: 0;
+        background: #000;
+    }
+
+    #monitor-wrapper:fullscreen #remote-viewport {
+        inset: 0;
+    }
+
+    @media (pointer: coarse), (max-width: 768px) {
+        #remote-keybar { display: flex; }
+    }
 </style>
 
 <div id="monitor-wrapper">
-    <div
-        style="position: absolute; top: 0; bottom: 0; left: 0; right: 0; display: flex; justify-content: center; align-items: center; overflow: hidden; padding: 2px;">
+    <div id="remote-viewport">
         <div id="monitor-box">
             <div id="floating-toolbar">
-                <div id="drag-handle" title="Kéo lôi thanh điều khiển"><i class="fas fa-grip-vertical"></i></div>
+                <div id="drag-handle" title="Drag toolbar" data-i18n-title="Drag toolbar"><i class="fas fa-grip-vertical"></i></div>
                 <button id="audio-btn" onclick="toggleAudio()" class="theme-btn"
                     style="padding: 8px 12px; border-radius: 25px; font-size: 15px; background-color: #e83e8c;"
-                    title="Bật/Tắt Âm thanh"><i class="fas fa-volume-mute"></i></button>
+                    title="Toggle audio" data-i18n-title="Toggle audio"><i class="fas fa-volume-mute"></i></button>
                 <button id="keyboard-btn" class="theme-btn"
                     style="padding: 8px 12px; border-radius: 25px; font-size: 15px; background-color: #28a745;"><i
                         class="fas fa-keyboard"></i></button>
                 <button onclick="toggleSettingsModalRDP()" class="theme-btn"
                     style="padding: 8px 12px; border-radius: 25px; font-size: 15px; background-color: #6c757d;"><i
                         class="fas fa-cog"></i></button>
+                <button type="button" id="zoom-out-btn" class="theme-btn" title="Zoom out" aria-label="Zoom out" style="padding:8px 10px;border-radius:25px;font-size:14px;">−</button>
+                <span id="zoom-value" class="remote-zoom-value">Fit</span>
+                <button type="button" id="zoom-in-btn" class="theme-btn" title="Zoom in" aria-label="Zoom in" style="padding:8px 10px;border-radius:25px;font-size:14px;">+</button>
+                <button type="button" id="zoom-reset-btn" class="theme-btn" title="Fit screen" aria-label="Fit screen" style="padding:8px 10px;border-radius:25px;font-size:12px;">Fit</button>
                 <button onclick="toggleFullScreen()" id="fs-btn" class="theme-btn"
                     style="padding: 8px 12px; border-radius: 25px; font-size: 15px;"><i
                         class="fas fa-expand"></i></button>
@@ -85,33 +295,42 @@
             <canvas id="screen-canvas"
                 style="max-width:100%; max-height:100%; display:block; pointer-events:none;"></canvas>
             <div id="loading-txt"
-                style="color:white; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); font-family:monospace; z-index:11;">
-                Kết nối WebSocket...</div>
+                style="color:white; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); font-family:monospace; z-index:11;" data-i18n="Connecting to WebSocket...">
+                Connecting to WebSocket...</div>
             <textarea id="hidden-input"
                 style="position: absolute; z-index: -1; width: 1px; height: 1px; top: 0; left: 0; opacity: 0; pointer-events: none; border: none; outline: none; font-size: 16px;"
                 autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" readonly></textarea>
 
-            <div id="rdp-settings-modal"
-                style="display:none; position:absolute; inset:0; z-index:200; align-items:center; justify-content:center; background:rgba(0,0,0,0.6); backdrop-filter:blur(4px);">
-                <div
-                    style="background:#1e1e2e; border-radius:12px; padding:20px; width:320px; max-width:90%; color:#fff;">
+            <div id="rdp-settings-modal" role="dialog" aria-modal="true" aria-labelledby="rdp-settings-title" style="display:none;">
+                <div class="rdp-dialog">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:15px;">
-                        <h3 style="margin:0; font-size:16px;">RDP Settings</h3><span onclick="toggleSettingsModalRDP()"
-                            style="cursor:pointer; font-size:20px; opacity:0.7;">&times;</span>
+                        <h3 id="rdp-settings-title" style="margin:0; font-size:16px;" data-i18n="RDP Settings">RDP Settings</h3><button type="button" onclick="toggleSettingsModalRDP()" aria-label="Close" data-i18n-aria-label="Close"
+                            style="cursor:pointer; font-size:20px; color:inherit; background:none; border:none;">&times;</button>
                     </div>
+                    <div style="margin-bottom:12px;">
+                        <label for="setting-backend" class="rdp-label" data-i18n="Capture backend">Capture backend</label>
+                        <select id="setting-backend" class="rdp-field" onchange="changeRemoteBackend()">
+                            <option value="auto">Auto</option><option value="x11">X11</option><option value="wayland">Wayland</option><option value="gpu">GPU</option><option value="windows">Windows</option>
+                        </select>
+                    </div>
+                    <label style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; font-size:12px;">
+                        <span data-i18n="Allow remote keyboard and mouse">Allow remote keyboard and mouse</span>
+                        <input id="setting-allow-input" type="checkbox" onchange="saveRemoteControls().then(() => startWebSocketRDP(getCurrentCfg())).catch(() => {})">
+                    </label>
+                    <p id="rdp-settings-status" role="status" aria-live="polite" style="font-size:12px; overflow-wrap:anywhere;"></p>
                     <div><label
-                            style="display:block; font-size:11px; color:#aaa; margin-bottom:5px;">Monitor</label><select
+                            style="display:block; font-size:11px; color:#aaa; margin-bottom:5px;" data-i18n="Monitor">Monitor</label><select
                             id="setting-monitor"
                             style="width:100%; padding:7px; border-radius:6px; background:#2a2a3e; color:#fff; border:1px solid #444;"
                             onchange="updateRDPConfig()">
                             <option value="1">Display 1</option>
                         </select></div>
                     <div style="margin-top:12px;"><label
-                            style="display:block; font-size:11px; color:#aaa; margin-bottom:5px;">Resolution</label><select
+                            style="display:block; font-size:11px; color:#aaa; margin-bottom:5px;" data-i18n="Resolution">Resolution</label><select
                             id="setting-resolution"
                             style="width:100%; padding:7px; border-radius:6px; background:#2a2a3e; color:#fff; border:1px solid #444;"
                             onchange="updateRDPConfig()">
-                            <option value="auto">Auto (Scale)</option>
+                            <option value="auto" data-i18n="Auto (Scale)">Auto (Scale)</option>
                             <option value="1920x1080">1920x1080</option>
                             <option value="1600x900">1600x900</option>
                             <option value="1366x768">1366x768</option>
@@ -134,31 +353,66 @@
                             oninput="document.getElementById('val-quality').innerText=this.value"
                             onchange="updateRDPConfig()"></div>
                     <div style="margin-top:16px; border-top:1px solid #333; padding-top:12px;">
-                        <div style="font-size:11px; color:#aaa; margin-bottom:8px;">Clipboard Sync</div>
+                        <div style="font-size:11px; color:#aaa; margin-bottom:8px;" data-i18n="Clipboard Sync">Clipboard Sync</div>
                         <label
                             style="display:flex; align-items:center; justify-content:space-between; cursor:pointer; margin-bottom:8px;">
-                            <span style="font-size:12px;">Client → Server</span>
+                            <span style="font-size:12px;" data-i18n="Client → Server">Client → Server</span>
                             <input type="checkbox" id="setting-clip-c2s" onchange="onClipSettingChange()"
                                 style="width:16px; height:16px; cursor:pointer;">
                         </label>
                         <label style="display:flex; align-items:center; justify-content:space-between; cursor:pointer;">
-                            <span style="font-size:12px;">Server → Client</span>
+                            <span style="font-size:12px;" data-i18n="Server → Client">Server → Client</span>
                             <input type="checkbox" id="setting-clip-s2c" onchange="onClipSettingChange()"
                                 style="width:16px; height:16px; cursor:pointer;">
                         </label>
                     </div>
+                    <section id="rdp-session-controls" style="margin-top:16px; border-top:1px solid #444; padding-top:12px;">
+                        <h4 style="margin:0 0 12px; font-size:14px;" data-i18n="New desktop session">New desktop session</h4>
+                        <label for="setting-session-type" class="rdp-label" data-i18n="Session type">Session type</label>
+                        <select id="setting-session-type" class="rdp-field" onchange="changeSessionType()"><option value="x11">X11</option><option value="wayland">Wayland</option></select>
+                        <label for="setting-startup" class="rdp-label" style="margin-top:10px;" data-i18n="Startup command">Startup command</label>
+                        <textarea id="setting-startup" class="rdp-field" rows="3" maxlength="8192" spellcheck="false" autocomplete="off"></textarea>
+                        <div style="display:flex; gap:8px; margin-top:10px; flex-wrap:wrap;">
+                            <button id="rdp-create-session" type="button" class="rdp-button" onclick="createDesktopSession()" data-i18n="Create session">Create session</button>
+                            <button id="rdp-open-log" type="button" class="rdp-button" onclick="openStartupLog()" disabled data-i18n="Open log">Open log</button>
+                        </div>
+                        <p id="rdp-session-status" role="status" aria-live="polite" style="font-size:12px; overflow-wrap:anywhere;"></p>
+                        <small style="display:block; color:#aaa; margin-top:8px;" data-i18n="Only sessions created here have a startup log.">Only sessions created here have a startup log.</small>
+                    </section>
                     <button onclick="toggleSettingsModalRDP()"
-                        style="margin-top:16px; width:100%; padding:8px; border:none; border-radius:6px; background:#4a6cf7; color:#fff; font-weight:600;">Xong</button>
+                        style="margin-top:16px; width:100%; padding:8px; border:none; border-radius:6px; background:#4a6cf7; color:#fff; font-weight:600;" data-i18n="Done">Done</button>
+                </div>
+            </div>
+            <div id="rdp-log-modal" role="dialog" aria-modal="true" aria-labelledby="rdp-log-title" style="display:none;">
+                <div class="rdp-dialog" style="width:560px;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; gap:12px;">
+                        <h3 id="rdp-log-title" style="margin:0; font-size:16px;" data-i18n="Startup log">Startup log</h3>
+                        <button type="button" class="rdp-button" onclick="closeStartupLog()" data-i18n="Close">Close</button>
+                    </div>
+                    <p style="font-size:12px; color:#bbb;" data-i18n="Last 90 lines · live">Last 90 lines · live</p>
+                    <p id="rdp-log-state" role="status" aria-live="polite" style="font-size:12px; overflow-wrap:anywhere;"></p>
+                    <pre id="rdp-startup-log" tabindex="0"></pre>
+                    <button type="button" class="rdp-button" onclick="copyStartupLog()" data-i18n="Copy all">Copy all</button>
+                    <span id="rdp-log-copy-status" role="status" aria-live="polite" style="font-size:12px; margin-left:8px;"></span>
                 </div>
             </div>
         </div>
+    </div>
+    <div id="remote-keybar" aria-label="Remote keyboard shortcuts">
+        <button type="button" class="remote-key" data-remote-key="Escape" aria-label="Escape">Esc</button>
+        <button type="button" class="remote-key" data-remote-key="Tab">Tab</button>
+        <button type="button" class="remote-key" data-remote-modifier="ctrlKey" aria-pressed="false">Ctrl</button>
+        <button type="button" class="remote-key" data-remote-modifier="altKey" aria-pressed="false">Alt</button>
+        <button type="button" class="remote-key" data-remote-modifier="shiftKey" aria-pressed="false">Shift</button>
+        <button type="button" class="remote-key" data-remote-key="Enter">Enter</button>
+        <button type="button" class="remote-key" data-remote-key="Backspace">⌫</button>
     </div>
 </div>
 
 <div id="tutorial-modal" class="modal">
     <div class="modal-content"><span class="close" onclick="toggleTutorialModal()">&times;</span>
-        <h2>Hướng Dẫn</h2>
-        <p>Chạm 1 ngón: Chuột trái (Click). Giữ lâu 1 ngón: Chuột phải. Đè & Kéo: Di chuyển. 2 ngón: Cuộn.</p>
+        <h2 data-i18n="Touch controls">Touch controls</h2>
+        <p data-i18n="Tap with one finger to left-click. Hold to right-click. Hold and drag to move. Use two fingers to scroll.">Tap with one finger to left-click. Hold to right-click. Hold and drag to move. Use two fingers to scroll.</p>
     </div>
 </div>
 
@@ -166,11 +420,324 @@
     const canvas = document.getElementById('screen-canvas');
     const ctx = canvas.getContext('2d', { alpha: false });
     const monitorBox = document.getElementById('monitor-box');
+    const remoteViewport = document.getElementById('remote-viewport');
     const hiddenInput = document.getElementById('hidden-input');
     const interactionLayer = document.getElementById('interaction-layer');
     const img = interactionLayer;
 
     const RDP_STORAGE_KEY = 'rdp_config_v2';
+    const remoteText = (key) => window.WinMNGSettings?.t(key, key) || key;
+    let remoteControls = window.WinMNGSettings?.getRemoteDesktop() || { backend: 'auto', allow_input: false, default_xstartup: 'xterm' };
+    let remoteSave = Promise.resolve();
+    let lastCreatedSession = null;
+    let startupLogSession = null;
+    let startupLogTimer = null;
+    let startupLogAbort = null;
+    let startupLogGeneration = 0;
+    let creatingSession = false;
+    let leavingRemote = false;
+    const sessionSnapshots = new Map();
+    let zoomLevel = 1;
+    let fitScale = 1;
+
+    function fitRemoteViewport(preservePoint) {
+        const width = canvas.width, height = canvas.height;
+        if (!width || !height) return;
+        const box = remoteViewport.getBoundingClientRect();
+        const availableWidth = Math.max(1, box.width - 8);
+        const availableHeight = Math.max(1, box.height - 8);
+        fitScale = Math.min(availableWidth / width, availableHeight / height);
+        if (!Number.isFinite(fitScale) || fitScale <= 0) return;
+        const previousScale = Number(monitorBox.dataset.displayScale) || fitScale * zoomLevel;
+        const point = preservePoint || { x: box.width / 2, y: box.height / 2 };
+        const contentX = remoteViewport.scrollLeft + point.x;
+        const contentY = remoteViewport.scrollTop + point.y;
+        const displayScale = fitScale * zoomLevel;
+        const displayWidth = Math.max(1, Math.round(width * displayScale));
+        const displayHeight = Math.max(1, Math.round(height * displayScale));
+        monitorBox.style.width = `${displayWidth}px`;
+        monitorBox.style.height = `${displayHeight}px`;
+        canvas.style.width = `${displayWidth}px`;
+        canvas.style.height = `${displayHeight}px`;
+        remoteViewport.style.justifyContent = displayWidth > availableWidth ? 'flex-start' : 'center';
+        remoteViewport.style.alignItems = displayHeight > availableHeight ? 'flex-start' : 'center';
+        monitorBox.dataset.displayScale = String(displayScale);
+        document.getElementById('zoom-value').textContent = zoomLevel === 1 ? 'Fit' : `${Math.round(zoomLevel * 100)}%`;
+        if (zoomLevel > 1 && previousScale > 0) {
+            requestAnimationFrame(() => {
+                remoteViewport.scrollLeft = Math.max(0, contentX * displayScale / previousScale - point.x);
+                remoteViewport.scrollTop = Math.max(0, contentY * displayScale / previousScale - point.y);
+            });
+        } else {
+            remoteViewport.scrollLeft = 0;
+            remoteViewport.scrollTop = 0;
+        }
+    }
+
+    function setZoom(value, point) {
+        zoomLevel = Math.max(1, Math.min(4, Math.round(value * 20) / 20));
+        fitRemoteViewport(point);
+    }
+
+    document.getElementById('zoom-in-btn').addEventListener('click', () => setZoom(zoomLevel + 0.25));
+    document.getElementById('zoom-out-btn').addEventListener('click', () => setZoom(zoomLevel - 0.25));
+    document.getElementById('zoom-reset-btn').addEventListener('click', () => setZoom(1));
+    window.addEventListener('resize', () => requestAnimationFrame(() => fitRemoteViewport()));
+    window.addEventListener('orientationchange', () => setTimeout(() => fitRemoteViewport(), 100));
+    document.addEventListener('fullscreenchange', () => setTimeout(() => fitRemoteViewport(), 50));
+    if (window.visualViewport) {
+        const updateViewport = () => {
+            const viewport = window.visualViewport;
+            const inset = Math.max(0, window.innerHeight - viewport.offsetTop - viewport.height);
+            document.documentElement.style.setProperty('--remote-keyboard-inset', `${inset}px`);
+            hiddenInput.style.left = `${viewport.offsetLeft + 4}px`;
+            hiddenInput.style.top = `${viewport.offsetTop + Math.max(4, viewport.height - 12)}px`;
+            const wrapper = document.getElementById('monitor-wrapper');
+            const full = document.fullscreenElement === wrapper || document.webkitFullscreenElement === wrapper;
+            if (full) {
+                wrapper.style.width = `${viewport.width}px`;
+                wrapper.style.height = `${viewport.height}px`;
+                wrapper.style.maxHeight = `${viewport.height}px`;
+            } else {
+                wrapper.style.width = '';
+                wrapper.style.height = '';
+                const top = Math.max(0, wrapper.getBoundingClientRect().top - viewport.offsetTop);
+                wrapper.style.maxHeight = `${Math.max(120, viewport.height - top - 8)}px`;
+            }
+            requestAnimationFrame(() => fitRemoteViewport());
+        };
+        window.visualViewport.addEventListener('resize', updateViewport);
+        window.visualViewport.addEventListener('scroll', updateViewport);
+        document.addEventListener('fullscreenchange', updateViewport);
+        updateViewport();
+    }
+    if (window.MutationObserver) {
+        new MutationObserver(() => requestAnimationFrame(() => fitRemoteViewport()))
+            .observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
+    }
+
+    async function remoteJson(url, options = {}, timeout = 12000) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
+        try {
+            const response = await fetch(url, { ...options, signal: options.signal || controller.signal, credentials: 'same-origin' });
+            const value = await response.json();
+            if (!response.ok) {
+                const error = new Error(value.error || response.statusText);
+                error.snapshot = value.id ? value : null;
+                throw error;
+            }
+            return value;
+        } finally { clearTimeout(timer); }
+    }
+
+    function applyRemoteControls(value, applyQuality = false) {
+        remoteControls = { ...remoteControls, ...value };
+        document.getElementById('setting-backend').value = remoteControls.backend;
+        document.getElementById('setting-allow-input').checked = !!remoteControls.allow_input;
+        const startup = document.getElementById('setting-startup');
+        if (!startup.dataset.edited) startup.value = remoteControls.default_xstartup || 'xterm';
+        if (applyQuality) {
+            for (const name of ['fps', 'quality', 'scale']) {
+                const number = name === 'scale' ? Math.round(remoteControls.scale * 100) : remoteControls[name];
+                document.getElementById('setting-' + name).value = number;
+                document.getElementById('val-' + name).textContent = number;
+            }
+        }
+    }
+
+    async function loadRemoteControls(applyQuality = false) {
+        const value = window.WinMNGSettings?.loadRemoteDesktop
+            ? await window.WinMNGSettings.loadRemoteDesktop()
+            : await remoteJson('/api/rdp/settings');
+        applyRemoteControls(value, applyQuality);
+        return value;
+    }
+
+    function saveRemoteControls() {
+        const patch = {
+            backend: document.getElementById('setting-backend').value,
+            allow_input: document.getElementById('setting-allow-input').checked,
+            fps: Number(document.getElementById('setting-fps').value),
+            quality: Number(document.getElementById('setting-quality').value),
+            scale: Number(document.getElementById('setting-scale').value) / 100
+        };
+        const status = document.getElementById('rdp-settings-status');
+        const save = async () => {
+            const value = window.WinMNGSettings?.saveRemoteDesktop
+                ? await window.WinMNGSettings.saveRemoteDesktop(patch)
+                : await remoteJson('/api/rdp/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
+            remoteControls = { ...remoteControls, ...value };
+            status.textContent = remoteText('Saved.');
+            return value;
+        };
+        remoteSave = remoteSave.catch(() => {}).then(save);
+        return remoteSave.catch(error => { status.textContent = error.message; throw error; });
+    }
+
+    async function changeRemoteBackend() {
+        try {
+            await saveRemoteControls();
+            await populateMonitorList();
+            saveRDPConfig();
+            await startWebSocketRDP(getCurrentCfg());
+        } catch (_) { /* Status is shown beside the controls. */ }
+    }
+
+    function changeSessionType() {
+        // Keep a command the user typed when choosing the display protocol.
+        if (!document.getElementById('setting-startup').dataset.edited)
+            document.getElementById('setting-startup').value = remoteControls.default_xstartup || 'xterm';
+    }
+
+    function selectedCreatedSession() {
+        const select = document.getElementById('setting-monitor');
+        return select.options[select.selectedIndex]?.dataset.desktopSession || null;
+    }
+
+    function updateStartupLogButton() {
+        document.getElementById('rdp-open-log').disabled = !(selectedCreatedSession() || lastCreatedSession);
+    }
+
+    function sessionStateText(snapshot) {
+        if (snapshot.error) return remoteText('Startup failed') + ': ' + snapshot.error;
+        if (snapshot.state === 'failed') return remoteText('Startup failed');
+        if (snapshot.state === 'starting') return remoteText('Creating session…');
+        if (snapshot.state === 'running') return remoteText('Session running');
+        return remoteText('Session stopped');
+    }
+
+    function rememberSession(snapshot) {
+        if (!snapshot || typeof snapshot.id !== 'string') return;
+        sessionSnapshots.set(snapshot.id, snapshot);
+        while (sessionSnapshots.size > 32) sessionSnapshots.delete(sessionSnapshots.keys().next().value);
+        if (snapshot.id === lastCreatedSession) document.getElementById('rdp-session-status').textContent = sessionStateText(snapshot);
+        if (snapshot.id !== startupLogSession) return;
+        const output = document.getElementById('rdp-startup-log');
+        const atBottom = output.scrollHeight - output.clientHeight - output.scrollTop < 36;
+        const text = Array.isArray(snapshot.lines) ? snapshot.lines.slice(-90).join('\n') : '';
+        if (output.textContent !== text) {
+            output.textContent = text;
+            if (atBottom) output.scrollTop = output.scrollHeight;
+        }
+        document.getElementById('rdp-log-state').textContent = sessionStateText(snapshot);
+    }
+
+    async function pollStartupLog() {
+        if (leavingRemote || !startupLogSession || document.getElementById('rdp-log-modal').style.display === 'none') return;
+        const id = startupLogSession;
+        const generation = startupLogGeneration;
+        const controller = new AbortController();
+        startupLogAbort = controller;
+        const timeout = setTimeout(() => controller.abort(), 12000);
+        try {
+            const snapshot = await remoteJson('/api/rdp/sessions/' + encodeURIComponent(id), { signal: controller.signal });
+            if (generation === startupLogGeneration) rememberSession(snapshot);
+        } catch (error) {
+            if (generation === startupLogGeneration && error.name !== 'AbortError') document.getElementById('rdp-log-state').textContent = error.message;
+        } finally {
+            clearTimeout(timeout);
+            if (startupLogAbort === controller) startupLogAbort = null;
+            if (!leavingRemote && generation === startupLogGeneration && document.getElementById('rdp-log-modal').style.display !== 'none') startupLogTimer = setTimeout(pollStartupLog, 700);
+        }
+    }
+
+    async function waitForDesktopSession(id) {
+        // The create endpoint returns once it has allocated the session ID.
+        // Keep the log dialog polling independently while this checks readiness.
+        while (!leavingRemote) {
+            const snapshot = await remoteJson('/api/rdp/sessions/' + encodeURIComponent(id));
+            rememberSession(snapshot);
+            if (snapshot.state !== 'starting') return snapshot;
+            await new Promise(resolve => setTimeout(resolve, 700));
+        }
+        return null;
+    }
+
+    function openStartupLog(id) {
+        closeStartupLog();
+        startupLogSession = typeof id === 'string' ? id : selectedCreatedSession() || lastCreatedSession;
+        if (!startupLogSession) return;
+        document.getElementById('rdp-startup-log').textContent = '';
+        document.getElementById('rdp-log-copy-status').textContent = '';
+        document.getElementById('rdp-log-state').textContent = '';
+        document.getElementById('rdp-log-modal').style.display = 'flex';
+        if (sessionSnapshots.has(startupLogSession)) rememberSession(sessionSnapshots.get(startupLogSession));
+        pollStartupLog();
+    }
+
+    function closeStartupLog() {
+        startupLogGeneration++;
+        clearTimeout(startupLogTimer);
+        startupLogTimer = null;
+        startupLogSession = null;
+        startupLogAbort?.abort();
+        startupLogAbort = null;
+        document.getElementById('rdp-log-modal').style.display = 'none';
+    }
+
+    async function copyStartupLog() {
+        const status = document.getElementById('rdp-log-copy-status');
+        const output = document.getElementById('rdp-startup-log');
+        try {
+            if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+            await navigator.clipboard.writeText(output.textContent);
+            status.textContent = remoteText('Log copied.');
+        } catch (_) {
+            const selection = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(output);
+            selection.removeAllRanges(); selection.addRange(range);
+            let copied = false;
+            try { copied = document.execCommand('copy'); } catch (_) {}
+            status.textContent = remoteText(copied ? 'Log copied.' : 'Copy failed. Select and copy the log text.');
+        }
+    }
+
+    async function createDesktopSession() {
+        if (creatingSession) return;
+        const startup = document.getElementById('setting-startup').value;
+        const status = document.getElementById('rdp-session-status');
+        if (!startup.trim()) { status.textContent = remoteText('Startup command is required.'); return; }
+        if (new TextEncoder().encode(startup).byteLength > 8192) { status.textContent = remoteText('Startup command exceeds 8192 bytes.'); return; }
+        creatingSession = true;
+        document.getElementById('rdp-create-session').disabled = true;
+        status.textContent = remoteText('Creating session…');
+        const resolution = document.getElementById('setting-resolution').value.match(/^(\d+)x(\d+)$/);
+        let createdId = null;
+        try {
+            const snapshot = await remoteJson('/api/rdp/sessions', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ type: document.getElementById('setting-session-type').value, startup, width: resolution ? Number(resolution[1]) : 1280, height: resolution ? Number(resolution[2]) : 720 })
+            }, 30000);
+            if (typeof snapshot.id !== 'string' || !snapshot.id) throw new Error(remoteText('Could not create desktop session.'));
+            createdId = snapshot.id;
+            lastCreatedSession = snapshot.id;
+            rememberSession(snapshot);
+            updateStartupLogButton();
+            openStartupLog(snapshot.id);
+            const ready = snapshot.state === 'starting' ? await waitForDesktopSession(snapshot.id) : snapshot;
+            if (!ready || ready.state !== 'running' || ready.error) {
+                if (ready) rememberSession(ready);
+                return;
+            }
+            if (!await populateMonitorList(snapshot.id)) return;
+            saveRDPConfig();
+            await startWebSocketRDP(getCurrentCfg());
+        } catch (error) {
+            if (error.snapshot) {
+                lastCreatedSession = error.snapshot.id;
+                rememberSession(error.snapshot);
+                updateStartupLogButton();
+                openStartupLog(lastCreatedSession);
+            }
+            status.textContent = (createdId ? remoteText('Session created, but its status is unavailable.') : remoteText('Could not create desktop session.')) + ' ' + error.message;
+        } finally {
+            creatingSession = false;
+            document.getElementById('rdp-create-session').disabled = false;
+        }
+    }
+    document.getElementById('setting-startup').addEventListener('input', event => { event.target.dataset.edited = 'true'; });
     function saveRDPConfig() {
         const sel = document.getElementById('setting-monitor');
         const opt = sel.options[sel.selectedIndex];
@@ -211,12 +778,15 @@
             quality: parseInt(document.getElementById('setting-quality').value),
             monitor: monitorIdx,
             session_id: sessionId,
+            desktop_session: opt?.dataset.desktopSession || null,
             resolution: document.getElementById('setting-resolution').value
         };
     }
     async function updateRDPConfig() {
         saveRDPConfig();
+        updateStartupLogButton();
         try {
+            await saveRemoteControls();
             await startWebSocketRDP(getCurrentCfg());
         } catch (e) {
             console.error(e);
@@ -238,8 +808,14 @@
     }
     async function startWebSocketRDP(cfg) {
         const switchToken = ++rdpSwitchToken;
-        rdpRunning = true;
         if (wsConn) { wsConn.onclose = null; wsConn.onerror = null; try { wsConn.close(); } catch (e) { } }
+        if (!document.getElementById('setting-monitor').options.length) {
+            rdpRunning = false;
+            document.getElementById('loading-txt').textContent = remoteText('No displays available. Create a desktop session in settings.');
+            document.getElementById('loading-txt').style.display = '';
+            return;
+        }
+        rdpRunning = true;
         if (switchToken !== rdpSwitchToken) return;
         const connection = new WebSocket(buildWsUrl('/ws/rdp'));
         wsConn = connection;
@@ -383,12 +959,12 @@
         else { audioActive = true; startAudio(); btn.innerHTML = '<i class="fas fa-volume-up"></i>'; btn.style.backgroundColor = '#fd7e14'; }
     }
 
-    let isMouseDown = false, lastX = 0, lastY = 0, dragDistance = 0, clickTimeout = null, lastMoveTime = 0, touchLongPressTriggered = false;
+    let isMouseDown = false, lastX = 0, lastY = 0, dragDistance = 0, clickTimeout = null, lastMoveTime = 0;
     function getMonitorIdx() { return getCurrentCfg().monitor; }
     let keyboardRequest = Promise.resolve();
     function sendAction(action, coords, pointerType = 'mouse') {
         const config = getCurrentCfg();
-        const body = JSON.stringify({ action, type: pointerType, monitor: config.monitor, session_id: config.session_id, ...coords });
+        const body = JSON.stringify({ action, type: pointerType, monitor: config.monitor, session_id: config.session_id, desktop_session: config.desktop_session, ...coords });
         const send = () => fetch('/api/monitor/action', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body
         }).catch(() => {});
@@ -404,25 +980,15 @@
     }
 
     img.addEventListener('pointerdown', e => {
-        if (!e.isPrimary) return;
+        if (!e.isPrimary || e.pointerType === 'touch') return;
         e.preventDefault(); img.setPointerCapture(e.pointerId); isMouseDown = true;
         dragDistance = 0; lastX = e.clientX; lastY = e.clientY;
-        if (e.pointerType === 'touch') {
-            touchLongPressTriggered = false;
-            clickTimeout = setTimeout(() => {
-                if (isMouseDown && dragDistance < 10) {
-                    sendAction('mousedown', getCoords(lastX, lastY, 2), e.pointerType);
-                    touchLongPressTriggered = true;
-                }
-                clickTimeout = null;
-            }, 600);
-        } else {
-            clickTimeout = setTimeout(() => { if (isMouseDown) { sendAction('mousedown', getCoords(lastX, lastY, e.button), e.pointerType); clickTimeout = null; } }, 150);
-        }
+        clickTimeout = setTimeout(() => { if (isMouseDown) { sendAction('mousedown', getCoords(lastX, lastY, e.button), e.pointerType); clickTimeout = null; } }, 150);
     });
 
     img.addEventListener('pointermove', e => {
         if (!e.isPrimary) return;
+        if (e.pointerType === 'touch') return;
         if (e.pointerType === 'mouse' && !isMouseDown) {
             const now = Date.now();
             if (now - lastMoveTime > 30) {
@@ -435,57 +1001,156 @@
         const dx = e.clientX - lastX, dy = e.clientY - lastY;
         dragDistance += Math.sqrt(dx * dx + dy * dy);
         lastX = e.clientX; lastY = e.clientY;
-
-        if (e.pointerType === 'touch') {
-            if (clickTimeout && dragDistance > 10) {
-                clearTimeout(clickTimeout); clickTimeout = null;
-                sendAction('mousedown', getCoords(lastX, lastY, e.button), e.pointerType);
-            }
-            const now = Date.now(); if (now - lastMoveTime > 20) { lastMoveTime = now; sendAction('mousemove', getCoords(e.clientX, e.clientY, touchLongPressTriggered ? 2 : e.button), e.pointerType); }
-        } else {
-            if (clickTimeout && dragDistance > 10) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('mousedown', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
-            const now = Date.now(); if (now - lastMoveTime > 30 && clickTimeout === null) { lastMoveTime = now; sendAction('mousemove', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
-        }
+        if (clickTimeout && dragDistance > 10) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('mousedown', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
+        const now = Date.now(); if (now - lastMoveTime > 24 && clickTimeout === null) { lastMoveTime = now; sendAction('mousemove', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
     });
 
     img.addEventListener('pointerup', e => {
-        if (!e.isPrimary || !isMouseDown) return;
+        if (!e.isPrimary || e.pointerType === 'touch' || !isMouseDown) return;
         isMouseDown = false; img.releasePointerCapture(e.pointerId);
-        if (e.pointerType === 'touch') {
-            if (clickTimeout) {
-                clearTimeout(clickTimeout); clickTimeout = null;
-                sendAction('click', getCoords(e.clientX, e.clientY, e.button), e.pointerType);
-            } else if (touchLongPressTriggered) {
-                sendAction('mouseup', getCoords(e.clientX, e.clientY, 2), e.pointerType);
-            } else {
-                sendAction('mouseup', getCoords(e.clientX, e.clientY, e.button), e.pointerType);
-            }
-        } else {
-            if (clickTimeout) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('click', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
-            else sendAction('mouseup', getCoords(e.clientX, e.clientY, e.button), e.pointerType);
-        }
+        if (clickTimeout) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('click', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
+        else sendAction('mouseup', getCoords(e.clientX, e.clientY, e.button), e.pointerType);
     });
 
     img.addEventListener('pointercancel', e => {
+        if (e.pointerType === 'touch') return;
         if (!isMouseDown) return; isMouseDown = false;
         if (clickTimeout) { clearTimeout(clickTimeout); clickTimeout = null; }
-        else {
-            if (e.pointerType === 'touch' && touchLongPressTriggered) {
-                sendAction('mouseup', getCoords(e.clientX, e.clientY, 2), e.pointerType);
-            } else {
-                sendAction('mouseup', getCoords(e.clientX, e.clientY, 0), e.pointerType);
-            }
-        }
+        else sendAction('mouseup', getCoords(e.clientX, e.clientY, 0), e.pointerType);
     });
 
-    let touchStartY = 0, accumulatedScroll = 0, scrollTimeout = null;
-    img.addEventListener('touchstart', e => { if (e.touches.length === 2) { if (typeof isDragging !== 'undefined' && isDragging) { isDragging = false; if (clickTimeout) clearTimeout(clickTimeout); sendAction('mouseup', getCoords(e.touches[0].clientX, e.touches[0].clientY, 0)); } touchStartY = (e.touches[0].clientY + e.touches[1].clientY) / 2; } }, { passive: false });
-    img.addEventListener('touchmove', e => { if (e.touches.length === 2) { e.preventDefault(); const currY = (e.touches[0].clientY + e.touches[1].clientY) / 2; const dy = currY - touchStartY; if (Math.abs(dy) > 5) { accumulatedScroll += (dy > 0 ? 120 : -120); touchStartY = currY; if (!scrollTimeout) { scrollTimeout = setTimeout(() => { fetch('/api/monitor/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'scroll', delta: accumulatedScroll, monitor: getMonitorIdx() }) }); accumulatedScroll = 0; scrollTimeout = null; }, 50); } } } }, { passive: false });
-    img.addEventListener('wheel', e => { e.preventDefault(); fetch('/api/monitor/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'scroll', delta: e.deltaY > 0 ? -120 : 120, monitor: getMonitorIdx() }) }); }, { passive: false });
+    const touchPoint = touch => ({ x: touch.clientX, y: touch.clientY });
+    const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+    let touchGesture = null;
+    let ignoreRemainingTouch = false;
+    let touchScrollRemainder = 0;
+    function beginTouchGesture(touches) {
+        const points = Array.from(touches, touchPoint);
+        if (points.length >= 2) {
+            const mid = midpoint(points[0], points[1]);
+            const previous = touchGesture;
+            touchGesture = {
+                mode: 'multi', start: mid, last: mid, moved: !!previous?.moved, zoomed: false,
+                startDistance: distance(points[0], points[1]), startZoom: zoomLevel,
+                startedAt: previous?.startedAt || Date.now()
+            };
+            ignoreRemainingTouch = false;
+        } else if (points.length === 1 && !ignoreRemainingTouch) {
+            const point = points[0];
+            touchGesture = { mode: 'single', start: point, last: point, moved: false, startedAt: Date.now() };
+        }
+    }
+    img.addEventListener('touchstart', event => {
+        event.preventDefault();
+        if (event.touches.length >= 2) {
+            beginTouchGesture(event.touches);
+        } else if (!touchGesture) {
+            beginTouchGesture(event.touches);
+        }
+    }, { passive: false });
+    img.addEventListener('touchmove', event => {
+        event.preventDefault();
+        if (!touchGesture) return;
+        const points = Array.from(event.touches, touchPoint);
+        if (points.length >= 2) {
+            if (touchGesture.mode !== 'multi') beginTouchGesture(event.touches);
+            const mid = midpoint(points[0], points[1]);
+            const gap = distance(points[0], points[1]);
+            const pinchDelta = Math.abs(gap - touchGesture.startDistance);
+            if (pinchDelta > 8) {
+                touchGesture.zoomed = true;
+                touchGesture.moved = true;
+                const rect = remoteViewport.getBoundingClientRect();
+                const anchor = { x: mid.x - rect.left, y: mid.y - rect.top };
+                setZoom(touchGesture.startZoom * gap / Math.max(1, touchGesture.startDistance), anchor);
+            } else if (!touchGesture.zoomed) {
+                const dx = mid.x - touchGesture.last.x, dy = mid.y - touchGesture.last.y;
+                if (Math.abs(dx) + Math.abs(dy) > 3) touchGesture.moved = true;
+                if (zoomLevel > 1.01 && touchGesture.moved) {
+                    remoteViewport.scrollLeft -= dx;
+                    remoteViewport.scrollTop -= dy;
+                } else if (Math.abs(dy) >= 5) {
+                    touchScrollRemainder += -dy;
+                    if (Math.abs(touchScrollRemainder) >= 24) {
+                        const delta = Math.trunc(touchScrollRemainder / 24) * 120;
+                        touchScrollRemainder -= Math.trunc(touchScrollRemainder / 24) * 24;
+                        sendAction('scroll', { delta }, 'touch');
+                    }
+                }
+            }
+            touchGesture.last = mid;
+            return;
+        }
+        if (points.length === 1 && touchGesture.mode === 'single') {
+            const point = points[0];
+            const dx = point.x - touchGesture.last.x, dy = point.y - touchGesture.last.y;
+            if (Math.hypot(point.x - touchGesture.start.x, point.y - touchGesture.start.y) > 8) touchGesture.moved = true;
+            touchGesture.last = point;
+            if (touchGesture.moved && Date.now() - lastMoveTime >= 20) {
+                lastMoveTime = Date.now();
+                sendAction('mousemove', getCoords(point.x, point.y), 'touch');
+            }
+        }
+    }, { passive: false });
+    img.addEventListener('touchend', event => {
+        event.preventDefault();
+        if (!touchGesture) return;
+        if (event.touches.length >= 2) return;
+        if (event.touches.length === 1 && touchGesture.mode === 'multi') {
+            ignoreRemainingTouch = true;
+            return;
+        }
+        const gesture = touchGesture;
+        touchGesture = null;
+        if (gesture.mode === 'multi') {
+            if (!gesture.moved && !gesture.zoomed && Date.now() - gesture.startedAt < 550) {
+                sendAction('click', { ...getCoords(gesture.last.x, gesture.last.y), button: 'left' }, 'touch');
+            }
+        } else if (!gesture.moved && Date.now() - gesture.startedAt < 650) {
+            sendAction('click', { ...getCoords(gesture.last.x, gesture.last.y), button: 'right' }, 'touch');
+        }
+        if (event.touches.length === 0) {
+            ignoreRemainingTouch = false;
+            touchScrollRemainder = 0;
+        }
+    }, { passive: false });
+    img.addEventListener('touchcancel', () => {
+        touchGesture = null;
+        ignoreRemainingTouch = true;
+        touchScrollRemainder = 0;
+    }, { passive: true });
+    img.addEventListener('wheel', e => {
+        e.preventDefault();
+        if (e.ctrlKey) {
+            setZoom(zoomLevel + (e.deltaY < 0 ? 0.15 : -0.15), { x: e.clientX - remoteViewport.getBoundingClientRect().left, y: e.clientY - remoteViewport.getBoundingClientRect().top });
+        } else sendAction('scroll', { delta: e.deltaY > 0 ? -120 : 120 });
+    }, { passive: false });
     img.addEventListener('contextmenu', e => e.preventDefault());
 
     function createDesktopInputBridge(input, send) {
         let composing = false, commitTimer = null, committed = '', skipLineInput = false, skipEmptyDelete = false;
+        let enterConsumedComposition = false;
+        const sticky = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+        const held = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+        const modifierForKey = { Control: 'ctrlKey', Alt: 'altKey', Shift: 'shiftKey', Meta: 'metaKey' };
+        const keyNames = { Esc: 'Escape', Spacebar: ' ' };
+        function flags(event = {}) {
+            return {
+                ctrlKey: !!(event.ctrlKey || sticky.ctrlKey || held.ctrlKey),
+                altKey: !!(event.altKey || sticky.altKey || held.altKey),
+                shiftKey: !!(event.shiftKey || sticky.shiftKey || held.shiftKey),
+                metaKey: !!(event.metaKey || sticky.metaKey || held.metaKey)
+            };
+        }
+        function updateModifier(event, down) {
+            const name = modifierForKey[event.key];
+            if (!name) return false;
+            held[name] = down;
+            if (event.cancelable) event.preventDefault();
+            return true;
+        }
+        function keyName(key) { return keyNames[key] || key; }
         function flush() {
             if (composing) return;
             const value = input.value.normalize('NFC');
@@ -512,23 +1177,51 @@
         function clear() { committed = ''; input.value = ''; }
         function enter(event) {
             if (event?.cancelable) event.preventDefault();
-            flush(); send('key', { key: 'Enter' }); clear();
+            flush(); send('key', { key: 'Enter', ...flags(event) }); clear();
             skipLineInput = true;
             setTimeout(() => { skipLineInput = false; }, 0);
         }
         function keydown(event) {
-            if (composing || event.isComposing || event.keyCode === 229 || event.key === 'Process' || event.key === 'Dead') return;
+            if (updateModifier(event, true)) return;
+            if (composing || event.isComposing || event.keyCode === 229 || event.key === 'Process' || event.key === 'Dead') {
+                if (event.key === 'Enter') enterConsumedComposition = true;
+                return;
+            }
+            enterConsumedComposition = false;
             if (event.key === 'Enter') { enter(event); return; }
             if (event.key === 'Backspace') {
-                if (input.value) return;
+                const modifiers = flags(event);
+                if (input.value && !Object.values(modifiers).some(Boolean)) return;
                 event.preventDefault();
-                send('key', { key: 'Backspace' }); skipEmptyDelete = true; return;
+                if (input.value) { flush(); clear(); }
+                send('key', { key: 'Backspace', ...modifiers }); skipEmptyDelete = true; return;
             }
-            const shortcut = event.ctrlKey || event.altKey || event.metaKey;
+            const altGraph = event.getModifierState?.('AltGraph') === true || event.key === 'AltGraph';
+            const modifiers = flags(event);
+            const shortcut = Object.values(modifiers).some(Boolean);
             if (!shortcut && Array.from(event.key).length === 1) return;
-            if (['Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(event.key)) return;
+            if (altGraph && Array.from(event.key).length === 1) return;
             event.preventDefault(); flush(); clear();
-            send('key', { key: event.key, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey });
+            send('key', { key: keyName(event.key), ...modifiers });
+        }
+        function keyup(event) {
+            updateModifier(event, false);
+            skipLineInput = skipEmptyDelete = false;
+        }
+        function setSticky(name, enabled) {
+            if (Object.hasOwn(sticky, name)) sticky[name] = !!enabled;
+        }
+        function press(key) {
+            if (key === 'Enter') {
+                flush(); send('key', { key: 'Enter', ...flags() }); clear();
+                return;
+            }
+            if (key === 'Backspace' && input.value) {
+                input.value = Array.from(input.value).slice(0, -1).join('');
+                flush();
+                return;
+            }
+            flush(); clear(); send('key', { key: keyName(key), ...flags() });
         }
         input.addEventListener('compositionstart', () => {
             composing = true;
@@ -542,6 +1235,12 @@
         input.addEventListener('beforeinput', event => {
             if (composing || event.isComposing) return;
             if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') {
+                if (enterConsumedComposition) {
+                    if (event.cancelable) event.preventDefault();
+                    enterConsumedComposition = false;
+                    skipLineInput = true;
+                    return;
+                }
                 if (skipLineInput) { if (event.cancelable) event.preventDefault(); return; }
                 enter(event); return;
             }
@@ -566,18 +1265,48 @@
             skipLineInput = skipEmptyDelete = false;
             flush();
         });
-        input.addEventListener('keyup', () => { skipLineInput = skipEmptyDelete = false; });
-        return { keydown, clear };
+        input.addEventListener('keyup', keyup);
+        return { keydown, keyup, clear, press, setSticky, flags, updateModifier };
     }
     const desktopInput = createDesktopInputBridge(hiddenInput, sendAction);
+    const remoteKeybar = document.getElementById('remote-keybar');
+    remoteKeybar.querySelectorAll('[data-remote-modifier]').forEach(button => {
+        button.addEventListener('pointerdown', event => event.preventDefault());
+        button.addEventListener('click', () => {
+            const name = button.dataset.remoteModifier;
+            const active = button.getAttribute('aria-pressed') !== 'true';
+            desktopInput.setSticky(name, active);
+            button.setAttribute('aria-pressed', String(active));
+            button.classList.toggle('active', active);
+            if (keyboardOpen) hiddenInput.focus();
+        });
+    });
+    remoteKeybar.querySelectorAll('[data-remote-key]').forEach(button => {
+        button.addEventListener('pointerdown', event => event.preventDefault());
+        button.addEventListener('click', () => {
+            desktopInput.press(button.dataset.remoteKey);
+            if (keyboardOpen) hiddenInput.focus();
+        });
+    });
     document.addEventListener('keydown', event => {
+        if (document.getElementById('rdp-log-modal').style.display !== 'none' || document.getElementById('rdp-settings-modal').style.display !== 'none') return;
         if (document.activeElement === hiddenInput) { desktopInput.keydown(event); return; }
         const target = document.activeElement;
         if (target && (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName) || target.isContentEditable)) return;
-        if (event.isComposing || event.keyCode === 229 || ['Process', 'Dead', 'Unidentified', 'Control', 'Alt', 'Shift', 'Meta', 'AltGraph'].includes(event.key)) return;
+        if (desktopInput.updateModifier(event, true)) return;
+        if (event.isComposing || event.keyCode === 229 || ['Process', 'Dead', 'Unidentified', 'AltGraph'].includes(event.key)) return;
+        const modifiers = desktopInput.flags(event);
+        const shortcut = Object.values(modifiers).some(Boolean);
+        const altGraph = event.getModifierState?.('AltGraph') === true || event.key === 'AltGraph';
+        if (Array.from(event.key).length === 1 && (!shortcut || altGraph)) {
+            event.preventDefault();
+            sendAction('text', { text: event.key });
+            return;
+        }
         event.preventDefault();
-        sendAction('key', { key: event.key, ctrlKey: event.ctrlKey, altKey: event.altKey, shiftKey: event.shiftKey, metaKey: event.metaKey });
+        sendAction('key', { key: event.key === 'Enter' ? 'Enter' : (event.key === ' ' ? 'space' : event.key), ...modifiers });
     });
+    document.addEventListener('keyup', event => desktopInput.keyup(event));
 
     const toolbar = document.getElementById('floating-toolbar');
     const dragHandle = document.getElementById('drag-handle');
@@ -622,24 +1351,26 @@
         }
     }
 
-    async function populateMonitorList() {
-        return fetch('/api/monitor/list').then(r => r.json()).then(data => {
+    async function populateMonitorList(preferredCreatedSession) {
+        try {
+            const data = await remoteJson('/api/monitor/list?backend=' + encodeURIComponent(document.getElementById('setting-backend').value || 'auto'));
             const select = document.getElementById('setting-monitor');
-            const saved = JSON.parse(localStorage.getItem(RDP_STORAGE_KEY) || '{}');
-            const currKey = saved.monitorKey || '';
-            select.innerHTML = '';
-
-            if (!Array.isArray(data)) return;
+            let saved = {};
+            try { saved = JSON.parse(localStorage.getItem(RDP_STORAGE_KEY) || '{}'); } catch (_) {}
+            const currKey = preferredCreatedSession ? 'created:' + preferredCreatedSession : select.options[select.selectedIndex]?.dataset.key || saved.monitorKey || '';
+            if (!Array.isArray(data)) throw new Error(remoteText('Could not load desktop sessions.'));
+            select.replaceChildren();
 
             data.forEach((m, i) => {
                 const opt = document.createElement('option');
-                const key = (m.session_id !== null && m.session_id !== undefined)
+                const key = m.desktop_session ? 'created:' + m.desktop_session : (m.session_id !== null && m.session_id !== undefined)
                     ? `session:${m.session_id}:monitor:${m.monitor !== undefined ? m.monitor : 1}`
                     : `local:${m.monitor !== undefined ? m.monitor : (i + 1)}`;
                 opt.value = key;
-                opt.innerText = m.label || `Display ${i + 1}`;
+                opt.textContent = m.label || `Display ${i + 1}`;
                 opt.dataset.key = key;
                 opt.dataset.sessionId = m.session_id !== null && m.session_id !== undefined ? String(m.session_id) : '';
+                opt.dataset.desktopSession = typeof m.desktop_session === 'string' ? m.desktop_session : '';
                 opt.dataset.monitorIdx = m.monitor !== undefined ? String(m.monitor) : '1';
                 opt.dataset.type = m.type || 'local';
                 if (key === currKey) opt.selected = true;
@@ -648,23 +1379,37 @@
 
             if (select.options.length > 0 && select.selectedIndex < 0)
                 select.selectedIndex = 0;
-        }).catch(() => {});
+            updateStartupLogButton();
+            return !preferredCreatedSession || select.options[select.selectedIndex]?.dataset.desktopSession === preferredCreatedSession;
+        } catch (error) {
+            document.getElementById('rdp-settings-status').textContent = error.message;
+            return false;
+        }
+    }
+
+    async function loadCreatedSessions() {
+        try {
+            const snapshots = await remoteJson('/api/rdp/sessions');
+            if (!Array.isArray(snapshots)) return;
+            snapshots.filter(snapshot => snapshot.created && typeof snapshot.id === 'string').forEach(snapshot => {
+                if (!lastCreatedSession) lastCreatedSession = snapshot.id;
+                rememberSession(snapshot);
+            });
+            updateStartupLogButton();
+        } catch (error) {
+            document.getElementById('rdp-session-status').textContent = error.message;
+        }
     }
 
     function toggleSettingsModalRDP() {
         const modal = document.getElementById('rdp-settings-modal');
         modal.style.display = (modal.style.display === 'none' ? 'flex' : 'none');
         if (modal.style.display === 'flex') {
+            loadRemoteControls().catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; });
             populateMonitorList();
+            loadCreatedSessions();
         }
     }
-    
-    // Auto-fetch monitors on load
-    populateMonitorList();
-    const monitorSelect = document.getElementById('setting-monitor');
-    monitorSelect.addEventListener('change', updateRDPConfig);
-    monitorSelect.addEventListener('input', updateRDPConfig);
-
     function toggleTutorialModal() {
         const modal = document.getElementById('tutorial-modal');
         modal.style.display = (modal.style.display === "block") ? "none" : "block";
@@ -683,10 +1428,7 @@
         if (document.fullscreenElement && hiddenInput.parentNode !== document.fullscreenElement) {
             document.fullscreenElement.appendChild(hiddenInput);
         }
-        // Small delay to let readonly removal take effect before focus
-        setTimeout(() => {
-            hiddenInput.focus();
-        }, 50);
+        hiddenInput.focus({ preventScroll: true });
         keyboardBtn.style.backgroundColor = '#dc3545'; // Red = active
         keyboardBtn.innerHTML = '<i class="fas fa-keyboard"></i>';
     }
@@ -734,15 +1476,16 @@
         });
     }
 
-    // Prevent keyboard from reopening when touching the interaction layer
-    // The original pointerdown handler already calls e.preventDefault(),
-    // but we also explicitly blur hiddenInput if keyboard isn't intentionally open
-    const origPointerDown = img.onpointerdown;
     img.addEventListener('pointerdown', (e) => {
-        if (!keyboardOpen) {
+        if (!keyboardOpen && e.pointerType === 'touch') {
             hiddenInput.blur();
+        } else if (e.pointerType !== 'touch' && !window.matchMedia?.('(pointer: coarse)').matches) {
+            // Desktop IMEs need a real editable target. Focusing the hidden
+            // textarea preserves composition and dead keys on hardware input.
+            hiddenInput.removeAttribute('readonly');
+            hiddenInput.focus({ preventScroll: true });
         }
-    }, true); // Use capture phase to run before existing handler
+    }, true);
 
 
     // ─── Clipboard Sync ──────────────────────────────────────────────────
@@ -774,6 +1517,7 @@
     }
 
     document.addEventListener('paste', (e) => {
+        if (document.getElementById('rdp-log-modal').style.display !== 'none' || document.getElementById('rdp-settings-modal').style.display !== 'none') return;
         if (!clipC2S) return;
         const text = e.clipboardData?.getData('text/plain') || '';
         if (!text) return;
@@ -781,6 +1525,7 @@
     });
 
     document.addEventListener('copy', () => {
+        if (document.getElementById('rdp-log-modal').style.display !== 'none' || document.getElementById('rdp-settings-modal').style.display !== 'none') return;
         if (!clipC2S) return;
         setTimeout(async () => {
             try {
@@ -791,8 +1536,20 @@
     });
 
     loadRDPConfig();
-    populateMonitorList().then(() => {
-        startWebSocketRDP(getCurrentCfg()).catch((e) => console.error(e));
+    applyRemoteControls(remoteControls);
+    loadRemoteControls(true).catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; }).then(() => populateMonitorList()).then(() => startWebSocketRDP(getCurrentCfg())).catch(error => console.error(error));
+    remoteJson('/api/rdp/capabilities').then(value => {
+        document.getElementById('rdp-session-controls').hidden = value.platform !== 'linux';
+        if (value.platform === 'linux') loadCreatedSessions();
+    }).catch(() => {});
+    window.addEventListener('pagehide', () => {
+        leavingRemote = true;
+        rdpRunning = false;
+        rdpSwitchToken++;
+        closeStartupLog();
+        if (wsConn) wsConn.close();
+        if (clipS2CTimer) clearInterval(clipS2CTimer);
+        stopAudio();
     });
     startClipS2C();
 </script>

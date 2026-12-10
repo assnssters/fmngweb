@@ -58,7 +58,14 @@ async function main() {
         assert.equal(css.status, 200);
         assert.match(css.headers.get('content-type'), /text\/css/);
         assert.ok((await css.text()).startsWith(':root'));
+        const preferences = await fetch(base + '/static/settings.js');
+        assert.equal(preferences.status, 200, 'embedded settings script');
+        assert.match(preferences.headers.get('content-type'), /javascript/);
+        assert.match(await preferences.text(), /WinMNGSettings/);
         assert.equal((await fetch(base + '/static/not-a-file')).status, 404);
+        const protectedSettings = await fetch(base + '/settings', { redirect: 'manual' });
+        assert.ok([302, 303].includes(protectedSettings.status), 'settings require authentication');
+        assert.equal((await fetch(base + '/api/processes?offset=0&limit=3', { redirect: 'manual' })).status, 401, 'process windows require authentication');
         const auth = await fetch(base + '/login', {
             method: 'POST', redirect: 'manual',
             headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -66,7 +73,7 @@ async function main() {
         });
         assert.ok([302, 303].includes(auth.status), `login redirect: ${auth.status}`);
         const cookie = auth.headers.get('set-cookie').split(';')[0];
-        for (const route of ['/', '/file_manager', '/shell', '/monitor', '/app_modules']) {
+        for (const route of ['/', '/file_manager', '/shell', '/monitor', '/app_modules', '/settings']) {
             const response = await fetch(base + route, { headers: { cookie } });
             assert.equal(response.status, 200, route);
             assert.ok(!(await response.text()).includes('{%'), route);
@@ -79,6 +86,36 @@ async function main() {
             });
             assert.equal(response.status, 200, route);
             return response.json();
+        }
+        function processWindow(value, requestedOffset, requestedLimit) {
+            assert.equal(value.status, 'ok');
+            assert.ok(Array.isArray(value.processes));
+            assert.equal(value.limit, requestedLimit);
+            assert.ok(Number.isInteger(value.total) && value.total >= 0);
+            assert.ok(value.total_all >= value.total);
+            assert.equal(value.offset, Math.min(requestedOffset, Math.max(0, value.total - requestedLimit)));
+            assert.equal(value.window_start, Math.max(0, value.offset - requestedLimit));
+            assert.equal(value.processes.length, Math.min(value.total, value.offset + requestedLimit * 2) - value.window_start);
+            assert.ok(value.processes.length <= requestedLimit * 3, 'only visible block and equal top/bottom buffers are transferred');
+            const pids = value.processes.map(row => row.pid);
+            assert.deepEqual(pids, pids.toSorted((a, b) => a - b), 'PID sort is performed on the server');
+        }
+        const firstProcesses = await api('/api/processes?offset=0&limit=3&sort=pid&order=asc');
+        processWindow(firstProcesses, 0, 3);
+        const nextProcesses = await api('/api/processes?offset=3&limit=3&sort=pid&order=asc');
+        processWindow(nextProcesses, 3, 3);
+        if (firstProcesses.sampled_at === nextProcesses.sampled_at) {
+            assert.deepEqual(nextProcesses.processes.slice(0, firstProcesses.processes.length), firstProcesses.processes, 'neighboring windows share the same sorted snapshot');
+        }
+        const lastProcesses = await api('/api/processes?offset=18446744073709551615&limit=3&sort=pid&order=asc');
+        processWindow(lastProcesses, Number.MAX_SAFE_INTEGER, 3);
+        const boundedProcesses = await api('/api/processes?limit=999999&sort=pid&order=asc');
+        processWindow(boundedProcesses, 0, 128);
+        const absentProcesses = await api('/api/processes?q=winmng-smoke-no-such-process-729251&sort=pid&order=asc');
+        processWindow(absentProcesses, 0, 20);
+        assert.equal(absentProcesses.total, 0, 'server applies process search before pagination');
+        for (const query of ['sort=unknown', 'offset=-1', 'q=' + 'a'.repeat(257)]) {
+            assert.equal((await fetch(base + '/api/processes?' + query, { headers: { cookie } })).status, 400, 'invalid process query is rejected');
         }
         const fixture = {
             id: 'smoke_module', name: 'Smoke module', version: '1.0.0',
@@ -112,7 +149,7 @@ async function main() {
         const frame = await fetch(base + '/app_modules/smoke_module/gui_frame', { headers: { cookie } });
         assert.equal(frame.status, 200, 'inline module GUI frame');
         assert.match(await frame.text(), /Inline module UI/);
-        console.log('Standalone binary: embedded pages/CSS, home config, JSON module UI, action and authentication passed.');
+        console.log('Standalone binary: embedded pages/CSS/settings, bounded process windows/search/sort, home config, JSON module UI, action and authentication passed.');
     } catch (error) {
         console.error(output);
         throw error;

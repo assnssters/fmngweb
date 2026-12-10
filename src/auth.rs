@@ -8,11 +8,41 @@ use axum::{
 use serde::Deserialize;
 use std::{
     collections::HashMap,
+    io::{self, IsTerminal, Write},
     net::{IpAddr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+
+/// Prompt for a first-run password when the process has an interactive
+/// terminal. This is intentionally opt-in: Windows services and other
+/// non-interactive launches return a clear error instead of hanging on stdin.
+#[allow(dead_code)]
+pub fn setup_password_interactive(root: &Path) -> Result<bool, Box<dyn std::error::Error>> {
+    if root.join("pass.hash").try_exists()? {
+        return Ok(false);
+    }
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err("No password is configured. Start with an interactive terminal or open the web setup page.".into());
+    }
+    let mut first = String::new();
+    let mut confirm = String::new();
+    eprint!("Create WinMNG password (at least 8 characters): ");
+    io::stderr().flush()?;
+    io::stdin().read_line(&mut first)?;
+    eprint!("Confirm password: ");
+    io::stderr().flush()?;
+    io::stdin().read_line(&mut confirm)?;
+    let first = first.trim_end_matches(['\r', '\n']);
+    let confirm = confirm.trim_end_matches(['\r', '\n']);
+    if first != confirm {
+        return Err("Passwords do not match".into());
+    }
+    save_password_once(root, first)
+        .map(|_| true)
+        .map_err(|error| error.into())
+}
 use subtle::ConstantTimeEq;
 
 const TTL: Duration = Duration::from_secs(12 * 60 * 60);
@@ -20,7 +50,8 @@ const SESSION_CAP: usize = 1024;
 const COOKIE: &str = "winmng_session";
 
 pub struct AuthState {
-    hash: String,
+    hash: Mutex<Option<String>>,
+    setup_lock: Arc<tokio::sync::Mutex<()>>,
     sessions: Mutex<HashMap<String, Instant>>,
     attempts: Mutex<HashMap<IpAddr, (Instant, u32)>>,
     crypto: Arc<tokio::sync::Semaphore>,
@@ -28,20 +59,20 @@ pub struct AuthState {
 impl AuthState {
     pub fn new(root: &Path) -> Result<Self, Box<dyn std::error::Error>> {
         let path = root.join("pass.hash");
-        let hash = std::fs::read_to_string(path)
-            .map_err(|e| {
-                std::io::Error::new(
-                    e.kind(),
-                    format!("{e}; configure a password with winmng --setpass PASSWORD"),
-                )
-            })?
-            .trim()
-            .to_string();
-        if !hash.starts_with("scrypt:") && !hash.starts_with("pbkdf2:sha256:") {
-            return Err("Unsupported password format. Use --setpass to configure it.".into());
-        }
+        let hash = match std::fs::read_to_string(path) {
+            Ok(hash) => {
+                let hash = hash.trim().to_string();
+                if !hash.starts_with("scrypt:") && !hash.starts_with("pbkdf2:sha256:") {
+                    return Err("Unsupported password hash format".into());
+                }
+                Some(hash)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.into()),
+        };
         Ok(Self {
-            hash,
+            hash: Mutex::new(hash),
+            setup_lock: Arc::new(tokio::sync::Mutex::new(())),
             sessions: Mutex::new(HashMap::new()),
             attempts: Mutex::new(HashMap::new()),
             crypto: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -72,6 +103,10 @@ impl AuthState {
         let item = attempts.entry(ip).or_insert((now, 0));
         item.1 += 1;
         item.1 <= 10
+    }
+
+    fn password_configured(&self) -> bool {
+        self.hash.lock().is_ok_and(|hash| hash.is_some())
     }
 }
 
@@ -133,12 +168,17 @@ pub async fn login_page(
     crate::render(
         &s,
         "login.html",
-        minijinja::context! {messages=>Vec::<String>::new()},
+        minijinja::context! {
+            messages=>Vec::<String>::new(),
+            setup_required=>!s.auth.password_configured(),
+        },
     )
 }
 #[derive(Deserialize)]
 pub struct LoginForm {
     password: String,
+    #[serde(default)]
+    confirm_password: String,
 }
 pub async fn login(
     State(s): State<AppState>,
@@ -158,13 +198,90 @@ pub async fn login(
             "Too many login attempts; retry after one minute".into(),
         ));
     }
+    let configured_hash = s.auth.hash.lock().unwrap().clone();
+    let Some(hash) = configured_hash else {
+        if form.password.chars().count() < 8 {
+            return crate::render(
+                &s,
+                "login.html",
+                minijinja::context! {
+                    messages=>vec!["Use a password with at least 8 characters."],
+                    setup_required=>true,
+                },
+            )
+            .map(IntoResponse::into_response);
+        }
+        if form.password != form.confirm_password {
+            return crate::render(
+                &s,
+                "login.html",
+                minijinja::context! {
+                    messages=>vec!["Passwords do not match."],
+                    setup_required=>true,
+                },
+            )
+            .map(IntoResponse::into_response);
+        }
+        let _setup = s.auth.setup_lock.lock().await;
+        if s.auth.password_configured() {
+            return crate::render(
+                &s,
+                "login.html",
+                minijinja::context! {
+                    messages=>vec!["Password setup already completed. Sign in."],
+                    setup_required=>false,
+                },
+            )
+            .map(IntoResponse::into_response);
+        }
+        let root = s.root.clone();
+        let password = form.password.clone();
+        let save_permit = s.auth.crypto.clone().try_acquire_owned().map_err(|_| {
+            ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Password setup busy; retry shortly".into(),
+            )
+        })?;
+        let result = tokio::task::spawn_blocking(move || {
+            let _permit = save_permit;
+            save_password_once(&root, &password)
+        })
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Password setup failed".into(),
+            )
+        })?;
+        match result {
+            Ok(hash) => *s.auth.hash.lock().unwrap() = Some(hash),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return crate::render(
+                    &s,
+                    "login.html",
+                    minijinja::context! {
+                        messages=>vec!["Password setup already completed. Sign in."],
+                        setup_required=>false,
+                    },
+                )
+                .map(IntoResponse::into_response);
+            }
+            Err(_) => {
+                return Err(ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Unable to save password. Check the data directory permissions.".into(),
+                ));
+            }
+        }
+        drop(_setup);
+        return create_session(&s, ip);
+    };
     let permit = s.auth.crypto.clone().try_acquire_owned().map_err(|_| {
         ApiError(
             StatusCode::TOO_MANY_REQUESTS,
             "Login busy; retry shortly".into(),
         )
     })?;
-    let hash = s.auth.hash.clone();
     let valid = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         verify(&hash, &form.password)
@@ -175,10 +292,18 @@ pub async fn login(
         return crate::render(
             &s,
             "login.html",
-            minijinja::context! {messages=>vec!["Mật khẩu không đúng!"]},
+            minijinja::context! {
+                messages=>vec!["Incorrect password."],
+                setup_required=>false,
+            },
         )
         .map(IntoResponse::into_response);
     }
+    s.auth.attempts.lock().unwrap().remove(&ip);
+    create_session(&s, ip)
+}
+
+fn create_session(s: &AppState, ip: IpAddr) -> Result<Response, ApiError> {
     s.auth.attempts.lock().unwrap().remove(&ip);
     let token = crate::random_id();
     {
@@ -295,6 +420,47 @@ pub fn save_password(root: &Path, password: &str) -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// Hash a first-run password and atomically install it without replacing an
+/// existing password. The returned value is the hash, never the plaintext.
+fn save_password_once(root: &Path, password: &str) -> std::io::Result<String> {
+    if password.chars().count() < 8 || password.len() > 4096 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Password must contain 8–4096 characters",
+        ));
+    }
+    let salt = crate::random_id()[..16].to_string();
+    let mut output = [0u8; 64];
+    let params =
+        scrypt::Params::new(15, 8, 1, 64).map_err(|e| std::io::Error::other(e.to_string()))?;
+    scrypt::scrypt(password.as_bytes(), salt.as_bytes(), &params, &mut output)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let hash = format!("scrypt:32768:8:1${salt}${}", crate::hex(&output));
+    let temp = root.join(format!(".pass-{}.tmp", &crate::random_id()[..16]));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let write_result = (|| {
+        let mut file = options.open(&temp)?;
+        use std::io::Write;
+        file.write_all(hash.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::hard_link(&temp, root.join("pass.hash"))?;
+        std::fs::remove_file(&temp)?;
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    Ok(hash)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,7 +486,8 @@ mod tests {
     #[test]
     fn cookies_expire_and_logout_removes_server_session() {
         let auth = AuthState {
-            hash: String::new(),
+            hash: Mutex::new(Some(String::new())),
+            setup_lock: Arc::new(tokio::sync::Mutex::new(())),
             sessions: Mutex::new(HashMap::new()),
             attempts: Mutex::new(HashMap::new()),
             crypto: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -342,6 +509,25 @@ mod tests {
             .insert("abc".into(), Instant::now() - TTL);
         assert!(!auth.valid(&headers));
         assert!(auth.sessions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_password_allows_first_run_and_setup_does_not_overwrite() {
+        let root = std::env::temp_dir().join(format!("winmng-auth-{}", crate::random_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let auth = AuthState::new(&root).unwrap();
+        assert!(!auth.password_configured());
+        let hash = save_password_once(&root, "correct-horse-battery").unwrap();
+        assert!(verify(&hash, "correct-horse-battery"));
+        assert!(std::fs::read_to_string(root.join("pass.hash")).is_ok());
+        assert!(AuthState::new(&root).unwrap().password_configured());
+        assert_eq!(
+            save_password_once(&root, "another-correct-password")
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn websocket_and_post_origin_validation() {

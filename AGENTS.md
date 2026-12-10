@@ -37,17 +37,18 @@
 - Cổng mặc định manager là 8765, relay là 8766 và vẫn cho phép cấu hình/CLI
   ghi đè. Xoá `~/.winmng/winmng.log` khi khởi động; lỗi bind cổng và lỗi nặng
   phải vừa ghi log vừa in thẳng terminal.
-- Người dùng yêu cầu lượt này không compile/test cục bộ vì thiết bị ít RAM;
-  chỉ commit/push để GitHub Actions build, không tự chạy các lệnh kiểm tra.
+- Yêu cầu mới nhất (2026-12-09): cài công cụ Rust, build và chạy cục bộ sau
+  khi sửa. Yêu cầu này thay thế hạn chế không compile/test cục bộ trước đây;
+  dùng dữ liệu tạm khi kiểm tra và không đổi dữ liệu thật.
 
 ## Quy trình làm việc
 
 1. Đọc `UPDATE.md` và phần liên quan trong mã trước khi sửa; kiểm tra thay đổi chưa commit và tránh ghi đè việc của agent khác.
 2. Chia việc theo vùng file tách biệt khi có nhiều agent. Trước build cuối, hợp nhất thay đổi và kiểm tra chúng cùng hoạt động.
 3. Thông thường các lệnh kiểm tra Rust/client bên dưới được dùng trên máy build.
-   Tuy nhiên, yêu cầu mới nhất là không chạy compile/test/check cục bộ trên
-   thiết bị hiện tại; đẩy code để GitHub Actions build. Không báo kiểm tra đã
-   đạt khi chưa có kết quả từ CI. Sửa HTML/CSS phải build lại binary mới áp dụng.
+   Yêu cầu mới nhất cho phép compile/test/check cục bộ và yêu cầu build, chạy
+   bản đã sửa. Chỉ báo các kiểm tra đã thực sự hoàn tất; phân biệt kết quả
+   cục bộ với CI. Sửa HTML/CSS phải build lại binary mới áp dụng.
 4. Cập nhật `UPDATE.md` khi hoàn tất thay đổi có ý nghĩa: tính năng/lỗi, file/vùng liên quan, kiểm chứng và giới hạn còn lại. Không ghi thông tin bí mật hoặc giá trị token/mật khẩu.
 5. Khi được yêu cầu build, tạo và kiểm tra binary chạy được trước khi dọn `target/`. Nếu yêu cầu giữ binary gọn ở thư mục dự án, chép `target/release/winmng` ra `./winmng` rồi mới chạy `cargo clean`.
 6. Chỉ dọn output/cache được sinh ra (`target/`, cache, build cũ). Không xoá HTML/client, `static/`, `modules/`, file dữ liệu, cấu hình người dùng hoặc file cần cho lúc chạy.

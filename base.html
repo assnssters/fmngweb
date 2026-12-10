@@ -1,33 +1,22 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}Quản lý VPS{% endblock %}</title>
+    <title>{% block title %}Server Manager{% endblock %}</title>
     <!-- FontAwesome icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-    <script>
-        // Apply theme early to prevent blink
-        if (localStorage.getItem('theme') === 'dark') {
-            document.documentElement.classList.add('dark-theme');
-        }
-    </script>
+    <script src="{{ url_for('static', filename='settings.js') }}"></script>
 </head>
 <body class="index-body">
-<script>
-    if (localStorage.getItem('theme') === 'dark') {
-        document.body.classList.add('dark-theme');
-    }
-</script>
-
 <nav class="navbar" id="topNav">
     <div class="nav-left">
         <button class="menu-btn" onclick="toggleDrawer()" title="Menu"><i class="fas fa-bars"></i></button>
         <span class="nav-brand">Server Manager</span>
     </div>
     <div class="nav-settings">
-        <a href="javascript:void(0)" onclick="toggleSettingsModal()" title="Cài đặt hệ thống"><i class="fas fa-cog"></i></a>
+        <a href="/settings" title="Settings" data-i18n-title="nav.settings" aria-label="Settings" data-i18n-aria-label="nav.settings"><i class="fas fa-cog"></i></a>
     </div>
 </nav>
 
@@ -39,11 +28,12 @@
         <button class="close-btn" onclick="toggleDrawer()"><i class="fas fa-times"></i></button>
     </div>
     <ul class="drawer-links">
-        <li><a href="/"><i class="fas fa-server"></i> System Monitor</a></li>
-        <li><a href="/shell"><i class="fas fa-terminal"></i> Console</a></li>
-        <li><a href="/file_manager"><i class="fas fa-folder-open"></i> Files Manager</a></li>
-        <li><a href="/monitor"><i class="fas fa-desktop"></i> Remote Desktop</a></li>
-        <li><a href="/app_modules"><i class="fas fa-puzzle-piece"></i> App Modules</a></li>
+        <li><a href="/"><i class="fas fa-server"></i> <span data-i18n="nav.monitor">Task Manager</span></a></li>
+        <li><a href="/shell"><i class="fas fa-terminal"></i> <span data-i18n="nav.console">Console</span></a></li>
+        <li><a href="/file_manager"><i class="fas fa-folder-open"></i> <span data-i18n="nav.files">File Manager</span></a></li>
+        <li><a href="/monitor"><i class="fas fa-desktop"></i> <span data-i18n="nav.desktop">Remote Desktop</span></a></li>
+        <li><a href="/app_modules"><i class="fas fa-puzzle-piece"></i> <span data-i18n="nav.modules">App Modules</span></a></li>
+        <li><a href="/settings"><i class="fas fa-cog"></i> <span data-i18n="nav.settings">Settings</span></a></li>
     </ul>
 </div>
 
@@ -51,14 +41,15 @@
 <div id="settings-modal" class="modal">
     <div class="modal-content">
         <span class="close" onclick="toggleSettingsModal()">&times;</span>
-        <h2 style="margin-top: 0;"><i class="fas fa-cogs"></i> Cài đặt</h2>
+        <h2 style="margin-top: 0;"><i class="fas fa-cogs"></i> <span data-i18n="nav.settings">Settings</span></h2>
         <div class="setting-item">
-            <label style="display:block; margin-bottom:10px; font-weight:bold;">Giao diện Web</label>
-            <button class="theme-btn" onclick="toggleTheme()"><i class="fas fa-adjust"></i> Chuyển đổi Sáng / Tối</button>
+            <label style="display:block; margin-bottom:10px; font-weight:bold;" data-i18n="settings.appearance">Appearance</label>
+            <button class="theme-btn" onclick="toggleTheme()"><i class="fas fa-adjust"></i> <span data-i18n="settings.toggleTheme">Toggle light / dark</span></button>
+            <a href="/settings" class="settings-page-link" data-i18n="settings.all">All settings</a>
         </div>
         <hr style="border:0; border-top:1px solid var(--card-border); margin:20px 0;">
         <div class="setting-item">
-            <a href="/logout" class="logout-btn-nav"><i class="fas fa-sign-out-alt"></i> Đăng xuất tài khoản</a>
+            <a href="/logout" class="logout-btn-nav"><i class="fas fa-sign-out-alt"></i> <span data-i18n="nav.logout">Sign out</span></a>
         </div>
     </div>
 </div>
@@ -82,18 +73,16 @@
     }
     
     function toggleTheme() {
-        document.body.classList.toggle('dark-theme');
-        const isDark = document.body.classList.contains('dark-theme');
-        localStorage.setItem('theme', isDark ? 'dark' : 'light');
+        const isDark = document.documentElement.classList.contains('dark-theme');
+        window.WinMNGSettings.setTheme(isDark ? 'light' : 'dark');
     }
     
-    // Đóng modal nếu click ra ngoài
-    window.onclick = function(event) {
+    window.addEventListener('click', function(event) {
         const modal = document.getElementById('settings-modal');
         if (event.target == modal) {
             modal.style.display = "none";
         }
-    }
+    });
 </script>
 
 </body>

@@ -1,5 +1,6 @@
 /target/
 /winmng
+/winmnt
 /winmng.exe
 /artifacts/
 *.log

@@ -4,7 +4,7 @@
 //! files. `--root` selects writable data, while these source files remain the
 //! canonical editable client assets and are included again on the next build.
 
-/// The eight templates used by the manager's MiniJinja environment.
+/// The templates used by the manager's MiniJinja environment.
 pub const TEMPLATES: &[(&str, &str)] = &[
     ("base.html", include_str!("../base.html")),
     ("login.html", include_str!("../login.html")),
@@ -12,6 +12,7 @@ pub const TEMPLATES: &[(&str, &str)] = &[
     ("file_manager.html", include_str!("../file_manager.html")),
     ("shell.html", include_str!("../shell.html")),
     ("monitor.html", include_str!("../monitor.html")),
+    ("settings.html", include_str!("../settings.html")),
     ("app_modules.html", include_str!("../app_modules.html")),
     (
         "app_module_detail.html",
@@ -28,10 +29,17 @@ pub const TEMPLATES: &[(&str, &str)] = &[
 pub fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
     let path = path.strip_prefix('/').unwrap_or(path);
     let path = path.strip_prefix("static/").unwrap_or(path);
-    (path == "style.css").then_some((
-        "text/css; charset=utf-8",
-        include_bytes!("../static/style.css") as &'static [u8],
-    ))
+    match path {
+        "style.css" => Some((
+            "text/css; charset=utf-8",
+            include_bytes!("../static/style.css") as &'static [u8],
+        )),
+        "settings.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/settings.js") as &'static [u8],
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -40,7 +48,7 @@ mod tests {
 
     #[test]
     fn all_templates_are_embedded_and_named() {
-        assert_eq!(TEMPLATES.len(), 8);
+        assert_eq!(TEMPLATES.len(), 9);
         for (name, source) in TEMPLATES {
             assert!(name.ends_with(".html"));
             assert!(!source.is_empty(), "embedded template {name} is empty");
@@ -56,5 +64,14 @@ mod tests {
         assert!(static_asset("../style.css").is_none());
         assert!(static_asset("static/../style.css").is_none());
         assert!(static_asset("/static/unknown.css").is_none());
+    }
+
+    #[test]
+    fn settings_script_is_embedded() {
+        let (mime, bytes) = static_asset("/static/settings.js").unwrap();
+        assert_eq!(mime, "text/javascript; charset=utf-8");
+        assert!(!bytes.is_empty());
+        assert_eq!(static_asset("settings.js"), Some((mime, bytes)));
+        assert!(static_asset("../settings.js").is_none());
     }
 }

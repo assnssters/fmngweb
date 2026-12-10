@@ -1,11 +1,12 @@
 //! Native desktop streaming. The browser receives little-endian x/y/w/h plus
 //! JPEG damage rectangles. No Python, C++ helper process, or image framework.
+use crate::config;
 use crate::{ApiError, AppState};
 use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{
-        Query, State, WebSocketUpgrade,
+        Path as RoutePath, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
@@ -22,6 +23,15 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+#[cfg(not(windows))]
+#[path = "remote_gpu.rs"]
+mod remote_gpu;
+#[cfg(not(windows))]
+#[path = "remote_linux.rs"]
+mod remote_linux;
+#[cfg(not(windows))]
+#[path = "remote_session.rs"]
+mod remote_session;
 const MAX_CAPTURE_PIXELS: u64 = 8_388_608;
 const MAX_JPEG_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 4096;
@@ -55,9 +65,23 @@ pub struct RemoteState {
     audio_streams: Arc<Semaphore>,
     client: reqwest::Client,
     stream_client: reqwest::Client,
+    pub desktop_config: Mutex<config::RemoteDesktopConfig>,
+    settings_write: Mutex<()>,
+    #[cfg(not(windows))]
+    sessions: remote_session::Manager,
 }
 impl RemoteState {
-    pub fn new(_: &Path) -> Self {
+    pub fn new(root: &Path) -> Self {
+        let desktop_config = crate::config::load(root)
+            .map(|c| c.remote_desktop)
+            .unwrap_or_default();
+        Self::with_config(desktop_config)
+    }
+    pub fn new_with_config(root: &Path, desktop_config: config::RemoteDesktopConfig) -> Self {
+        let _ = root;
+        Self::with_config(desktop_config)
+    }
+    fn with_config(desktop_config: config::RemoteDesktopConfig) -> Self {
         Self {
             selected: Mutex::new(HashMap::new()),
             tokens: Mutex::new(HashMap::new()),
@@ -77,6 +101,10 @@ impl RemoteState {
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .expect("Streaming HTTP client"),
+            desktop_config: Mutex::new(desktop_config),
+            settings_write: Mutex::new(()),
+            #[cfg(not(windows))]
+            sessions: remote_session::Manager::new(),
         }
     }
 }
@@ -90,6 +118,19 @@ pub fn router() -> Router<AppState> {
         .route("/api/clipboard", get(clipboard_get).post(clipboard_set))
         .route("/api/audio/stream", get(audio))
         .route("/api/monitor/audio", get(audio))
+        .route(
+            "/api/rdp/settings",
+            get(rdp_settings).put(update_rdp_settings),
+        )
+        .route("/api/rdp/capabilities", get(rdp_capabilities))
+        .route(
+            "/api/rdp/sessions",
+            get(desktop_sessions).post(create_desktop_session),
+        )
+        .route(
+            "/api/rdp/sessions/{id}",
+            get(desktop_session).delete(stop_desktop_session),
+        )
 }
 fn err(status: StatusCode, s: impl Into<String>) -> ApiError {
     ApiError(status, s.into())
@@ -123,6 +164,11 @@ struct CaptureConfig {
     monitor: usize,
     scale: f64,
     session_id: Option<u32>,
+    backend: String,
+    desktop_session: Option<String>,
+    #[cfg(not(windows))]
+    environment: remote_linux::DesktopEnvironment,
+    allow_input: bool,
 }
 impl Default for CaptureConfig {
     fn default() -> Self {
@@ -132,6 +178,11 @@ impl Default for CaptureConfig {
             monitor: 1,
             scale: 0.7,
             session_id: None,
+            backend: "auto".into(),
+            desktop_session: None,
+            #[cfg(not(windows))]
+            environment: remote_linux::DesktopEnvironment::default(),
+            allow_input: false,
         }
     }
 }
@@ -153,6 +204,14 @@ impl CaptureConfig {
         if let Some(n) = v.get("scale").and_then(number).filter(|n| n.is_finite()) {
             self.scale = n.clamp(0.1, 1.)
         }
+        if let Some(s) = v.get("desktop_session") {
+            self.desktop_session = s
+                .as_str()
+                .filter(|s| {
+                    !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric())
+                })
+                .map(str::to_owned);
+        }
         if let Some(s) = v.get("session_id") {
             self.session_id = s
                 .as_u64()
@@ -161,7 +220,27 @@ impl CaptureConfig {
         }
     }
     fn json(&self) -> Value {
-        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale})
+        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"backend":self.backend,"desktop_session":self.desktop_session,"allow_input":self.allow_input})
+    }
+}
+fn capture_config(state: &RemoteState) -> CaptureConfig {
+    let fallback = config::RemoteDesktopConfig::default();
+    let c = state
+        .desktop_config
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or(fallback);
+    CaptureConfig {
+        fps: c.fps.clamp(1, 60),
+        quality: c.quality.clamp(10, 100),
+        monitor: 1,
+        scale: c.scale.clamp(0.1, 1.0),
+        session_id: None,
+        backend: c.backend,
+        desktop_session: None,
+        #[cfg(not(windows))]
+        environment: remote_linux::DesktopEnvironment::default(),
+        allow_input: c.allow_input,
     }
 }
 fn remember(state: &RemoteState, key: &str, cfg: &CaptureConfig) {
@@ -189,10 +268,14 @@ fn selection(state: &RemoteState, headers: &HeaderMap) -> CaptureConfig {
             s.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(86400));
             s.get_mut(&browser_key(headers)).map(|(cfg, t)| {
                 *t = Instant::now();
-                cfg.clone()
+                let defaults = capture_config(state);
+                let mut cfg = cfg.clone();
+                cfg.backend = defaults.backend;
+                cfg.allow_input = defaults.allow_input;
+                cfg
             })
         })
-        .unwrap_or_default()
+        .unwrap_or_else(|| capture_config(state))
 }
 async fn agent(state: &RemoteState, sid: u32) -> Result<(u16, String), ApiError> {
     let token = {
@@ -266,17 +349,81 @@ async fn proxy_json(
     let bytes = bounded_body(resp, 8 * 1024 * 1024).await?;
     Ok((status, [("Content-Type", "application/json")], bytes).into_response())
 }
-async fn monitor_list() -> Result<Json<Value>, ApiError> {
-    let items=tokio::task::spawn_blocking(|| {
-        let mut items=crate::windows_agent::sessions();
-        match platform::monitors() {
-            Ok(monitors)=>items.extend(monitors.into_iter().enumerate().map(|(i,m)|json!({"session_id":null,"monitor":i+1,"label":format!("[Local] Display {} ({}x{})",i+1,m.width,m.height),"width":m.width,"height":m.height,"left":m.left,"top":m.top,"type":"local"}))),
-            Err(e) if items.is_empty()=>return Err(e),
-            Err(_)=>{},
+async fn monitor_list(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let remote = state.remote;
+    let backend = query
+        .get("backend")
+        .cloned()
+        .unwrap_or_else(|| capture_config(&remote).backend);
+    let items = tokio::task::spawn_blocking(move || {
+        let mut items = crate::windows_agent::sessions();
+        #[cfg(not(windows))]
+        let monitors = remote_linux::monitors_in(&remote_linux::DesktopEnvironment {
+            backend,
+            ..Default::default()
+        });
+        #[cfg(windows)]
+        let monitors = {
+            let _ = backend;
+            platform::monitors()
+        };
+        let error = match monitors {
+            Ok(monitors) => {
+                for (index, monitor) in monitors.into_iter().enumerate() {
+                    items.push(json!({
+                        "session_id":null,"desktop_session":null,"monitor":index+1,
+                        "label":format!("[Local] Display {} ({}x{})",index+1,monitor.width,monitor.height),
+                        "width":monitor.width,"height":monitor.height,
+                        "left":monitor.left,"top":monitor.top,"type":"local"
+                    }));
+                }
+                None
+            }
+            Err(error) => Some(error),
+        };
+        #[cfg(not(windows))]
+        items.extend(remote.sessions.monitors());
+        if items.is_empty() && let Some(error) = error {
+            return Err(error);
         }
-        Ok::<_,String>(items)
-    }).await.map_err(|e|desktop_error(e.to_string()))?.map_err(desktop_error)?;
+        Ok::<_, String>(items)
+    })
+    .await
+    .map_err(|e| desktop_error(e.to_string()))?
+    .map_err(desktop_error)?;
     Ok(Json(json!(items)))
+}
+fn resolve_desktop(state: &RemoteState, cfg: CaptureConfig) -> Result<CaptureConfig, ApiError> {
+    #[cfg(not(windows))]
+    {
+        let mut cfg = cfg;
+        cfg.environment = if let Some(id) = &cfg.desktop_session {
+            state.sessions.environment(id).map_err(desktop_error)?
+        } else {
+            remote_linux::DesktopEnvironment {
+                backend: cfg.backend.clone(),
+                ..Default::default()
+            }
+        };
+        if cfg.desktop_session.is_some() {
+            cfg.backend = cfg.environment.backend.clone();
+            cfg.session_id = None;
+        }
+        Ok(cfg)
+    }
+    #[cfg(windows)]
+    {
+        let _ = state;
+        if cfg.desktop_session.is_some() {
+            return Err(desktop_error(
+                "Created desktop sessions require Linux".into(),
+            ));
+        }
+        Ok(cfg)
+    }
 }
 async fn rdp(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
     let key = browser_key(&headers);
@@ -284,13 +431,24 @@ async fn rdp(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpg
         .on_upgrade(move |socket| rdp_socket(socket, state.remote, key, false))
 }
 async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String, local_only: bool) {
-    let mut cfg = CaptureConfig::default();
+    let mut cfg = capture_config(&state);
     if let Ok(Some(Ok(Message::Text(t)))) =
         tokio::time::timeout(Duration::from_secs(3), socket.recv()).await
         && let Ok(v) = serde_json::from_str::<Value>(&t)
     {
         cfg.update(&v)
     }
+    cfg = match resolve_desktop(&state, cfg) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            let _ = send_socket(
+                &mut socket,
+                Message::Text(json!({"error":e.1}).to_string().into()),
+            )
+            .await;
+            return;
+        }
+    };
     remember(&state, &key, &cfg);
     let Ok(permit) = state.captures.clone().try_acquire_owned() else {
         let _ = send_socket(
@@ -328,7 +486,7 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
                 },
                 Some(Err(e))=>{let _=send_socket(&mut socket,Message::Text(json!({"error":e}).to_string().into())).await;break},None=>break},
             input=socket.recv()=>match input {
-                Some(Ok(Message::Text(t)))=>if let Ok(v)=serde_json::from_str::<Value>(&t){let mut cfg=config_tx.borrow().clone();let old_session=cfg.session_id;cfg.update(&v);if cfg.session_id!=old_session{break}remember(&state,&key,&cfg);config_tx.send_replace(cfg);},
+                Some(Ok(Message::Text(t)))=>if let Ok(v)=serde_json::from_str::<Value>(&t){let mut cfg=config_tx.borrow().clone();let old_session=(cfg.session_id,cfg.desktop_session.clone());cfg.update(&v);if (cfg.session_id,cfg.desktop_session.clone())!=old_session{break}remember(&state,&key,&cfg);config_tx.send_replace(cfg);},
                 Some(Ok(Message::Ping(p)))=>if send_socket(&mut socket,Message::Pong(p)).await.is_err(){break},
                 Some(Ok(Message::Close(_)))|Some(Err(_))|None=>break,_=>{}
             }
@@ -398,7 +556,7 @@ fn capture_loop(
     tx: mpsc::Sender<Result<DesktopFrame, String>>,
 ) {
     let mut capturer = None;
-    let mut current = (0usize, 0u64);
+    let mut current = (0usize, 0u64, 0u32);
     let mut previous = Vec::new();
     let mut last_full = Instant::now();
     let mut last_size = (0, 0);
@@ -408,14 +566,24 @@ fn capture_loop(
         }
         let cfg = config.borrow_and_update().clone();
         let tick = Instant::now();
-        let identity = (cfg.monitor, cfg.scale.to_bits());
+        let identity = (cfg.monitor, cfg.scale.to_bits(), cfg.fps);
         if current != identity {
             capturer = None;
             previous.clear();
             current = identity;
         }
         if capturer.is_none() {
-            match platform::Capturer::new(cfg.monitor, cfg.scale) {
+            #[cfg(not(windows))]
+            let result = remote_linux::Capturer::new_backend_in_fps(
+                cfg.monitor,
+                cfg.scale,
+                &cfg.backend,
+                &cfg.environment,
+                cfg.fps,
+            );
+            #[cfg(windows)]
+            let result = platform::Capturer::new_backend(cfg.monitor, cfg.scale, &cfg.backend);
+            match result {
                 Ok(c) => capturer = Some(c),
                 Err(e) => {
                     let _ = blocking_send(&tx, Err(e));
@@ -431,21 +599,36 @@ fn capture_loop(
                 break;
             }
         };
+        if tx.capacity() == 0 {
+            // A network write already owns the previous frame. Discard this
+            // capture rather than blocking the capture source behind it. A
+            // full next frame restores all JPEG damage rectangles safely.
+            previous.clear();
+            if let Some(wait) =
+                Duration::from_secs_f64(1. / cfg.fps as f64).checked_sub(tick.elapsed())
+            {
+                std::thread::sleep(wait);
+            }
+            continue;
+        }
         let force =
             previous.len() != pixels.len() || last_full.elapsed() >= Duration::from_secs(10);
         if let Some(rect) = damage_rect(pixels, &previous, width, height, force) {
-            if force {
-                last_full = Instant::now()
-            }
             let packet = encode_rect(pixels, width, rect, cfg.quality);
-            previous.clear();
-            previous.extend_from_slice(pixels);
             match packet {
                 Ok(packet) => {
                     let size = (last_size != (width, height)).then_some((width, height));
-                    last_size = (width, height);
-                    if blocking_send(&tx, Ok(DesktopFrame { packet, size })).is_err() {
-                        break;
+                    match tx.try_send(Ok(DesktopFrame { packet, size })) {
+                        Ok(()) => {
+                            last_size = (width, height);
+                            previous.clear();
+                            previous.extend_from_slice(pixels);
+                            if force {
+                                last_full = Instant::now();
+                            }
+                        }
+                        Err(mpsc::error::TrySendError::Full(_)) => previous.clear(),
+                        Err(mpsc::error::TrySendError::Closed(_)) => break,
                     }
                 }
                 Err(e) => {
@@ -619,7 +802,7 @@ async fn screenshot_for_state(
             "Maximum two desktop captures at once",
         )
     })?;
-    let cfg = selection(&state, &headers);
+    let cfg = resolve_desktop(&state, selection(&state, &headers))?;
     if let Some(sid) = cfg
         .session_id
         .filter(|s| *s != crate::windows_agent::own_session_id())
@@ -645,9 +828,34 @@ async fn local_screenshot(
     cfg: CaptureConfig,
     permit: Option<OwnedSemaphorePermit>,
 ) -> Result<Response, ApiError> {
+    #[cfg(not(windows))]
+    if cfg.backend == "gpu" {
+        let quality = cfg.quality;
+        let scale = cfg.scale;
+        let data = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            remote_gpu::capture_jpeg(&remote_gpu::GpuCaptureConfig {
+                card: std::env::var("WINMNG_GPU_CARD").unwrap_or_else(|_| "card0".into()),
+                scale,
+                quality,
+            })
+        })
+        .await
+        .map_err(|e| desktop_error(e.to_string()))?
+        .map_err(desktop_error)?;
+        return Ok(([("Content-Type", "image/jpeg")], Bytes::from(data)).into_response());
+    }
     let data = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        let mut c = platform::Capturer::new(cfg.monitor, cfg.scale)?;
+        #[cfg(not(windows))]
+        let mut c = remote_linux::Capturer::new_backend_in(
+            cfg.monitor,
+            cfg.scale,
+            &cfg.backend,
+            &cfg.environment,
+        )?;
+        #[cfg(windows)]
+        let mut c = platform::Capturer::new_backend(cfg.monitor, cfg.scale, &cfg.backend)?;
         let (pixels, w, h) = c.frame()?;
         encode_rect(
             pixels,
@@ -796,10 +1004,18 @@ async fn action(
 ) -> Result<Response, ApiError> {
     validate_action(&data)?;
     let mut cfg = selection(&state.remote, &headers);
+    if !cfg.allow_input {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Remote input is disabled in remote_desktop.allow_input",
+        ));
+    }
     // Each queued keyboard request carries the desktop that was selected when
     // it was created, so switching sessions cannot redirect an older keystroke.
     cfg.update(&data);
     data["monitor"] = json!(cfg.monitor);
+    data["input_backend"] = json!(cfg.backend);
+    data["allow_input"] = json!(true);
     if let Some(sid) = cfg
         .session_id
         .filter(|s| *s != crate::windows_agent::own_session_id())
@@ -813,6 +1029,17 @@ async fn action(
         )
         .await;
     }
+    #[cfg(not(windows))]
+    {
+        let cfg = resolve_desktop(&state.remote, cfg)?;
+        data["input_backend"] = json!(cfg.backend);
+        tokio::task::spawn_blocking(move || remote_linux::action_in(&data, &cfg.environment))
+            .await
+            .map_err(|e| desktop_error(e.to_string()))?
+            .map_err(desktop_error)?;
+        Ok(Json(json!({"status":"ok"})).into_response())
+    }
+    #[cfg(windows)]
     local_action(data).await
 }
 async fn local_action(data: Value) -> Result<Response, ApiError> {
@@ -823,16 +1050,268 @@ async fn local_action(data: Value) -> Result<Response, ApiError> {
         .map_err(desktop_error)?;
     Ok(Json(json!({"status":"ok"})).into_response())
 }
+
+async fn rdp_settings(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let c = state.remote.desktop_config.lock().map_err(|_| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Remote settings lock poisoned",
+        )
+    })?;
+    Ok(Json(json!({
+        "backend": c.backend,
+        "default_xstartup": c.default_xstartup,
+        "fps": c.fps,
+        "quality": c.quality,
+        "scale": c.scale,
+        "allow_input": c.allow_input
+    })))
+}
+
+async fn update_rdp_settings(
+    State(state): State<AppState>,
+    Json(value): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let _write = state.remote.settings_write.lock().map_err(|_| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Remote settings lock poisoned",
+        )
+    })?;
+    let mut cfg = config::load(&state.root).map_err(ApiError::from)?;
+    let update = |name: &str, current: &mut String, allowed: &[&str]| -> Result<(), ApiError> {
+        if let Some(value) = value.get(name).and_then(Value::as_str) {
+            if !allowed.contains(&value) {
+                return Err(err(StatusCode::BAD_REQUEST, format!("Unsupported {name}")));
+            }
+            *current = value.to_owned();
+        }
+        Ok(())
+    };
+    update(
+        "backend",
+        &mut cfg.remote_desktop.backend,
+        &["auto", "x11", "wayland", "gpu", "windows"],
+    )?;
+    if let Some(startup) = value.get("default_xstartup") {
+        cfg.remote_desktop.default_xstartup = startup
+            .as_str()
+            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "default_xstartup must be a string"))?
+            .to_owned();
+    }
+    if let Some(n) = value.get("fps").and_then(number) {
+        if !n.is_finite() {
+            return Err(err(StatusCode::BAD_REQUEST, "fps must be finite"));
+        }
+        cfg.remote_desktop.fps = n.clamp(1., 60.) as u32;
+    }
+    if let Some(n) = value.get("quality").and_then(number) {
+        if !n.is_finite() {
+            return Err(err(StatusCode::BAD_REQUEST, "quality must be finite"));
+        }
+        cfg.remote_desktop.quality = n.clamp(10., 100.) as u8;
+    }
+    if let Some(n) = value.get("scale").and_then(number) {
+        if !n.is_finite() {
+            return Err(err(StatusCode::BAD_REQUEST, "scale must be finite"));
+        }
+        cfg.remote_desktop.scale = n.clamp(0.1, 1.);
+    }
+    if let Some(flag) = value.get("allow_input").and_then(Value::as_bool) {
+        cfg.remote_desktop.allow_input = flag;
+    }
+    cfg.remote_desktop
+        .validate()
+        .map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
+    config::save(&state.root, &cfg).map_err(ApiError::from)?;
+    {
+        let mut current = state.remote.desktop_config.lock().map_err(|_| {
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Remote settings lock poisoned",
+            )
+        })?;
+        *current = cfg.remote_desktop.clone();
+    }
+    Ok(Json(
+        json!({"status":"ok","backend":cfg.remote_desktop.backend,"default_xstartup":cfg.remote_desktop.default_xstartup,"fps":cfg.remote_desktop.fps,"quality":cfg.remote_desktop.quality,"scale":cfg.remote_desktop.scale,"allow_input":cfg.remote_desktop.allow_input}),
+    ))
+}
+
+async fn desktop_sessions(State(state): State<AppState>) -> Json<Value> {
+    #[cfg(not(windows))]
+    {
+        Json(json!(state.remote.sessions.list()))
+    }
+    #[cfg(windows)]
+    {
+        let _ = state;
+        Json(json!([]))
+    }
+}
+async fn create_desktop_session(
+    State(state): State<AppState>,
+    Json(value): Json<Value>,
+) -> Result<Json<Value>, ApiError> {
+    #[cfg(not(windows))]
+    {
+        let kind = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("x11")
+            .to_owned();
+        if !matches!(kind.as_str(), "x11" | "wayland") {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Session type must be x11 or wayland",
+            ));
+        }
+        let startup = match value.get("startup") {
+            Some(value) => value
+                .as_str()
+                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "startup must be a string"))?
+                .to_owned(),
+            None => state
+                .remote
+                .desktop_config
+                .lock()
+                .map_err(|_| {
+                    err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Remote settings lock poisoned",
+                    )
+                })?
+                .default_xstartup
+                .clone(),
+        };
+        if startup.trim().is_empty() || startup.len() > 8192 || startup.contains('\0') {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "startup must contain 1–8192 bytes without NUL",
+            ));
+        }
+        let dimension = |key: &str, default| -> Result<u32, ApiError> {
+            match value.get(key) {
+                None => Ok(default),
+                Some(value) => value
+                    .as_u64()
+                    .filter(|n| (320..=4096).contains(n))
+                    .map(|n| n as u32)
+                    .ok_or_else(|| {
+                        err(
+                            StatusCode::BAD_REQUEST,
+                            format!("{key} must be between 320 and 4096"),
+                        )
+                    }),
+            }
+        };
+        let width = dimension("width", 1280)?;
+        let height = dimension("height", 720)?;
+        if u64::from(width) * u64::from(height) > MAX_CAPTURE_PIXELS {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Session exceeds the 8 megapixel capture limit",
+            ));
+        }
+        let result = tokio::task::spawn_blocking(move || {
+            state.remote.sessions.start(&kind, &startup, width, height)
+        })
+        .await
+        .map_err(|e| desktop_error(e.to_string()))?
+        .map_err(|e| err(StatusCode::TOO_MANY_REQUESTS, e))?;
+        Ok(Json(result))
+    }
+    #[cfg(windows)]
+    {
+        let _ = (state, value);
+        Err(desktop_error(
+            "Creating desktop sessions requires Linux".into(),
+        ))
+    }
+}
+async fn desktop_session(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+) -> Result<Json<Value>, ApiError> {
+    #[cfg(not(windows))]
+    {
+        state
+            .remote
+            .sessions
+            .get(&id)
+            .map(Json)
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Created desktop session not found"))
+    }
+    #[cfg(windows)]
+    {
+        let _ = (state, id);
+        Err(err(
+            StatusCode::NOT_FOUND,
+            "Created desktop session not found",
+        ))
+    }
+}
+async fn stop_desktop_session(
+    State(state): State<AppState>,
+    RoutePath(id): RoutePath<String>,
+) -> Result<Json<Value>, ApiError> {
+    #[cfg(not(windows))]
+    {
+        tokio::task::spawn_blocking(move || state.remote.sessions.stop(&id))
+            .await
+            .map_err(|e| desktop_error(e.to_string()))?
+            .map(Json)
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Created desktop session not found"))
+    }
+    #[cfg(windows)]
+    {
+        let _ = (state, id);
+        Err(err(
+            StatusCode::NOT_FOUND,
+            "Created desktop session not found",
+        ))
+    }
+}
+async fn rdp_capabilities() -> Result<Json<Value>, ApiError> {
+    #[cfg(not(windows))]
+    {
+        let value = tokio::task::spawn_blocking(|| {
+            let mut value = remote_linux::capabilities();
+            value["sessions"] = remote_session::capabilities();
+            value
+        })
+        .await
+        .map_err(|e| desktop_error(e.to_string()))?;
+        Ok(Json(value))
+    }
+    #[cfg(windows)]
+    {
+        Ok(Json(
+            json!({"platform":"windows","capture":{"windows":true,"gpu":false},"input":{"windows":true}}),
+        ))
+    }
+}
 async fn clipboard_get(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    if let Some(sid) = selection(&state.remote, &headers)
+    let cfg = resolve_desktop(&state.remote, selection(&state.remote, &headers))?;
+    if let Some(sid) = cfg
         .session_id
         .filter(|s| *s != crate::windows_agent::own_session_id())
     {
         return proxy_json(&state.remote, sid, reqwest::Method::GET, "/clipboard", None).await;
     }
+    #[cfg(not(windows))]
+    {
+        let text =
+            tokio::task::spawn_blocking(move || remote_linux::clipboard_get_in(&cfg.environment))
+                .await
+                .map_err(|e| desktop_error(e.to_string()))?
+                .map_err(desktop_error)?;
+        Ok(Json(json!({"text":text})).into_response())
+    }
+    #[cfg(windows)]
     local_clipboard_get().await
 }
 async fn local_clipboard_get() -> Result<Response, ApiError> {
@@ -847,7 +1326,8 @@ async fn clipboard_set(
     headers: HeaderMap,
     Json(data): Json<Value>,
 ) -> Result<Response, ApiError> {
-    if let Some(sid) = selection(&state.remote, &headers)
+    let cfg = resolve_desktop(&state.remote, selection(&state.remote, &headers))?;
+    if let Some(sid) = cfg
         .session_id
         .filter(|s| *s != crate::windows_agent::own_session_id())
     {
@@ -860,19 +1340,34 @@ async fn clipboard_set(
         )
         .await;
     }
+    #[cfg(not(windows))]
+    {
+        let text = clipboard_text(&data)?;
+        tokio::task::spawn_blocking(move || {
+            remote_linux::clipboard_set_in(&text, &cfg.environment)
+        })
+        .await
+        .map_err(|e| desktop_error(e.to_string()))?
+        .map_err(desktop_error)?;
+        Ok(Json(json!({"status":"ok"})).into_response())
+    }
+    #[cfg(windows)]
     local_clipboard_set(data).await
 }
-async fn local_clipboard_set(data: Value) -> Result<Response, ApiError> {
+fn clipboard_text(data: &Value) -> Result<String, ApiError> {
     let text = data["text"]
         .as_str()
-        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "text must be a string"))?
-        .to_owned();
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "text must be a string"))?;
     if text.len() > 4 * 1024 * 1024 {
         return Err(err(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Clipboard text exceeds 4 MiB",
         ));
     }
+    Ok(text.to_owned())
+}
+async fn local_clipboard_set(data: Value) -> Result<Response, ApiError> {
+    let text = clipboard_text(&data)?;
     tokio::task::spawn_blocking(move || platform::clipboard_set(&text))
         .await
         .map_err(|e| desktop_error(e.to_string()))?
@@ -975,6 +1470,8 @@ pub fn start_agents(state: &Arc<RemoteState>) {
 }
 pub fn stop_agents() {
     STOPPING.store(true, Ordering::Release);
+    #[cfg(not(windows))]
+    remote_session::shutdown_all();
     crate::windows_agent::stop_agents()
 }
 /// Agent mode intentionally has its own loopback router and never serves the
@@ -1047,6 +1544,13 @@ async fn agent_screenshot(
     local_screenshot(cfg, Some(permit)).await
 }
 async fn agent_action(Json(data): Json<Value>) -> Result<Response, ApiError> {
+    if !data
+        .get("allow_input")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Err(err(StatusCode::FORBIDDEN, "Remote input is disabled"));
+    }
     local_action(data).await
 }
 async fn agent_audio(State(state): State<Arc<RemoteState>>) -> Result<Response, ApiError> {
@@ -1081,35 +1585,20 @@ struct Monitor {
 #[cfg(not(windows))]
 mod platform {
     use super::*;
-    fn unsupported() -> String {
-        "Native desktop, clipboard, input and audio capture require Windows".into()
-    }
-    pub fn monitors() -> Result<Vec<Monitor>, String> {
-        Err(unsupported())
-    }
-    pub struct Capturer;
-    impl Capturer {
-        pub fn new(_: usize, _: f64) -> Result<Self, String> {
-            Err(unsupported())
-        }
-        pub fn frame(&mut self) -> Result<(&[u8], u32, u32), String> {
-            Err(unsupported())
-        }
-    }
-    pub fn action(_: &Value) -> Result<(), String> {
-        Err(unsupported())
+    pub fn action(value: &Value) -> Result<(), String> {
+        remote_linux::action(value)
     }
     pub fn clipboard_get() -> Result<String, String> {
-        Err(unsupported())
+        remote_linux::clipboard_get()
     }
-    pub fn clipboard_set(_: &str) -> Result<(), String> {
-        Err(unsupported())
+    pub fn clipboard_set(value: &str) -> Result<(), String> {
+        remote_linux::clipboard_set(value)
     }
     pub fn audio(
-        _: mpsc::Sender<Result<Vec<u8>, std::io::Error>>,
+        sender: mpsc::Sender<Result<Vec<u8>, std::io::Error>>,
         ready: tokio::sync::oneshot::Sender<Result<(), String>>,
     ) {
-        let _ = ready.send(Err(unsupported()));
+        remote_linux::audio(sender, ready);
     }
 }
 
@@ -1443,6 +1932,9 @@ mod platform {
                 }
             }
             Ok(c)
+        }
+        pub fn new_backend(index: usize, scale: f64, _backend: &str) -> Result<Self, String> {
+            Self::new(index, scale)
         }
         pub fn frame(&mut self) -> Result<(&[u8], u32, u32), String> {
             let m = self.monitor;
@@ -2155,13 +2647,13 @@ mod tests {
     #[tokio::test]
     async fn screenshot_uses_one_slot_and_releases_it_on_failure() {
         let state = Arc::new(RemoteState::new(Path::new(".")));
-        let held = state.captures.clone().try_acquire_owned().unwrap();
+        let held = state.captures.clone().try_acquire_many_owned(2).unwrap();
         let result = screenshot_for_state(state.clone(), HeaderMap::new()).await;
         assert!(matches!(
             result,
-            Err(ApiError(StatusCode::NOT_IMPLEMENTED, _))
+            Err(ApiError(StatusCode::TOO_MANY_REQUESTS, _))
         ));
-        assert_eq!(state.captures.available_permits(), 1);
+        assert_eq!(state.captures.available_permits(), 0);
         drop(held);
         assert_eq!(state.captures.available_permits(), 2);
     }

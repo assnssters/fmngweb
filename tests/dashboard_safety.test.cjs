@@ -39,10 +39,11 @@ const context = vm.createContext({
     cpuViewMode: 'overall',
     chartInstances: { gpuChart: {} },
     pushData() {},
+    flushCharts() {},
     killProc: (...args) => calls.push(['kill', ...args]),
     changePriority: (...args) => calls.push(['priority', ...args])
 });
-vm.runInContext(functionsBetween('htmlText(', '\n    let uiSmooth ='), context);
+vm.runInContext(functionsBetween('finiteNumber(', '\n    let uiSmooth ='), context);
 vm.runInContext(functionsBetween('applyResourceData(', '\n    let perfRequestInFlight'), context);
 vm.runInContext(functionsBetween('createProcessRow(', '\n    function renderProcTable('), context);
 

@@ -1,7 +1,47 @@
 //! Windows logon-session discovery and owned agent processes.
 //! Agents are started only with the target user's primary token; only processes
 //! launched by this server are terminated during shutdown.
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// Runtime identity information used by installers and diagnostics.
+///
+/// Service installation itself is deliberately kept in the Windows installer
+/// (where SCM can report the real error). This structure lets callers decide
+/// whether a local-system attempt is appropriate without guessing from a
+/// command-line flag.
+#[allow(dead_code)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ServiceIdentity {
+    pub account: String,
+    pub is_admin: bool,
+    pub running_as_system: bool,
+    pub local_system_available: bool,
+    pub recommended_account: String,
+}
+
+#[allow(dead_code)]
+pub fn service_identity() -> ServiceIdentity {
+    #[cfg(windows)]
+    {
+        native::service_identity()
+    }
+    #[cfg(not(windows))]
+    {
+        let account = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "unknown".into());
+        ServiceIdentity {
+            account,
+            is_admin: false,
+            running_as_system: false,
+            // LocalSystem is a Windows service account; exposing false on
+            // Unix prevents a caller from accidentally assuming it exists.
+            local_system_available: false,
+            recommended_account: "current-user".into(),
+        }
+    }
+}
 
 pub fn sessions() -> Vec<Value> {
     #[cfg(windows)]
@@ -166,6 +206,7 @@ mod native {
     #[link(name = "advapi32")]
     unsafe extern "system" {
         fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+        fn GetUserNameW(name: *mut u16, size: *mut u32) -> i32;
         fn LookupPrivilegeValueW(system: *const u16, name: *const u16, luid: *mut Luid) -> i32;
         fn AdjustTokenPrivileges(
             token: Handle,
@@ -244,6 +285,36 @@ mod native {
             ));
         }
         std::process::exit(0)
+    }
+
+    /// Report the effective Windows identity. LocalSystem is an account used
+    /// by the service control manager and is not assumed for ordinary runs.
+    pub fn service_identity() -> super::ServiceIdentity {
+        let mut buffer = vec![0u16; 32768];
+        let mut size = buffer.len() as u32;
+        let account = unsafe { GetUserNameW(buffer.as_mut_ptr(), &mut size) };
+        let account = if account != 0 && size > 0 {
+            String::from_utf16_lossy(&buffer[..(size as usize).saturating_sub(1)])
+        } else {
+            "unknown".into()
+        };
+        let running_as_system = account.eq_ignore_ascii_case("SYSTEM");
+        let is_admin = unsafe { IsUserAnAdmin() } != 0;
+        super::ServiceIdentity {
+            account,
+            is_admin,
+            running_as_system,
+            // LocalSystem is a built-in service account on supported Windows
+            // versions. Creating services still requires an administrator;
+            // the installer performs an actual create attempt and handles
+            // policy/SCM restrictions rather than treating this hint as proof.
+            local_system_available: true,
+            recommended_account: if is_admin {
+                "LocalSystem (fallback: current administrator)".into()
+            } else {
+                "current-user".into()
+            },
+        }
     }
     static STOPPING: AtomicBool = AtomicBool::new(false);
     struct OwnedAgent {

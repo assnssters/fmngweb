@@ -10,6 +10,52 @@ Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi 
 - Tự xử lý và kiểm tra nhiều lượt các lỗi đường dẫn Linux, terminal tiếng Việt trên mobile và lỗi phát hiện thêm. Chủ dự án yêu cầu phối hợp 6 agent.
 - Giữ `pass.hash`, ID client, trạng thái relay, cấu hình module và dữ liệu người dùng.
 
+## Terminal tự co giãn, Settings và Task Manager — 2026-12-09
+
+- Yêu cầu mới nhất cho phép cài Rust, build và chạy cục bộ; thay thế hạn chế
+  không compile/test của đợt trước. Đã cài Rust stable với rustfmt/Clippy,
+  target Linux x64 musl và công cụ build cần thiết. Phối hợp các agent theo
+  vùng file riêng, rà soát tích hợp và kiểm tra trình duyệt thật.
+- `shell.html`: dùng cùng hình chữ nhật `visualViewport` cho navbar, terminal
+  và thanh phím; FitAddon cập nhật hàng/cột PTY khi mở bàn phím, xoay hoặc zoom.
+  Textarea IME nằm trong vùng đang thấy để tránh Android tự pan tài liệu.
+  Toàn bộ thanh phím, gồm khoảng trống, chặn thao tác đổi focus; chỉ nút
+  Keyboard mở/ẩn bàn phím. Giữ composition, tiếng Việt, emoji và paste.
+- Phím điều hướng mobile/hardware tôn trọng application cursor mode và
+  modifier; cảm ứng trong TUI gửi đúng giao thức chuột do ứng dụng yêu cầu
+  (SGR, UTF-8, urxvt hoặc byte legacy). Vuốt trong alternate screen không bật
+  chuột gửi Up/Down; ứng dụng bình thường vẫn cuộn/nhập như trước. Giữ màn
+  hình dùng marker để giữ dòng đang xem qua output bất đồng bộ và cắt lịch
+  sử; PTY vẫn tiếp tục chạy. Tên tab dùng DOM text, không nội suy HTML.
+- Thêm Settings chính (`settings.html`, `static/settings.js`, `base.html`,
+  CSS, `src/assets.rs`, route trong `src/main.rs`): ngôn ngữ English/Tiếng Việt,
+  sáng/tối, cỡ chữ terminal 8–32 px, lịch sử 0–10.000 dòng và chuột cảm ứng.
+  Tùy chọn lưu trong trình duyệt, áp dụng ngay và đồng bộ giữa tab; không
+  đổi cấu hình server hoặc dữ liệu người dùng. HTML/CSS/JS mới nhúng trong
+  binary. Các template hiện có dùng tiếng Anh mặc định và bản dịch tiếng Việt
+  cho nhãn chính; một số thông báo kỹ thuật/đếm động vẫn là tiếng Anh.
+- `index.html`: bỏ vòng cập nhật DOM 60 fps, cập nhật theo mẫu metrics và gộp
+  redraw biểu đồ; tái sử dụng tối đa 128 ô core mỗi trang, truy cập được toàn
+  bộ core trên máy lớn. HTTP không chồng request, có timeout; WebSocket dọn
+  fallback khi hồi phục, tự nối lại khi mất dữ liệu và dọn tác vụ khi rời trang.
+  `src/system.rs` tách probe/cache/sampler process khỏi CPU metrics để quét
+  process chậm không chặn CPU. Route/giao thức metrics giữ tương thích.
+- Kiểm tra cục bộ: `cargo fmt --all -- --check`, Clippy với `-D warnings`,
+  **64 test Rust** và **46 test client Node** đạt. Standalone smoke kiểm tra
+  template/CSS/Settings nhúng, xác thực, config và module bằng dữ liệu tạm.
+  Chrome mobile giả lập đã kiểm tra Settings/cỡ chữ, 4.096 core, đường dẫn
+  Unicode, IME tiếng Việt/emoji, viewport bàn phím/xoay, focus phím phụ và
+  giao thức TUI. Đã chạy `htop` thật qua PTY, chạm/phím lên xuống, thoát rồi
+  chạy tiếp lệnh shell thành công.
+- Bản Linux x64 musl dùng profile release hiện có; xác minh ELF không có
+  interpreter hoặc thư viện động NEEDED. Không xác nhận Windows/ARM64 hoặc
+  bàn phím Android thật từ kiểm tra giả lập; chưa chạy CI cho thay đổi này.
+  Smoke cuối đã qua cả Hold ở đáy log, output tiếp tục trong khi giữ viewport,
+  mở lại live output và những kiểm tra trình duyệt ở trên. Binary cuối
+  **7.780.632 byte** (khoảng 7,42 MiB) được chép thành `./winmng`, ngoài Git.
+  Đã chạy bản này trên `127.0.0.1:8765` với dữ liệu tạm riêng trong `/tmp` và
+  xác nhận đăng nhập/Settings hoạt động; không dùng hoặc đổi dữ liệu thật.
+
 ## Sửa GUI module trả 404 trong CI — 2026-12-09
 
 - CI Linux ARM64 đã chạy binary và báo standalone smoke thất bại tại
@@ -109,3 +155,56 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
 - Cần ghi kết quả build/test mới của bản nhúng sau khi thực hiện; các số liệu
   kích thước binary, 58 test Rust và 30 test Node ở mục trên là lịch sử của bản
   trước, không phải xác nhận cho thay đổi mới này.
+## Remote desktop, relay security and Windows service — 2026-12-10
+
+- Added bounded Linux X11 capture/input/clipboard through `ffmpeg`, `xrandr`,
+  `xdotool`, `xclip`; Wayland capture/input/clipboard through `grim`, `wtype`,
+  `wl-copy`/`wl-paste`; and DRM/KMS GPU capture through a short-lived `ffmpeg`
+  adapter. Capabilities and unavailable compositor permissions are reported
+  explicitly.
+- Added `remote_desktop` configuration plus authenticated GET/PUT settings and
+  capability APIs. Input injection remains disabled until `allow_input` is
+  enabled. CLI overrides are available for backend, input backend, FPS, quality,
+  scale and input permission.
+- Added first-run password setup with confirmation through the login page and
+  interactive TTY startup, atomic no-overwrite scrypt storage, and preserved
+  `--setpass` compatibility.
+- Relay clients can maintain an outbound connection from private networks with
+  reconnect backoff and an optional constant-time `WINMNG_RELAY_TOKEN` or
+  `relay.token` shared secret. Tokens are not persisted in relay state or logs.
+- Added Windows service identity detection and PowerShell installer scripts for
+  LocalSystem, administrator fallback, or current-user scheduled-task mode,
+  including ACLs, recovery, optional firewall rules and clean uninstall.
+- Validation: `cargo fmt`, `cargo clippy --all-targets --locked -- -D warnings`,
+  `cargo test --locked` (76/76), `node --test tests/*.test.cjs` (51/51), and
+  `cargo build --release --locked` pass. Browser smoke was not run because
+  Chromium is unavailable in this Linux environment. Standalone smoke exposed
+  and fixed compatibility with ephemeral port 0; rerun after this update.
+
+## Remote desktop Linux sessions and capture — 2026-12-10
+
+- `monitor.html`: bỏ phần chọn input backend riêng; input và clipboard theo
+  backend capture. Trong Settings ngay tab Remote có thể tạo X11/Wayland mới
+  với startup command do người dùng nhập. Log phiên mở ngay khi nhận ID,
+  cập nhật realtime mỗi 700 ms, giữ 90 dòng gần nhất và có nút copy toàn bộ.
+  Chỉ chọn màn hình mới sau khi trạng thái `running`; nếu startup/capture lỗi,
+  dialog giữ log lỗi và backend dừng process group của phiên.
+- `src/remote.rs`, `src/remote_session.rs`: API xác thực cho setting startup
+  mặc định, tạo/xem/dừng session. Phiên giới hạn bốn hoạt động và 16 log gần
+  nhất; lệnh startup, compositor và capture có vòng đời process riêng. Xvfb
+  dùng kích thước cấu hình ngay cả khi xrandr không liệt kê output. Khi manager
+  chạy root, desktop và startup chạy dưới `SUDO_UID/GID` hoặc `nobody`.
+- `src/remote_linux.rs`: capture X11 dùng ffmpeg với display/auth riêng, có
+  fallback geometry cho Xvfb; Wayland dùng grim. Capture, input và clipboard
+  nhận cùng environment/backend. Tiến trình trợ giúp bị giới hạn thời gian,
+  nhóm process và output; parser PPM giữ nguyên byte pixel khoảng trắng.
+- `src/config.rs`, `src/main.rs`, `settings.html`, `static/settings.js`:
+  bỏ `input_backend`, thêm `remote_desktop.default_xstartup` (mặc định
+  `xterm`, giới hạn 1–8192 byte), cập nhật Settings chung chỉ chỉnh lệnh
+  startup mặc định. `README.md` mô tả dependency Xvfb/ffmpeg và sway/grim.
+- Kiểm chứng cục bộ: `cargo fmt --all -- --check` đạt theo báo cáo agent;
+  `cargo build --release --locked --target x86_64-unknown-linux-musl` đạt.
+  Binary static PIE stripped 8.161.688 byte được chép thành `./winmnt`.
+  Không chạy test hoặc smoke theo yêu cầu; runtime X11/Wayland thật chưa được
+  kiểm tra trong lượt này. Build cảnh báo wrapper `new_backend` chưa được dùng
+  trên Linux.

@@ -1,20 +1,43 @@
 {% extends 'base.html' %}
 {% block title %}Module Detail{% endblock %}
 {% block content %}
+<script>
+window.WinMNGSettings?.registerTranslations({
+    "vi": {
+        "Loading…": "Đang tải…",
+        "This module has no HTML interface.": "Module không có giao diện HTML.",
+        "Save configuration": "Lưu cấu hình",
+        "Delete module": "Xóa module",
+        "(empty)": "(trống)",
+        "Save file": "Lưu file",
+        "Error: ": "Lỗi: ",
+        "Delete this module?": "Xóa module này?",
+        "Refresh": "Tải lại",
+        "Module interface": "Giao diện module",
+        "← Modules": "← Danh sách module",
+        "Output": "Đầu ra",
+        "Files": "Tệp",
+        "Upload": "Tải lên",
+        "Save": "Lưu"
+    }
+});
+</script>
+
 
 
 <div class="module-detail">
   <style>
     .module-detail{display:grid;gap:12px}.module-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.module-grid{display:grid;grid-template-columns:minmax(220px,340px) minmax(0,1fr);gap:12px}.module-panel{border:1px solid var(--card-border);border-radius:8px;background:var(--card-bg);padding:12px;min-width:0}.module-fields{display:grid;gap:10px}.module-field{display:grid;gap:4px}.module-field label{font-weight:600;font-size:13px}.module-field small{color:#888}.module-input{box-sizing:border-box;width:100%;padding:7px 9px;border:1px solid var(--card-border);border-radius:6px;background:var(--bg-color);color:var(--text-color)}.module-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.module-actions button.busy{opacity:.55;pointer-events:none}.module-gui{width:100%;min-height:220px;border:1px solid var(--card-border);border-radius:7px;background:var(--bg-color)}.module-log{margin:0;max-height:280px;overflow:auto;white-space:pre-wrap;word-break:break-word;background:#0b0b0b;color:#b8e8b8;border-radius:6px;padding:10px;font:12px/1.45 ui-monospace,Consolas,monospace}.module-files{display:grid;gap:3px;max-height:240px;overflow:auto;font:12px ui-monospace,Consolas,monospace}.module-file{padding:5px 7px;border-bottom:1px solid var(--card-border)}.module-muted{font-size:12px;color:#888}@media(max-width:720px){.module-grid{grid-template-columns:1fr}.module-panel{padding:10px}}
   </style>
-  <div class="module-head"><h2 style="margin:0"><i class="fas fa-puzzle-piece"></i> <span id="module-name">Module</span></h2><a class="theme-btn" href="/app_modules" style="text-decoration:none">← Modules</a></div>
-  <div class="module-muted" id="module-meta">Đang tải…</div>
-  <div class="module-grid"><section class="module-panel"><div id="module-fields" class="module-fields"></div><div id="module-actions" class="module-actions"></div><button id="module-save" type="button" class="theme-btn" style="margin-top:10px">Lưu cấu hình</button><button id="module-delete" type="button" class="theme-btn" style="margin-top:8px;background:#b42318">Xóa module</button></section><section class="module-panel"><iframe id="module-gui" class="module-gui" title="Module interface" hidden></iframe><div id="module-no-gui" class="module-muted">Module không có giao diện HTML.</div></section></div>
-  <section class="module-panel"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b>Output</b><button id="module-log-refresh" type="button" class="theme-btn">Refresh</button></div><pre id="module-log" class="module-log" style="margin-top:8px">(trống)</pre></section>
-  <section class="module-panel"><div class="module-head"><b>Files</b><div style="display:flex;gap:6px;flex-wrap:wrap"><button id="module-file-up" type="button" class="theme-btn">↑</button><button id="module-file-upload" type="button" class="theme-btn">Upload</button><input id="module-upload" type="file" multiple hidden></div></div><div id="module-file-path" class="module-muted" style="margin-top:6px">/</div><div id="module-files" class="module-files" style="margin-top:8px">Đang tải…</div><div id="module-editor" hidden style="margin-top:10px"><div class="module-head"><b id="module-editor-name"></b><button id="module-editor-save" class="theme-btn" type="button">Lưu file</button></div><textarea id="module-editor-text" class="module-input" spellcheck="false" style="min-height:220px;margin-top:8px;font-family:ui-monospace,monospace"></textarea></div></section>
+  <div class="module-head"><h2 style="margin:0"><i class="fas fa-puzzle-piece"></i> <span id="module-name">Module</span></h2><a class="theme-btn" href="/app_modules" style="text-decoration:none" data-i18n="← Modules">← Modules</a></div>
+  <div class="module-muted" id="module-meta">Loading…</div>
+  <div class="module-grid"><section class="module-panel"><div id="module-fields" class="module-fields"></div><div id="module-actions" class="module-actions"></div><button id="module-save" type="button" class="theme-btn" style="margin-top:10px" data-i18n="Save configuration">Save configuration</button><button id="module-delete" type="button" class="theme-btn" style="margin-top:8px;background:#b42318" data-i18n="Delete module">Delete module</button></section><section class="module-panel"><iframe id="module-gui" class="module-gui" title="Module interface" hidden></iframe><div id="module-no-gui" class="module-muted" data-i18n="This module has no HTML interface.">This module has no HTML interface.</div></section></div>
+  <section class="module-panel"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><b data-i18n="Output">Output</b><button id="module-log-refresh" type="button" class="theme-btn" data-i18n="Refresh">Refresh</button></div><pre id="module-log" class="module-log" style="margin-top:8px">(empty)</pre></section>
+  <section class="module-panel"><div class="module-head"><b data-i18n="Files">Files</b><div style="display:flex;gap:6px;flex-wrap:wrap"><button id="module-file-up" type="button" class="theme-btn">↑</button><button id="module-file-upload" type="button" class="theme-btn" data-i18n="Upload">Upload</button><input id="module-upload" type="file" multiple hidden></div></div><div id="module-file-path" class="module-muted" style="margin-top:6px">/</div><div id="module-files" class="module-files" style="margin-top:8px">Loading…</div><div id="module-editor" hidden style="margin-top:10px"><div class="module-head"><b id="module-editor-name"></b><button id="module-editor-save" class="theme-btn" type="button" data-i18n="Save file">Save file</button></div><textarea id="module-editor-text" class="module-input" spellcheck="false" style="min-height:220px;margin-top:8px;font-family:ui-monospace,monospace"></textarea></div></section>
 </div>
 <script>
 (() => {
+  const text = value => window.WinMNGSettings?.t(value, value) || value;
   const moduleId = {{ module_id|tojson }}; let detail = null; let filePath = ''; let editorPath = '';
   const $ = id => document.getElementById(id);
   async function api(url, options = {}) { const r = await fetch(url, options); const d = await r.json().catch(() => ({})); if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`); return d; }
@@ -38,7 +61,7 @@
     return out;
   }
   function renderFields() { const host = $('module-fields'); host.replaceChildren(); for (const f of schemaFields()) { const key = String(f.key || f.id || f.name || ''); if (!key) continue; const row = document.createElement('div'); row.className = 'module-field'; const label = document.createElement('label'); label.htmlFor = `module-field-${key}`; label.textContent = String(f.label || key); row.append(label); if (f.description) { const d = document.createElement('small'); d.textContent = String(f.description); row.append(d); } const input = document.createElement('input'); input.id = `module-field-${key}`; input.className = 'module-input'; const type = String(f.type || 'text').toLowerCase(); const value = detail.config?.[key] === undefined ? f.default : detail.config[key]; if (['toggle','checkbox','boolean'].includes(type)) { input.type = 'checkbox'; input.checked = !!value; input.style.width = 'auto'; } else { input.type = type === 'number' ? 'number' : 'text'; input.value = value == null ? '' : String(value); } input.addEventListener('change', () => save().catch(showError)); row.append(input); host.append(row); } host.hidden = !host.children.length; }
-  function showError(error) { $('module-meta').textContent = `Lỗi: ${error.message}`; }
+  function showError(error) { $('module-meta').textContent = text('Error: ') + error.message; }
   function applyGuiConfig() {
     const frame = $('module-gui');
     if (!frame.hidden) frame.contentWindow?.postMessage({type:'am-module-apply-config', moduleId, config:detail?.config || {}}, location.origin);
@@ -95,7 +118,7 @@
         }
         host.append(row);
       }
-      if (!host.children.length) host.textContent = '(trống)';
+      if (!host.children.length) host.textContent = text('(empty)');
     } catch (error) { $('module-files').textContent = error.message; }
   }
   function applyGuiConfig(){const frame=$('module-gui');if(!frame.hidden)frame.contentWindow?.postMessage({type:'am-module-apply-config',moduleId,config:detail?.config||{}},location.origin);}
@@ -109,7 +132,7 @@
     if (event.data.type === 'am-module-console-refresh') logs();
     if (event.data.type === 'am-module-console-append') {
       const pre = $('module-log');
-      pre.textContent = (pre.textContent === '(trống)' ? '' : pre.textContent + '\n') + String(event.data.line || '');
+      pre.textContent = (pre.textContent === '(empty)' || pre.textContent === text('(empty)') ? '' : pre.textContent + '\n') + String(event.data.line || '');
       if (pre.textContent.length > 80000) pre.textContent = pre.textContent.slice(-80000);
     }
   });
@@ -129,7 +152,7 @@
     try { await api('/api/modules/files/write', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:moduleId,path:editorPath,content:$('module-editor-text').value})}); await files(); }
     catch (error) { showError(error); }
   });
-  $('module-save').addEventListener('click',()=>save().catch(showError)); $('module-log-refresh').addEventListener('click',logs); $('module-delete').addEventListener('click',async()=>{if(!confirm('Xóa module này?'))return;try{await api('/api/modules/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:moduleId})});location.href='/app_modules';}catch(e){showError(e);}}); load().catch(showError);
+  $('module-save').addEventListener('click',()=>save().catch(showError)); $('module-log-refresh').addEventListener('click',logs); $('module-delete').addEventListener('click',async()=>{if(!confirm(text('Delete this module?')))return;try{await api('/api/modules/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:moduleId})});location.href='/app_modules';}catch(e){showError(e);}}); load().catch(showError);
 })();
 </script>
 {% endblock %}

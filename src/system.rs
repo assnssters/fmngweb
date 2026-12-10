@@ -3,14 +3,14 @@ use crate::{ApiError, AppState};
 use axum::{
     Json, Router,
     extract::{
-        State, WebSocketUpgrade,
+        Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::StatusCode,
     response::Response,
     routing::{get, post},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -26,26 +26,183 @@ const METRICS_TTL: Duration = Duration::from_millis(800);
 const PROCESS_TTL: Duration = Duration::from_secs(2);
 const GPU_MISSING_TTL: Duration = Duration::from_secs(30);
 const GIB: f64 = 1_073_741_824.0;
+const PROCESS_WINDOW_LIMIT: u64 = 128;
+const PROCESS_SEARCH_LIMIT: usize = 256;
 
 pub struct SystemState {
     root: PathBuf,
     probe: Mutex<Probe>,
     sampler: Arc<tokio::sync::Mutex<()>>,
+    process_probe: Mutex<ProcessProbe>,
+    process_sampler: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct Probe {
     metrics_system: System,
-    process_system: System,
     disks: Disks,
     networks: Networks,
     metrics_cache: Option<(Instant, Value)>,
-    process_cache: Option<(Instant, Value)>,
     last_disk: Option<(Instant, DiskCounters)>,
     last_network: Option<Instant>,
     last_disk_refresh: Option<Instant>,
     gpu_cache: Option<(Instant, Vec<Value>)>,
-    owners: HashMap<(u32, u64), String>,
     physical_cores: Option<usize>,
+}
+
+struct ProcessProbe {
+    process_system: System,
+    process_cache: Option<(Instant, Arc<ProcessSnapshot>)>,
+    owners: HashMap<(u32, u64), String>,
+}
+
+#[derive(Clone, Serialize)]
+struct ProcessRow {
+    pid: u32,
+    name: String,
+    user: String,
+    cpu: f64,
+    mem: f64,
+    status: String,
+    exe: String,
+    #[serde(skip)]
+    name_lower: String,
+    #[serde(skip)]
+    user_lower: String,
+    #[serde(skip)]
+    status_lower: String,
+}
+
+struct ProcessSnapshot {
+    rows: Vec<ProcessRow>,
+    restricted: bool,
+    sampled_at: f64,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ProcessFilter {
+    #[default]
+    All,
+    System,
+    User,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ProcessSort {
+    #[default]
+    Cpu,
+    Mem,
+    Pid,
+    Name,
+    User,
+    Status,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ProcessOrder {
+    Asc,
+    #[default]
+    Desc,
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProcessQuery {
+    offset: u64,
+    limit: u64,
+    q: String,
+    filter: ProcessFilter,
+    sort: ProcessSort,
+    order: ProcessOrder,
+}
+
+impl Default for ProcessQuery {
+    fn default() -> Self {
+        Self {
+            offset: 0,
+            limit: 20,
+            q: String::new(),
+            filter: ProcessFilter::default(),
+            sort: ProcessSort::default(),
+            order: ProcessOrder::default(),
+        }
+    }
+}
+
+impl ProcessQuery {
+    fn validate(mut self) -> Result<Self, ApiError> {
+        if self.q.len() > PROCESS_SEARCH_LIMIT {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "Process search must not exceed 256 UTF-8 bytes".into(),
+            ));
+        }
+        self.limit = self.limit.clamp(1, PROCESS_WINDOW_LIMIT);
+        self.q = self.q.to_lowercase();
+        Ok(self)
+    }
+}
+
+impl ProcessSnapshot {
+    fn window(&self, query: &ProcessQuery) -> Value {
+        // Sort references into the shared snapshot. Process strings and rows
+        // outside the requested three regions never enter the response.
+        let mut rows: Vec<&ProcessRow> = self
+            .rows
+            .iter()
+            .filter(|row| {
+                let system = matches!(
+                    row.user_lower.as_str(),
+                    "system" | "network service" | "local service"
+                );
+                let filter_matches = match query.filter {
+                    ProcessFilter::All => true,
+                    ProcessFilter::System => system,
+                    ProcessFilter::User => !system,
+                };
+                filter_matches
+                    && (query.q.is_empty()
+                        || row.name_lower.contains(&query.q)
+                        || row.user_lower.contains(&query.q)
+                        || row.pid.to_string() == query.q)
+            })
+            .collect();
+        rows.sort_unstable_by(|a, b| {
+            let ordering = match query.sort {
+                ProcessSort::Cpu => a.cpu.total_cmp(&b.cpu),
+                ProcessSort::Mem => a.mem.total_cmp(&b.mem),
+                ProcessSort::Pid => a.pid.cmp(&b.pid),
+                ProcessSort::Name => a.name_lower.cmp(&b.name_lower),
+                ProcessSort::User => a.user_lower.cmp(&b.user_lower),
+                ProcessSort::Status => a.status_lower.cmp(&b.status_lower),
+            };
+            let ordering = match query.order {
+                ProcessOrder::Asc => ordering,
+                ProcessOrder::Desc => ordering.reverse(),
+            };
+            ordering.then_with(|| a.pid.cmp(&b.pid))
+        });
+        let total = rows.len();
+        let limit = query.limit as usize;
+        let offset = usize::try_from(query.offset)
+            .unwrap_or(usize::MAX)
+            .min(total.saturating_sub(limit));
+        let window_start = offset.saturating_sub(limit);
+        let window_end = total.min(offset.saturating_add(limit * 2));
+        json!({
+            "status": "ok",
+            "processes": &rows[window_start..window_end],
+            "total": total,
+            "total_all": self.rows.len(),
+            "offset": offset,
+            "limit": limit,
+            "window_start": window_start,
+            "restricted": self.restricted,
+            "sampled_at": self.sampled_at,
+        })
+    }
 }
 
 impl SystemState {
@@ -55,18 +212,21 @@ impl SystemState {
         Self {
             root: std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
             sampler: Arc::new(tokio::sync::Mutex::new(())),
+            process_sampler: Arc::new(tokio::sync::Mutex::new(())),
+            process_probe: Mutex::new(ProcessProbe {
+                process_system: System::new(),
+                process_cache: None,
+                owners: HashMap::new(),
+            }),
             probe: Mutex::new(Probe {
                 metrics_system,
-                process_system: System::new(),
                 disks: Disks::new(),
                 networks: Networks::new(),
                 metrics_cache: None,
-                process_cache: None,
                 last_disk: None,
                 last_network: None,
                 last_disk_refresh: None,
                 gpu_cache: None,
-                owners: HashMap::new(),
                 physical_cores: System::physical_core_count(),
             }),
         }
@@ -96,31 +256,38 @@ impl SystemState {
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
     }
 
-    async fn processes(self: &Arc<Self>) -> Result<Value, ApiError> {
-        let guard = self.sampler.clone().lock_owned().await;
-        {
-            let probe = self.probe.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((at, value)) = &probe.process_cache
-                && at.elapsed() < PROCESS_TTL
-            {
-                return Ok(value.clone());
-            }
-        }
+    async fn processes(self: &Arc<Self>, query: ProcessQuery) -> Result<Value, ApiError> {
+        let query = query.validate()?;
+        // Process enumeration and account lookup can be slow on busy hosts.
+        // Give them their own single-flight lane so CPU samples keep updating.
+        let guard = self.process_sampler.clone().lock_owned().await;
         let state = self.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = guard;
-            let mut probe = state.probe.lock().unwrap_or_else(|e| e.into_inner());
-            let value = probe.sample_processes();
-            probe.process_cache = Some((Instant::now(), value.clone()));
-            value
+            let snapshot = {
+                let mut probe = state
+                    .process_probe
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some((at, snapshot)) = &probe.process_cache
+                    && at.elapsed() < PROCESS_TTL
+                {
+                    snapshot.clone()
+                } else {
+                    let snapshot = Arc::new(probe.sample_processes());
+                    probe.process_cache = Some((Instant::now(), snapshot.clone()));
+                    snapshot
+                }
+            };
+            snapshot.window(&query)
         })
         .await
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
     }
 
     async fn invalidate_processes(&self) {
-        let _guard = self.sampler.lock().await;
-        self.probe
+        let _guard = self.process_sampler.lock().await;
+        self.process_probe
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .process_cache = None;
@@ -285,8 +452,10 @@ impl Probe {
             "sampled_at":crate::now(),
         })
     }
+}
 
-    fn sample_processes(&mut self) -> Value {
+impl ProcessProbe {
+    fn sample_processes(&mut self) -> ProcessSnapshot {
         self.process_system.refresh_memory();
         self.process_system.refresh_processes_specifics(
             ProcessesToUpdate::All,
@@ -309,13 +478,29 @@ impl Probe {
             let owner = self
                 .owners
                 .entry(key)
-                .or_insert_with(|| process_owner(pid.as_u32(), process));
-            rows.push(json!({"pid":pid.as_u32(),"name":process.name().to_string_lossy(),"user":owner,"cpu":round1(process.cpu_usage() as f64),"mem":percentage(process.memory(),total_mem).unwrap_or(0.0),"status":process.status().to_string(),"exe":""}));
+                .or_insert_with(|| process_owner(pid.as_u32(), process))
+                .clone();
+            let name = process.name().to_string_lossy().into_owned();
+            let status = process.status().to_string();
+            rows.push(ProcessRow {
+                pid: pid.as_u32(),
+                name_lower: name.to_lowercase(),
+                user_lower: owner.to_lowercase(),
+                status_lower: status.to_lowercase(),
+                name,
+                user: owner,
+                cpu: round1(process.cpu_usage() as f64),
+                mem: percentage(process.memory(), total_mem).unwrap_or(0.0),
+                status,
+                exe: String::new(),
+            });
         }
         self.owners.retain(|key, _| alive.contains(key));
-        rows.sort_by_key(|row| row["pid"].as_u64().unwrap_or_default());
-        let restricted = cfg!(target_os = "android");
-        json!({"status":"ok","processes":rows,"restricted":restricted,"sampled_at":crate::now()})
+        ProcessSnapshot {
+            rows,
+            restricted: cfg!(target_os = "android"),
+            sampled_at: crate::now(),
+        }
     }
 }
 
@@ -541,8 +726,11 @@ pub fn router() -> Router<AppState> {
 async fn metrics(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     Ok(Json(state.system.snapshot().await?))
 }
-async fn processes(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
-    Ok(Json(state.system.processes().await?))
+async fn processes(
+    State(state): State<AppState>,
+    Query(query): Query<ProcessQuery>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(state.system.processes(query).await?))
 }
 async fn metrics_upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
     ws.on_upgrade(move |socket| metrics_socket(socket, state.system))
@@ -875,6 +1063,88 @@ mod tests {
         assert_eq!(delta_rate(2048, 1024, 0.0, 1024.0), 0.0);
         assert_eq!(percentage(2, 0), None);
     }
+    fn process_snapshot(count: u32) -> ProcessSnapshot {
+        ProcessSnapshot {
+            rows: (1..=count)
+                .map(|pid| ProcessRow {
+                    pid,
+                    name: format!("Ứng dụng {pid}"),
+                    name_lower: format!("ứng dụng {pid}"),
+                    user: if pid % 2 == 0 { "SYSTEM" } else { "tester" }.into(),
+                    user_lower: if pid % 2 == 0 { "system" } else { "tester" }.into(),
+                    cpu: f64::from(pid),
+                    mem: 0.0,
+                    status: "Running".into(),
+                    status_lower: "running".into(),
+                    exe: String::new(),
+                })
+                .collect(),
+            restricted: false,
+            sampled_at: 123.0,
+        }
+    }
+    #[test]
+    fn process_windows_are_bounded_and_keep_full_filtered_totals() {
+        let snapshot = process_snapshot(20_000);
+        let query = ProcessQuery {
+            offset: 1_000,
+            limit: u64::MAX,
+            sort: ProcessSort::Pid,
+            order: ProcessOrder::Asc,
+            ..ProcessQuery::default()
+        }
+        .validate()
+        .unwrap();
+        let result = snapshot.window(&query);
+        let rows = result["processes"].as_array().unwrap();
+        assert_eq!(result["total"], 20_000);
+        assert_eq!(result["limit"], PROCESS_WINDOW_LIMIT);
+        assert_eq!(result["window_start"], 872);
+        assert_eq!(rows.len(), 384);
+        assert_eq!(rows[0]["pid"], 873);
+        assert_eq!(rows[383]["pid"], 1_256);
+        assert!(rows[0].get("name_lower").is_none());
+    }
+    #[test]
+    fn process_search_filter_sort_and_offsets_apply_to_whole_snapshot() {
+        let snapshot = process_snapshot(1_000);
+        let query = ProcessQuery {
+            q: "ỨNG DỤNG 9".into(),
+            filter: ProcessFilter::User,
+            limit: 3,
+            ..ProcessQuery::default()
+        }
+        .validate()
+        .unwrap();
+        let result = snapshot.window(&query);
+        assert_eq!(result["total"], 56);
+        assert_eq!(result["total_all"], 1_000);
+        assert_eq!(result["processes"][0]["pid"], 999);
+        let result = snapshot.window(
+            &ProcessQuery {
+                q: "1".into(),
+                offset: u64::MAX,
+                limit: 0,
+                ..ProcessQuery::default()
+            }
+            .validate()
+            .unwrap(),
+        );
+        assert_eq!(result["limit"], 1);
+        assert_eq!(result["offset"], result["total"].as_u64().unwrap() - 1);
+        assert!(result["processes"].as_array().unwrap().len() <= 3);
+        assert!(
+            ProcessQuery {
+                q: "a".repeat(257),
+                ..ProcessQuery::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(serde_json::from_value::<ProcessQuery>(json!({"sort":"invalid"})).is_err());
+        assert!(serde_json::from_value::<ProcessQuery>(json!({"filter":"invalid"})).is_err());
+        assert!(serde_json::from_value::<ProcessQuery>(json!({"order":"invalid"})).is_err());
+    }
     #[test]
     fn gpu_parser_ignores_unavailable_measurements() {
         let gpus = parse_gpus(
@@ -919,6 +1189,18 @@ mod tests {
         release_tx.send(()).unwrap();
         runtime.block_on(blocker).unwrap();
         assert_eq!(result.unwrap().unwrap()["sampled_at"], 123);
+    }
+    #[tokio::test]
+    async fn process_scan_does_not_block_cpu_snapshots() {
+        let state = Arc::new(SystemState::new(Path::new(".")));
+        state.probe.lock().unwrap().metrics_cache =
+            Some((Instant::now(), json!({"sampled_at":456})));
+        // Simulate a long native process scan retaining its lane. Metrics must
+        // still serve the shared CPU snapshot without waiting for that scan.
+        let process_guard = state.process_sampler.lock().await;
+        let result = tokio::time::timeout(Duration::from_millis(200), state.snapshot()).await;
+        drop(process_guard);
+        assert_eq!(result.unwrap().unwrap()["sampled_at"], 456);
     }
     #[tokio::test]
     async fn snapshots_are_shared_for_all_consumers() {
