@@ -137,8 +137,8 @@ test('server transport settings use authenticated API and never cache certificat
     await assert.rejects(api.saveServerSettings({ protocol: 'https' }), /Invalid TLS certificate/);
 });
 
-test('capture backend survives API loading, saving and browser reload without unrelated settings patches', async () => {
-    const { api, window, stored } = environment();
+test('automatic capture ignores legacy backend preferences and never sends or persists a browser backend', async () => {
+    const { api, window, stored } = environment({ 'winmng.remoteDesktop': JSON.stringify({ backend: 'wayland', quality: 84 }) });
     const requests = [];
     window.fetch = async (url, options) => {
         requests.push({ url, options });
@@ -146,17 +146,19 @@ test('capture backend survives API loading, saving and browser reload without un
             default_xstartup: 'my-wayland-command', fps: 30, quality: 80, scale: 0.8, allow_input: true }) };
     };
     assert.equal(api.getRemoteDesktop().backend, 'auto');
-    assert.equal((await api.loadRemoteDesktop()).backend, 'x11');
-    assert.equal(api.getRemoteDesktop().backend, 'x11', 'server capture backend reaches the selector');
-    assert.equal((await api.saveRemoteDesktop({ backend: 'gpu', unknown: 'discard' })).backend, 'gpu');
+    assert.equal(api.getRemoteDesktop().quality, 84, 'legacy preferences retain capture quality');
+    assert.equal((await api.loadRemoteDesktop()).backend, 'auto');
+    assert.equal(api.getRemoteDesktop().backend, 'auto', 'provider selection belongs to the server');
+    assert.equal((await api.saveRemoteDesktop({ backend: 'gpu', quality: 90, unknown: 'discard' })).backend, 'auto');
     assert.equal(requests[1].url, '/api/rdp/settings');
     assert.equal(requests[1].options.credentials, 'same-origin');
-    assert.deepEqual(JSON.parse(requests[1].options.body), { backend: 'gpu' });
+    assert.deepEqual(JSON.parse(requests[1].options.body), { quality: 90 });
+    assert.equal(Object.hasOwn(JSON.parse(stored.get('winmng.remoteDesktop')), 'backend'), false);
     const restarted = environment(Object.fromEntries(stored));
-    assert.equal(restarted.api.getRemoteDesktop().backend, 'gpu');
+    assert.equal(restarted.api.getRemoteDesktop().backend, 'auto');
     assert.equal(restarted.api.getRemoteDesktop().default_xstartup, undefined);
     for (const backend of ['auto', 'x11', 'wayland', 'gpu', 'windows']) {
-        assert.equal(api.setRemoteDesktop({ backend }).backend, backend);
+        assert.equal(api.setRemoteDesktop({ backend }).backend, 'auto');
     }
     assert.equal(api.setRemoteDesktop({ backend: 'unsupported' }).backend, 'auto');
     assert.equal(api.setRemoteDesktop({ backend: null }).backend, 'auto');
@@ -166,7 +168,7 @@ test('obsolete virtual desktop startup values never enter capture settings API p
     const saved = { backend: 'wayland', default_xstartup: 'keep-user-configuration-on-server',
         fps: 30, quality: 80, scale: 0.8, allow_input: true };
     const { api, window, stored } = environment({ 'winmng.remoteDesktop': JSON.stringify(saved) });
-    assert.equal(api.getRemoteDesktop().backend, 'wayland', 'existing Wayland capture remains available');
+    assert.equal(api.getRemoteDesktop().backend, 'auto', 'obsolete browser choices cannot force a capture provider');
     assert.equal(api.getRemoteDesktop().default_xstartup, undefined);
     const requests = [];
     window.fetch = async (url, options) => {
@@ -174,9 +176,10 @@ test('obsolete virtual desktop startup values never enter capture settings API p
         return { ok: true, json: async () => ({ ...saved, backend: 'x11' }) };
     };
     const loaded = await api.loadRemoteDesktop();
-    assert.equal(loaded.backend, 'x11');
+    assert.equal(loaded.backend, 'auto');
     assert.equal(loaded.default_xstartup, undefined, 'legacy server fields are ignored by the client');
-    await api.saveRemoteDesktop({ backend: 'gpu', default_xstartup: 'do-not-send' });
-    assert.deepEqual(JSON.parse(requests[1].options.body), { backend: 'gpu' }, 'capture update cannot rewrite legacy startup config');
+    await api.saveRemoteDesktop({ backend: 'gpu', quality: 85, default_xstartup: 'do-not-send' });
+    assert.deepEqual(JSON.parse(requests[1].options.body), { quality: 85 }, 'quality update cannot rewrite legacy provider or startup config');
+    assert.equal(Object.hasOwn(JSON.parse(stored.get('winmng.remoteDesktop')), 'backend'), false);
     assert.equal(JSON.parse(stored.get('winmng.remoteDesktop')).default_xstartup, undefined);
 });

@@ -12,6 +12,7 @@ window.WinMNGSettings?.registerTranslations({
         "Zoom out": "Thu nhỏ",
         "Fit screen": "Vừa màn hình",
         "Remote controls": "Điều khiển từ xa",
+        "Move or hide remote controls": "Kéo hoặc ẩn thanh điều khiển",
         "Keyboard": "Bàn phím",
         "Show shortcut keys": "Hiện hàng phím tắt",
         "Full screen": "Toàn màn hình",
@@ -19,7 +20,7 @@ window.WinMNGSettings?.registerTranslations({
         "Connecting to WebSocket...": "Kết nối WebSocket...",
         "Done": "Xong",
         "Touch controls": "Hướng Dẫn",
-        "Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the bottom controls to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.": "Kéo 1 ngón để rê chuột; chạm để click trái. Chạm 2 ngón để click phải, kéo 2 ngón lên/xuống để cuộn. Chụm/tách 2 ngón để thu phóng. Chạm hai lần rồi giữ để kéo thả. Dùng thanh dưới để chỉnh zoom hoặc vừa màn hình. Ctrl + lăn chuột cũng thu phóng.",
+        "Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the sidebar to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.": "Kéo 1 ngón để rê chuột; chạm để click trái. Chạm 2 ngón để click phải, kéo 2 ngón lên/xuống để cuộn. Chụm/tách 2 ngón để thu phóng. Chạm hai lần rồi giữ để kéo thả. Dùng thanh bên để chỉnh zoom hoặc vừa màn hình. Ctrl + lăn chuột cũng thu phóng.",
         "Cancel": "Hủy",
         "Back": "Quay lại",
         "No": "Không",
@@ -34,7 +35,6 @@ window.WinMNGSettings?.registerTranslations({
         "Clipboard sync needs HTTPS or localhost.": "Đồng bộ bảng nhớ tạm cần HTTPS hoặc localhost.",
         "Allow browser clipboard access to receive remote text.": "Cho phép trình duyệt truy cập bảng nhớ tạm để nhận văn bản từ xa.",
         "Connection is slow. Wait before typing again.": "Kết nối chậm. Hãy chờ trước khi nhập tiếp.",
-        "Capture backend": "Bộ capture",
         "Allow remote keyboard and mouse": "Cho phép bàn phím và chuột từ xa",
         "Close": "Đóng",
         "No displays available. Start a desktop on this machine.": "Chưa có màn hình. Hãy mở desktop trên máy này.",
@@ -62,14 +62,16 @@ window.WinMNGSettings?.registerTranslations({
         min-height: 0;
         min-width: 0;
         width: 100%;
-        display: flex;
-        flex-direction: column;
+        height: 100%;
+        display: block;
         overflow: hidden;
     }
 
     #remote-viewport {
-        position: relative;
-        flex: 1 1 0;
+        position: absolute;
+        inset: 0;
+        box-sizing: border-box;
+        padding-bottom: var(--remote-keybar-height, 0px);
         min-height: 0;
         min-width: 0;
         display: flex;
@@ -104,42 +106,82 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     #remote-controls {
-        flex: 0 0 auto;
+        position: absolute;
+        bottom: 0;
+        left: 12px;
         width: calc(100% - 24px);
-        margin: 0 12px;
         box-sizing: border-box;
         z-index: 101;
-        padding: 5px 0 max(5px, env(safe-area-inset-bottom));
-        background: var(--card-bg);
-        border-top: 1px solid var(--card-border);
+        padding: 4px 4px max(4px, env(safe-area-inset-bottom));
+        border: 1px solid var(--card-border);
+        border-radius: 5px 5px 0 0;
+        background: color-mix(in srgb, var(--card-bg) 68%, transparent);
     }
-
-    #floating-toolbar {
+    #remote-controls[hidden] { display: none; }
+    #remote-toolbar-dock {
+        position: absolute;
+        top: 16px;
+        right: 0;
+        z-index: 103;
         display: flex;
         align-items: center;
-        gap: 5px;
-        overflow-x: auto;
+        max-height: calc(100% - var(--remote-keybar-height, 0px));
+        user-select: none;
+        -webkit-user-select: none;
+    }
+    #remote-toolbar-dock[data-side="left"] { right: auto; left: 0; flex-direction: row-reverse; }
+    #remote-toolbar-handle {
+        width: 17px;
+        height: 54px;
+        padding: 0;
+        flex: 0 0 auto;
+        border: 1px solid var(--card-border);
+        border-radius: 5px 0 0 5px;
+        background: color-mix(in srgb, var(--card-bg) 70%, transparent);
+        color: var(--text-color);
+        font: 600 16px/1 system-ui, sans-serif;
+        touch-action: none;
+        cursor: grab;
+    }
+    #remote-toolbar-dock[data-side="left"] #remote-toolbar-handle { border-radius: 0 5px 5px 0; }
+    #remote-toolbar-dock.dragging #remote-toolbar-handle { cursor: grabbing; }
+    #remote-toolbar-dock[data-collapsed="true"] #floating-toolbar { display: none; }
+    #remote-toolbar-dock[data-collapsed="true"][data-side="right"] #remote-toolbar-handle { border-radius: 5px 0 0 5px; }
+    #remote-toolbar-dock[data-collapsed="true"][data-side="left"] #remote-toolbar-handle { border-radius: 0 5px 5px 0; }
+    #remote-toolbar-handle:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+    #remote-toolbar-dock.dragging { opacity: .9; }
+    #floating-toolbar {
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 3px;
+        padding: 4px;
+        max-height: inherit;
+        overflow-y: auto;
         overscroll-behavior: contain;
         scrollbar-width: none;
+        border: 1px solid var(--card-border);
+        border-radius: 5px 0 0 5px;
+        background: color-mix(in srgb, var(--card-bg) 68%, transparent);
     }
+    #remote-toolbar-dock[data-side="left"] #floating-toolbar { border-radius: 0 5px 5px 0; }
 
     #floating-toolbar button {
         flex: 0 0 auto;
-        width: 45px;
-        height: 37.5px;
-        padding: 3.75px 2.5px;
+        width: 32px;
+        height: 32px;
+        padding: 2px;
         border: 1px solid var(--card-border);
         border-radius: 4px;
-        background: var(--bg-color);
+        background: color-mix(in srgb, var(--bg-color) 72%, transparent);
         color: var(--text-color);
         cursor: pointer;
-        font: 600 17.5px/1 system-ui, sans-serif;
+        font: 600 14px/1 system-ui, sans-serif;
         touch-action: manipulation;
     }
 
     #floating-toolbar button[aria-expanded="true"] { background: var(--primary); color: #fff; }
-    #floating-toolbar button:first-child { margin-left: auto; }
-    #floating-toolbar button:last-child { margin-right: auto; }
     #floating-toolbar button[aria-pressed="true"] { background: #bd3348; border-color: #ff8b9b; color: #fff; }
     #floating-toolbar button:active, .remote-key:active, .remote-key.pressing {
         transform: translateY(1px);
@@ -147,20 +189,21 @@ window.WinMNGSettings?.registerTranslations({
         color: #fff;
         box-shadow: inset 0 2px 4px #0008;
     }
-    #view-controls-btn { font-size: 13.75px !important; }
+    #view-controls-btn { font-size: 11px !important; }
+    #zoom-badge { display: block; font-size: 9px; line-height: 10px; }
     #remote-view-controls {
         position: absolute;
-        bottom: calc(var(--remote-controls-height, 115px) + 4px);
-        right: 12px;
-        z-index: 102;
+        top: 12px;
+        left: 60px;
+        z-index: 104;
         box-sizing: border-box;
         width: min(260px, calc(100% - 24px));
-        max-height: calc(100% - var(--remote-controls-height, 115px) - 8px);
+        max-height: calc(100% - var(--remote-keybar-height, 0px) - 8px);
         overflow: auto;
         padding: 12px;
         border: 1px solid var(--card-border);
         border-radius: 6px;
-        background: var(--card-bg);
+        background: color-mix(in srgb, var(--card-bg) 88%, transparent);
         color: var(--text-color);
         box-shadow: 0 10px 25px rgba(0,0,0,.2);
     }
@@ -277,7 +320,7 @@ window.WinMNGSettings?.registerTranslations({
         overflow-x: auto;
         overscroll-behavior-x: contain;
         scrollbar-width: thin;
-        padding-top: 5px;
+        padding: 0;
         touch-action: pan-x;
     }
     #remote-keybar[hidden] { display: none; }
@@ -288,7 +331,7 @@ window.WinMNGSettings?.registerTranslations({
         padding: 3px 5px;
         border: 1px solid var(--card-border);
         border-radius: 4px;
-        background: var(--bg-color);
+        background: color-mix(in srgb, var(--bg-color) 65%, transparent);
         color: var(--text-color);
         font: 600 11px/1 system-ui, sans-serif;
         touch-action: pan-x;
@@ -300,7 +343,7 @@ window.WinMNGSettings?.registerTranslations({
     .remote-key.active { background: #bd3348; border-color: #ff8b9b; color: #fff; box-shadow: inset 0 2px 4px #0008; }
     .remote-zoom-value { min-width: 42px; padding: 0 2px; color: var(--text-color); text-align: center; font-size: 13px; }
 
-    #monitor-wrapper:fullscreen {
+    .container-full:fullscreen {
         position: fixed;
         inset: 0;
         z-index: 2000;
@@ -346,12 +389,6 @@ window.WinMNGSettings?.registerTranslations({
                         <h3 id="rdp-settings-title" data-i18n="RDP Settings">RDP Settings</h3>
                         <button type="button" class="close-btn" onclick="toggleSettingsModalRDP()" aria-label="Close" data-i18n-aria-label="Close">&times;</button>
                     </div>
-                    <div>
-                        <label for="setting-backend" class="rdp-label" data-i18n="Capture backend">Capture backend</label>
-                        <select id="setting-backend" class="rdp-field" onchange="changeRemoteBackend()">
-                            <option value="auto">Auto</option><option value="x11">X11</option><option value="wayland">Wayland</option><option value="gpu">GPU</option><option value="windows">Windows</option>
-                        </select>
-                    </div>
                     <label class="rdp-toggle">
                         <span data-i18n="Allow remote keyboard and mouse">Allow remote keyboard and mouse</span>
                         <input id="setting-allow-input" type="checkbox" onchange="saveRemoteControls().then(() => startWebSocketRDP(getCurrentCfg())).catch(() => {})">
@@ -359,6 +396,10 @@ window.WinMNGSettings?.registerTranslations({
                     <label class="rdp-toggle">
                         <span data-i18n="Show shortcut keys">Show shortcut keys</span>
                         <input id="setting-show-keybar" type="checkbox" checked>
+                    </label>
+                    <label class="rdp-toggle">
+                        <span data-i18n="Toggle audio">Toggle audio</span>
+                        <input id="setting-audio" type="checkbox" onchange="toggleAudio()">
                     </label>
                     <p id="rdp-settings-status" class="rdp-status" role="status" aria-live="polite"></p>
                     <div class="rdp-setting">
@@ -391,20 +432,22 @@ window.WinMNGSettings?.registerTranslations({
                         <label class="rdp-toggle"><span data-i18n="Server → Client">Server → Client</span><input type="checkbox" id="setting-clip-s2c" onchange="onClipSettingChange()"></label>
                         <p id="rdp-clipboard-status" class="rdp-status" role="status" aria-live="polite"></p>
                     </section>
-                    <div class="rdp-dialog-footer"><button type="button" class="rdp-button" onclick="toggleSettingsModalRDP()" data-i18n="Done">Done</button></div>
+                    <div class="rdp-dialog-footer"><button type="button" class="rdp-button rdp-secondary" onclick="toggleTutorialModal()" data-i18n="Touch controls">Touch controls</button><button type="button" class="rdp-button" onclick="toggleSettingsModalRDP()" data-i18n="Done">Done</button></div>
                 </div>
             </div>
         </div>
     </div>
-    <div id="remote-controls">
-        <div id="floating-toolbar" role="toolbar" aria-label="Remote controls" data-i18n-aria-label="Remote controls" aria-orientation="horizontal">
-            <button type="button" onclick="toggleSettingsModalRDP()" title="RDP Settings" aria-label="RDP Settings" data-i18n-title="RDP Settings" data-i18n-aria-label="RDP Settings"><i class="fas fa-cog" aria-hidden="true"></i></button>
-            <button type="button" id="audio-btn" onclick="toggleAudio()" title="Toggle audio" aria-label="Toggle audio" data-i18n-title="Toggle audio" data-i18n-aria-label="Toggle audio"><i class="fas fa-volume-mute" aria-hidden="true"></i></button>
+    <div id="remote-toolbar-dock" data-side="right" data-collapsed="false">
+        <button type="button" id="remote-toolbar-handle" aria-expanded="true" aria-controls="floating-toolbar" title="Move or hide remote controls" aria-label="Move or hide remote controls" data-i18n-title="Move or hide remote controls" data-i18n-aria-label="Move or hide remote controls"><span aria-hidden="true">›</span></button>
+        <div id="floating-toolbar" role="toolbar" aria-label="Remote controls" data-i18n-aria-label="Remote controls" aria-orientation="vertical">
+            <button type="button" id="remote-settings-btn" onclick="toggleSettingsModalRDP()" title="RDP Settings" aria-label="RDP Settings" data-i18n-title="RDP Settings" data-i18n-aria-label="RDP Settings"><i class="fas fa-cog" aria-hidden="true"></i></button>
             <button type="button" id="keyboard-btn" aria-pressed="false" title="Keyboard" aria-label="Keyboard" data-i18n-title="Keyboard" data-i18n-aria-label="Keyboard"><i class="fas fa-keyboard" aria-hidden="true"></i></button>
             <button type="button" id="view-controls-btn" title="Zoom and fit" aria-label="Zoom and fit" data-i18n-title="Zoom and fit" data-i18n-aria-label="Zoom and fit" aria-expanded="false" aria-controls="remote-view-controls"><span aria-hidden="true">⌕</span><br><span id="zoom-badge">Fit</span></button>
             <button type="button" onclick="toggleFullScreen()" id="fs-btn" title="Full screen" aria-label="Full screen" data-i18n-title="Full screen" data-i18n-aria-label="Full screen"><i class="fas fa-expand" aria-hidden="true"></i></button>
-            <button type="button" onclick="toggleTutorialModal()" title="Touch controls" aria-label="Touch controls" data-i18n-title="Touch controls" data-i18n-aria-label="Touch controls">?</button>
+            <button type="button" id="toggle-keybar-btn" aria-pressed="true" title="Show shortcut keys" aria-label="Show shortcut keys" data-i18n-title="Show shortcut keys" data-i18n-aria-label="Show shortcut keys" aria-controls="remote-keybar"><i class="fas fa-ellipsis-h" aria-hidden="true"></i></button>
         </div>
+    </div>
+    <div id="remote-controls">
         <div id="remote-keybar" role="toolbar" aria-label="Remote keyboard shortcuts" aria-orientation="horizontal">
             <button type="button" class="remote-key" data-remote-key="Escape" aria-label="Escape">Esc</button>
             <button type="button" class="remote-key" data-remote-modifier="shiftKey" aria-pressed="false">Shift</button>
@@ -429,7 +472,7 @@ window.WinMNGSettings?.registerTranslations({
 <div id="tutorial-modal" role="dialog" aria-modal="true" aria-labelledby="rdp-tutorial-title" style="display:none;">
     <div class="rdp-dialog" tabindex="-1">
         <div class="rdp-dialog-header"><h2 id="rdp-tutorial-title" data-i18n="Touch controls">Touch controls</h2><button type="button" class="close-btn" onclick="toggleTutorialModal()" aria-label="Close" data-i18n-aria-label="Close">&times;</button></div>
-        <p data-i18n="Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the bottom controls to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.">Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the bottom controls to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.</p>
+        <p data-i18n="Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the sidebar to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.">Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the sidebar to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.</p>
         <div class="rdp-dialog-footer"><button type="button" class="rdp-button" onclick="toggleTutorialModal()" data-i18n="Done">Done</button></div>
     </div>
 </div>
@@ -488,18 +531,20 @@ window.WinMNGSettings?.registerTranslations({
     }, true);
     let zoomLevel = 1;
     let fitScale = 1;
+    let remoteKeybarHeight = 0;
+    function remoteUsableHeight() { return Math.max(1, remoteViewport.clientHeight - remoteKeybarHeight); }
 
     function fitRemoteViewport(preservePoint) {
         const width = canvas.width, height = canvas.height;
         if (!width || !height) return;
         const box = remoteViewport.getBoundingClientRect();
         const availableWidth = Math.max(1, remoteViewport.clientWidth - 8);
-        const availableHeight = Math.max(1, remoteViewport.clientHeight - 8);
+        const availableHeight = Math.max(1, remoteUsableHeight() - 8);
         fitScale = Math.min(availableWidth / width, availableHeight / height);
         if (!Number.isFinite(fitScale) || fitScale <= 0) return;
         const previousScale = Number(monitorBox.dataset.displayScale);
         const previousBox = monitorBox.getBoundingClientRect();
-        const point = preservePoint || { x: remoteViewport.clientWidth / 2, y: remoteViewport.clientHeight / 2 };
+        const point = preservePoint || { x: remoteViewport.clientWidth / 2, y: remoteUsableHeight() / 2 };
         const contentX = previousScale > 0 ? (box.left + point.x - previousBox.left) / previousScale : width / 2;
         const contentY = previousScale > 0 ? (box.top + point.y - previousBox.top) / previousScale : height / 2;
         const displayScale = fitScale * zoomLevel;
@@ -548,11 +593,38 @@ window.WinMNGSettings?.registerTranslations({
     viewControlsButton.addEventListener('click', () => {
         viewControls.hidden = !viewControls.hidden;
         viewControlsButton.setAttribute('aria-expanded', String(!viewControls.hidden));
+        positionRemoteToolbar();
     });
-    document.getElementById('floating-toolbar').addEventListener('pointerdown', event => {
+    const floatingToolbar = document.getElementById('floating-toolbar');
+    floatingToolbar.addEventListener('pointerdown', event => {
         // Keep the active IME and do not summon it when using control buttons.
         if (event.target.closest('button')) event.preventDefault();
     });
+    function installRemoteTouchButton(button) {
+        let pointer = null, lastPointerActivation = -Infinity;
+        button.addEventListener('pointerdown', event => {
+            if (event.isPrimary !== false && (event.pointerType === 'touch' || event.pointerType === 'pen')) pointer = event.pointerId;
+        });
+        button.addEventListener('pointercancel', () => { pointer = null; });
+        button.addEventListener('pointerleave', () => { pointer = null; });
+        button.addEventListener('pointerup', event => {
+            if (pointer === null || event.pointerId !== pointer) return;
+            pointer = null;
+            event.preventDefault();
+            // Keep fullscreen and other controls inside Android's trusted
+            // release activation even if canceled pointerdown omits its click.
+            lastPointerActivation = -Infinity;
+            button.click();
+            lastPointerActivation = Date.now();
+        });
+        button.addEventListener('click', event => {
+            if (event.isTrusted && Date.now() - lastPointerActivation < 750) {
+                event.preventDefault(); event.stopImmediatePropagation();
+            }
+        }, true);
+    }
+    floatingToolbar.querySelectorAll('button:not(#keyboard-btn)').forEach(installRemoteTouchButton);
+    viewControls.querySelectorAll('button').forEach(installRemoteTouchButton);
     viewControls.addEventListener('pointerdown', event => {
         if (event.target.closest('button')) event.preventDefault();
     });
@@ -562,23 +634,124 @@ window.WinMNGSettings?.registerTranslations({
             viewControlsButton.setAttribute('aria-expanded', 'false');
         }
     });
-    function updateRemoteLayout() {
+    const remoteToolbarDock = document.getElementById('remote-toolbar-dock');
+    const remoteToolbarHandle = document.getElementById('remote-toolbar-handle');
+    const remoteToolbarState = { side: 'right', position: 0.15, collapsed: false };
+    try {
+        const stored = JSON.parse(localStorage.getItem('rdp_toolbar_v1') || '{}');
+        if (stored.side === 'left' || stored.side === 'right') remoteToolbarState.side = stored.side;
+        if (Number.isFinite(stored.position)) remoteToolbarState.position = Math.max(0, Math.min(1, stored.position));
+        remoteToolbarState.collapsed = stored.collapsed === true;
+    } catch (_) {}
+    function saveRemoteToolbar() {
+        try { localStorage.setItem('rdp_toolbar_v1', JSON.stringify(remoteToolbarState)); } catch (_) {}
+    }
+    function positionRemoteToolbar() {
+        const wrapper = document.getElementById('monitor-wrapper');
+        const width = wrapper.clientWidth, height = Math.max(1, wrapper.clientHeight - remoteKeybarHeight);
+        remoteToolbarDock.dataset.side = remoteToolbarState.side;
+        remoteToolbarDock.dataset.collapsed = String(remoteToolbarState.collapsed);
+        remoteToolbarDock.style.maxHeight = `${height}px`;
+        remoteToolbarHandle.style.height = `${Math.min(54, height)}px`;
+        const toolbar = document.getElementById('floating-toolbar');
+        toolbar.style.maxHeight = `${height}px`;
+        const dockHeight = Math.min(height, remoteToolbarDock.offsetHeight);
+        const top = Math.max(0, height - dockHeight) * remoteToolbarState.position;
+        remoteToolbarDock.style.top = `${top}px`;
+        remoteToolbarHandle.setAttribute('aria-expanded', String(!remoteToolbarState.collapsed));
+        remoteToolbarHandle.firstElementChild.textContent = (remoteToolbarState.side === 'right') !== remoteToolbarState.collapsed ? '›' : '‹';
+        if (!viewControls.hidden) {
+            const dockWidth = remoteToolbarDock.offsetWidth;
+            viewControls.style.width = `${Math.max(1, Math.min(260, width - dockWidth - 8))}px`;
+            viewControls.style.maxHeight = `${Math.max(1, height - 8)}px`;
+            viewControls.style.left = remoteToolbarState.side === 'left' ? `${dockWidth + 4}px` : 'auto';
+            viewControls.style.right = remoteToolbarState.side === 'right' ? `${dockWidth + 4}px` : 'auto';
+            viewControls.style.top = `${Math.max(4, Math.min(top, height - viewControls.offsetHeight - 4))}px`;
+        }
+    }
+    let toolbarGesture = null, toolbarPointerActivation = -Infinity;
+    remoteToolbarHandle.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || event.isPrimary === false) return;
+        event.preventDefault();
+        toolbarGesture = { id: event.pointerId, x: event.clientX, y: event.clientY, top: remoteToolbarDock.offsetTop, moved: false };
+        remoteToolbarHandle.setPointerCapture?.(event.pointerId);
+    });
+    remoteToolbarHandle.addEventListener('pointermove', event => {
+        if (!toolbarGesture || event.pointerId !== toolbarGesture.id) return;
+        event.preventDefault();
+        const dx = event.clientX - toolbarGesture.x, dy = event.clientY - toolbarGesture.y;
+        toolbarGesture.moved ||= Math.hypot(dx, dy) > 6;
+        if (!toolbarGesture.moved) return;
+        remoteToolbarDock.classList.add('dragging');
+        const wrapper = document.getElementById('monitor-wrapper');
+        const bounds = wrapper.getBoundingClientRect();
+        if (Math.abs(dx) > 24) remoteToolbarState.side = event.clientX < bounds.left + bounds.width / 2 ? 'left' : 'right';
+        const travel = Math.max(0, wrapper.clientHeight - remoteKeybarHeight - remoteToolbarDock.offsetHeight);
+        remoteToolbarState.position = travel > 0 ? Math.max(0, Math.min(1, (toolbarGesture.top + dy) / travel)) : 0;
+        positionRemoteToolbar();
+    });
+    function finishToolbarGesture(event, cancelled = false) {
+        if (!toolbarGesture || event.pointerId !== toolbarGesture.id) return;
+        event.preventDefault();
+        const moved = toolbarGesture.moved;
+        toolbarGesture = null;
+        remoteToolbarDock.classList.remove('dragging');
+        if (!cancelled && !moved) remoteToolbarState.collapsed = !remoteToolbarState.collapsed;
+        if (remoteToolbarHandle.hasPointerCapture?.(event.pointerId)) remoteToolbarHandle.releasePointerCapture(event.pointerId);
+        toolbarPointerActivation = Date.now();
+        if (remoteToolbarState.collapsed) { viewControls.hidden = true; viewControlsButton.setAttribute('aria-expanded', 'false'); }
+        positionRemoteToolbar(); saveRemoteToolbar();
+    }
+    remoteToolbarHandle.addEventListener('pointerup', event => finishToolbarGesture(event));
+    remoteToolbarHandle.addEventListener('pointercancel', event => finishToolbarGesture(event, true));
+    remoteToolbarHandle.addEventListener('lostpointercapture', event => finishToolbarGesture(event, true));
+    remoteToolbarHandle.addEventListener('click', event => {
+        event.preventDefault();
+        if (Date.now() - toolbarPointerActivation < 750 || event.detail > 0) return;
+        remoteToolbarState.collapsed = !remoteToolbarState.collapsed;
+        if (remoteToolbarState.collapsed) { viewControls.hidden = true; viewControlsButton.setAttribute('aria-expanded', 'false'); }
+        positionRemoteToolbar(); saveRemoteToolbar();
+    });
+    function remoteVisibleBounds() {
         const viewport = window.visualViewport;
         const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
-        const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight;
+        const width = viewport?.width || window.innerWidth;
+        let height = viewport?.height || window.innerHeight;
+        const keyboard = navigator.virtualKeyboard?.boundingRect;
+        if (keyboard && keyboard.height > 0 && keyboard.width > 0) {
+            const keyboardTop = Number(keyboard.top ?? keyboard.y);
+            const keyboardLeft = Number(keyboard.left ?? keyboard.x);
+            if (Number.isFinite(keyboardTop) && Number.isFinite(keyboardLeft)
+                && keyboardLeft < left + width && keyboardLeft + keyboard.width > left
+                && keyboardTop >= top && keyboardTop < top + height) height = Math.max(1, keyboardTop - top);
+        }
+        return { left, top, width, height };
+    }
+    function updateRemoteLayout() {
+        const { left, top, width, height } = remoteVisibleBounds();
         const wrapper = document.getElementById('monitor-wrapper');
-        const full = document.fullscreenElement === wrapper || document.webkitFullscreenElement === wrapper;
+        const fullscreenTarget = wrapper.parentElement;
+        const full = document.fullscreenElement === fullscreenTarget || document.webkitFullscreenElement === fullscreenTarget;
         const headerBottom = document.getElementById('topNav')?.getBoundingClientRect().bottom || 0;
         const contentTop = full ? top : Math.min(top + height, Math.max(top, headerBottom + 4));
         const target = full ? wrapper : wrapper.parentElement;
-        if (!full) { wrapper.style.width = ''; wrapper.style.height = ''; wrapper.style.top = ''; wrapper.style.left = ''; }
+        if (!full) {
+            Object.assign(wrapper.style, { position: 'relative', width: '100%', height: '100%', top: '', left: '', right: '', bottom: '' });
+        } else {
+            // Browsers force the fullscreen element itself to 100vh using UA
+            // !important rules. Size its inner stage to the visible IME area.
+            wrapper.style.position = 'fixed';
+        }
         Object.assign(target.style, { left: `${left}px`, top: `${contentTop}px`, width: `${width}px`, height: `${Math.max(0, top + height - contentTop)}px` });
+        if (full) { wrapper.style.right = 'auto'; wrapper.style.bottom = 'auto'; }
         hiddenInput.style.left = `${left + 4}px`;
         hiddenInput.style.top = `${top + Math.max(4, height - 12)}px`;
         for (const id of remoteDialogIds) {
             Object.assign(document.getElementById(id).style, { inset: 'auto', left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
         }
-        wrapper.style.setProperty('--remote-controls-height', `${document.getElementById('remote-controls').offsetHeight}px`);
+        remoteKeybarHeight = document.getElementById('remote-controls').hidden ? 0 : document.getElementById('remote-controls').offsetHeight;
+        wrapper.style.setProperty('--remote-keybar-height', `${remoteKeybarHeight}px`);
+        positionRemoteToolbar();
         fitRemoteViewport();
     }
     let layoutFrame = null;
@@ -589,8 +762,10 @@ window.WinMNGSettings?.registerTranslations({
     window.addEventListener('resize', scheduleRemoteLayout);
     window.addEventListener('orientationchange', scheduleRemoteLayout);
     document.addEventListener('fullscreenchange', scheduleRemoteLayout);
+    document.addEventListener('webkitfullscreenchange', scheduleRemoteLayout);
     window.visualViewport?.addEventListener('resize', scheduleRemoteLayout);
     window.visualViewport?.addEventListener('scroll', scheduleRemoteLayout);
+    navigator.virtualKeyboard?.addEventListener('geometrychange', scheduleRemoteLayout);
     if (window.ResizeObserver) new ResizeObserver(scheduleRemoteLayout).observe(document.getElementById('remote-controls'));
     updateRemoteLayout();
     if (window.MutationObserver) {
@@ -614,7 +789,6 @@ window.WinMNGSettings?.registerTranslations({
 
     function applyRemoteControls(value, applyQuality = false) {
         remoteControls = { ...remoteControls, ...value };
-        document.getElementById('setting-backend').value = remoteControls.backend;
         document.getElementById('setting-allow-input').checked = !!remoteControls.allow_input;
         if (applyQuality) {
             for (const name of ['fps', 'quality', 'scale']) {
@@ -635,7 +809,6 @@ window.WinMNGSettings?.registerTranslations({
 
     function saveRemoteControls() {
         const patch = {
-            backend: document.getElementById('setting-backend').value,
             allow_input: document.getElementById('setting-allow-input').checked,
             fps: Number(document.getElementById('setting-fps').value),
             quality: Number(document.getElementById('setting-quality').value),
@@ -652,15 +825,6 @@ window.WinMNGSettings?.registerTranslations({
         };
         remoteSave = remoteSave.catch(() => {}).then(save);
         return remoteSave.catch(error => { status.textContent = error.message; throw error; });
-    }
-
-    async function changeRemoteBackend() {
-        try {
-            await saveRemoteControls();
-            await populateMonitorList();
-            saveRDPConfig();
-            await startWebSocketRDP(getCurrentCfg());
-        } catch (_) { /* Status is shown beside the controls. */ }
     }
 
     function saveRDPConfig() {
@@ -960,11 +1124,11 @@ window.WinMNGSettings?.registerTranslations({
             read();
         }).catch(() => { });
     }
-    function stopAudio() { audioActive = false; if (abortCtrl) abortCtrl.abort(); if (audioCtx) audioCtx.close(); }
+    function stopAudio() { audioActive = false; if (abortCtrl) abortCtrl.abort(); if (audioCtx) audioCtx.close(); document.getElementById('setting-audio').checked = false; }
     function toggleAudio() {
-        const btn = document.getElementById('audio-btn');
-        if (audioActive) { stopAudio(); btn.innerHTML = '<i class="fas fa-volume-mute"></i>'; btn.style.backgroundColor = '#e83e8c'; }
-        else { audioActive = true; startAudio(); btn.innerHTML = '<i class="fas fa-volume-up"></i>'; btn.style.backgroundColor = '#fd7e14'; }
+        if (audioActive) stopAudio();
+        else { audioActive = true; startAudio(); }
+        document.getElementById('setting-audio').checked = audioActive;
     }
 
     let isMouseDown = false, lastX = 0, lastY = 0, dragDistance = 0, clickTimeout = null, lastMoveTime = 0;
@@ -1355,11 +1519,12 @@ window.WinMNGSettings?.registerTranslations({
         follow: point => {
             const rect = monitorBox.getBoundingClientRect(), viewport = remoteViewport.getBoundingClientRect();
             const x = rect.left + rect.width * point.x, y = rect.top + rect.height * point.y;
-            const margin = Math.min(28, viewport.width / 4, viewport.height / 4);
+            const bottom = viewport.top + remoteUsableHeight();
+            const margin = Math.min(28, viewport.width / 4, remoteUsableHeight() / 4);
             if (x < viewport.left + margin) remoteViewport.scrollLeft += x - viewport.left - margin;
             else if (x > viewport.right - margin) remoteViewport.scrollLeft += x - viewport.right + margin;
             if (y < viewport.top + margin) remoteViewport.scrollTop += y - viewport.top - margin;
-            else if (y > viewport.bottom - margin) remoteViewport.scrollTop += y - viewport.bottom + margin;
+            else if (y > bottom - margin) remoteViewport.scrollTop += y - bottom + margin;
         }
     });
     const remoteCursor = document.createElement('span');
@@ -1634,12 +1799,18 @@ window.WinMNGSettings?.registerTranslations({
     function applyKeybarVisibility() {
         stopRemoteKeyRepeat();
         remoteKeybar.hidden = !showKeybar.checked;
+        document.getElementById('remote-controls').hidden = !showKeybar.checked;
+        document.getElementById('toggle-keybar-btn').setAttribute('aria-pressed', String(showKeybar.checked));
         if (remoteKeybar.hidden) resetRemoteModifiers();
         scheduleRemoteLayout();
     }
     showKeybar.addEventListener('change', () => {
         try { localStorage.setItem('rdp_show_keybar', String(showKeybar.checked)); } catch (_) {}
         applyKeybarVisibility();
+    });
+    document.getElementById('toggle-keybar-btn').addEventListener('click', () => {
+        showKeybar.checked = !showKeybar.checked;
+        showKeybar.dispatchEvent(new Event('change', { bubbles: true }));
     });
     applyKeybarVisibility();
     document.addEventListener('keydown', event => {
@@ -1664,9 +1835,9 @@ window.WinMNGSettings?.registerTranslations({
 
     function toggleFullScreen() {
         const doc = window.document;
-        const target = document.getElementById('monitor-wrapper');
+        const target = document.getElementById('monitor-wrapper').parentElement;
         if (!doc.fullscreenElement && !doc.mozFullScreenElement && !doc.webkitFullscreenElement && !doc.msFullscreenElement) {
-            if (target.requestFullscreen) target.requestFullscreen();
+            if (target.requestFullscreen) target.requestFullscreen({ navigationUI: 'hide' })?.catch(() => {});
             else if (target.msRequestFullscreen) target.msRequestFullscreen();
             else if (target.mozRequestFullScreen) target.mozRequestFullScreen();
             else if (target.webkitRequestFullscreen) target.webkitRequestFullscreen(Element.ALLOW_KEYBOARD_INPUT);
@@ -1680,7 +1851,7 @@ window.WinMNGSettings?.registerTranslations({
 
     async function populateMonitorList() {
         try {
-            const data = await remoteJson('/api/monitor/list?backend=' + encodeURIComponent(document.getElementById('setting-backend').value || 'auto'));
+            const data = await remoteJson('/api/monitor/list');
             const select = document.getElementById('setting-monitor');
             let saved = {};
             try { saved = JSON.parse(localStorage.getItem(RDP_STORAGE_KEY) || '{}'); } catch (_) {}

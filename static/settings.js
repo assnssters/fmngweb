@@ -21,7 +21,7 @@
             'settings.light': 'Sáng', 'settings.dark': 'Tối', 'settings.toggleTheme': 'Chuyển sáng / tối',
             'settings.all': 'Tất cả cài đặt', 'settings.terminal': 'Terminal', 'settings.fontSize': 'Cỡ chữ',
             'settings.reset': 'Đặt lại tùy chọn', 'settings.saved': 'Đã lưu tùy chọn.',
-            'settings.remoteDesktop': 'Điều khiển màn hình từ xa', 'settings.captureBackend': 'Bộ capture',
+            'settings.remoteDesktop': 'Điều khiển màn hình từ xa',
             'settings.fps': 'Khung hình / giây',
             'settings.quality': 'Chất lượng JPEG', 'settings.scale': 'Tỷ lệ màn hình',
             'settings.allowInput': 'Cho phép bàn phím và chuột từ xa',
@@ -67,7 +67,7 @@
             return integer ? Math.round(boundedValue) : boundedValue;
         };
         return {
-            backend: ['auto', 'x11', 'wayland', 'gpu', 'windows'].includes(value.backend) ? value.backend : remoteDefaults.backend,
+            backend: 'auto',
             fps: number(value.fps, remoteDefaults.fps, 1, 60, true),
             quality: number(value.quality, remoteDefaults.quality, 10, 100, true),
             scale: number(value.scale, remoteDefaults.scale, 0.1, 1, false),
@@ -79,7 +79,8 @@
     }
     function writeRemote(value) {
         const remote = normalizeRemote(value);
-        write(REMOTE_KEY, JSON.stringify(remote));
+        const { backend: _, ...preferences } = remote;
+        write(REMOTE_KEY, JSON.stringify(preferences));
         return remote;
     }
     async function loadRemoteDesktop() {
@@ -94,7 +95,7 @@
     async function saveRemoteDesktop(value) {
         value = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
         const patch = {};
-        Object.keys(remoteDefaults).forEach(key => { if (Object.hasOwn(value, key)) patch[key] = value[key]; });
+        Object.keys(remoteDefaults).forEach(key => { if (key !== 'backend' && Object.hasOwn(value, key)) patch[key] = value[key]; });
         if (typeof window.fetch !== 'function') return writeRemote({ ...readRemote(), ...patch });
         const response = await window.fetch('/api/rdp/settings', {
             method: 'PUT', credentials: 'same-origin',

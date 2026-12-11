@@ -117,8 +117,13 @@ này trong cấu hình riêng của nó. Có thể ghi đè bằng `--protocol h
 `--tls-cert PATH`, `--tls-key PATH`. Dùng certificate có chuỗi tin cậy phù hợp
 với trình duyệt và máy kết nối tới relay.
 
-`remote_desktop` chọn backend capture (`auto`, `x11`, `wayland`, `gpu`,
-`windows`); bàn phím, chuột và clipboard dùng cùng phiên/backend capture.
+Remote tự tìm backend capture đang hoạt động; trên Linux thử desktop
+Wayland, X11 rồi GPU/DRM khi các đường trước không dùng được. Provider đã
+capture thành công được dùng chung cho bàn phím, chuột và clipboard; GPU/DRM
+chỉ có hình ảnh nếu hệ thống không cung cấp đường input tương ứng.
+Giao diện không có lựa chọn backend và bỏ qua lựa chọn cũ của trình duyệt.
+`remote_desktop.backend` (`auto`, `x11`, `wayland`, `gpu`, `windows`) và
+`--remote-backend` vẫn hỗ trợ cấu hình thủ công để tương thích; mặc định `auto`.
 FPS, JPEG quality và scale được giới hạn khi đọc cấu hình. `allow_input`
 mặc định là `false`. Chỉnh capture, input và chất lượng trong hộp bánh răng
 ngay trong tab **Remote desktop**. Các tùy chọn này được lưu vào `config.json`;
@@ -126,18 +131,23 @@ các trường cấu hình cũ không còn dùng vẫn được giữ trong file
 
 Trên điện thoại, vùng Remote hoạt động như bàn rê chuột: kéo một ngón để rê,
 chạm một ngón để click trái, chạm hai ngón để click phải, kéo hai ngón
-lên/xuống để cuộn. Chụm/tách hai ngón để thu phóng; thanh dưới có thanh chỉnh
+lên/xuống để cuộn. Chụm/tách hai ngón để thu phóng; thanh bên có thanh chỉnh
 zoom và **Fit**. Trên máy tính, **Ctrl + lăn chuột** thu phóng tại con trỏ.
 Chạm hai lần rồi giữ và kéo để kéo thả bằng chuột trái.
 
-Thanh điều khiển dưới vùng Remote có ba hàng: Settings/Audio/Keyboard/
-Zoom/Fullscreen và hai hàng phím tắt. Phím lên nằm ngay trên phím xuống;
-hai hàng phím dưới dùng nút gọn, thanh có khoảng cách 12 px với hai cạnh
-màn hình. Cuộn ngang vùng phím để dùng các phím bổ sung.
+Thanh bên Remote kiểu noVNC có năm nút Settings/Keyboard/Zoom/Fullscreen/
+hiện-ẩn phím tắt. Kéo tay nắm để đổi vị trí theo chiều dọc hoặc chuyển thanh
+sang cạnh còn lại; bấm tay nắm để thu gọn/mở lại. Thanh bên tự nhích lên khi
+hai hàng phím tắt mở phía dưới. Audio và hướng dẫn nằm trong Settings.
+Hai hàng phím tắt nhỏ, nền trong mờ nằm phía dưới màn hình; phím lên nằm ngay
+trên phím xuống. Cuộn ngang vùng phím để dùng các phím bổ sung.
+Khi rê con trỏ xuống đáy màn hình đang zoom, nội dung cuộn lên đủ để đáy
+desktop hiện ngay phía trên hàng phím, tránh che vùng thao tác.
 Ctrl/Alt/Shift giữ trạng thái tới lần bấm tiếp theo để ghép với phím khác;
 phím điều hướng, Delete và Backspace hỗ trợ nhấn giữ. Các nút điều khiển
-không tự mở/đóng bàn phím ảo. Nút Keyboard điều khiển bàn phím; khung Remote
-co lại để giữ cả ba hàng phía trên bàn phím. Trong Settings của Remote,
+không tự mở/đóng bàn phím ảo. Nút Keyboard điều khiển bàn phím, kể cả trong
+chế độ toàn màn hình trên điện thoại; thanh phím bám phía trên bàn phím khi
+mở, xoay hoặc phóng to. Trong Settings của Remote,
 **Show shortcut keys** bật/tắt hai hàng phím dưới và lưu trên trình duyệt.
 
 `relay.token` là token đăng ký tùy chọn dùng chung giữa relay và agent;

@@ -276,6 +276,13 @@ async function main() {
         const display = ':' + await until(() => xvfbOutput.match(/^(\d+)\s/m)?.[1], 'isolated X server');
         const env = { ...process.env, HOME: home, USERPROFILE: home, DISPLAY: display, XAUTHORITY: '', LC_ALL: 'C.utf8', PATH: stubs + path.delimiter + process.env.PATH, WINMNG_LEGACY_HELPER_LOG: trace, WINMNG_RELAY_TOKEN: crypto.randomBytes(24).toString('hex') };
         delete env.WAYLAND_DISPLAY; delete env.XDG_SESSION_TYPE; delete env.HOST; delete env.PORT;
+        env.WINMNG_REMOTE_BACKEND = 'auto';
+        if (!viaRelay) {
+            // A stale compositor environment must not hide a working X11
+            // display when automatic capture is the only UI choice.
+            env.WAYLAND_DISPLAY = 'winmng-missing-compositor';
+            env.XDG_RUNTIME_DIR = temporary;
+        }
         fixture = spawn(executable, [], { env, stdio: ['pipe', 'pipe', 'pipe'] });
         let pending = '';
         fixture.stdout.on('data', bytes => {
@@ -296,8 +303,8 @@ async function main() {
             relay.stderr.on('data', bytes => { relayOutput += bytes; });
             relayBase = await until(() => relayOutput.match(/listening on (http:\/\/[^\s]+)/)?.[1], 'relay listen');
         }
-        const serverArgs = ['--host', '127.0.0.1', '--port', '0', '--remote-backend', 'x11', '--allow-remote-input'];
-        if (viaRelay) serverArgs.push('--outbound-only', '--server', relayBase);
+        const serverArgs = ['--host', '127.0.0.1', '--port', '0', '--allow-remote-input'];
+        if (viaRelay) serverArgs.push('--remote-backend', 'x11', '--outbound-only', '--server', relayBase);
         server = spawn(binary, serverArgs, { env, stdio: ['ignore', 'pipe', 'pipe'] });
         server.stdout.on('data', bytes => { serverOutput += bytes; });
         server.stderr.on('data', bytes => { serverOutput += bytes; });

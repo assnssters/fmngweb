@@ -41,7 +41,7 @@ async function main() {
                     response.writeHead(200, { 'content-type': type }).end(bytes);
                 } catch (_) { response.writeHead(404).end(); }
             } else if (pathname.startsWith('/api/')) {
-                apiRequests.push(pathname);
+                apiRequests.push(request.url);
                 const value = pathname === '/api/monitor/list' ? []
                     : pathname === '/api/rdp/settings' ? { backend: 'auto', allow_input: true, fps: 25, quality: 70, scale: 0.7 }
                         : pathname === '/api/rdp/capabilities' ? { platform: 'test' } : {};
@@ -92,6 +92,15 @@ async function main() {
             await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
             await settle();
         }
+        async function dragHandle(x, y) {
+            const start=await evaluate(`(() => {const r=document.getElementById('remote-toolbar-handle').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+            await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, x: start.x, y: start.y }] });
+            for(let step=1;step<=8;step++) {
+                await call('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ id: 1, x:start.x+(x-start.x)*step/8, y:start.y+(y-start.y)*step/8 }] });
+            }
+            await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            await settle();
+        }
         await call('Runtime.enable'); await call('Page.enable');
         await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
         await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
@@ -99,6 +108,9 @@ async function main() {
             const viewport=new EventTarget();Object.assign(viewport,{width:innerWidth,height:innerHeight,offsetTop:0,offsetLeft:0,scale:1});
             viewport.resize=(width,height,offsetTop=0,offsetLeft=0,scale=1)=>{Object.assign(viewport,{width,height,offsetTop,offsetLeft,scale});viewport.dispatchEvent(new Event('resize'));};
             Object.defineProperty(window,'visualViewport',{value:viewport});window.__testViewport=viewport;
+            const keyboard=new EventTarget();keyboard.boundingRect={x:0,y:innerHeight,width:innerWidth,height:0};keyboard.show=()=>{};
+            keyboard.resize=(top,height,width=innerWidth)=>{keyboard.boundingRect={x:0,y:top,width,height};keyboard.dispatchEvent(new Event('geometrychange'));};
+            Object.defineProperty(navigator,'virtualKeyboard',{value:keyboard});window.__testKeyboard=keyboard;
             window.__imeFocus=[];window.__lastInputGesture=null;
             for(const type of ['pointerup','click']) window.addEventListener(type,event=>{window.__lastInputGesture={type:event.type,trusted:event.isTrusted,active:navigator.userActivation.isActive};},true);
             const textareaFocus=HTMLTextAreaElement.prototype.focus;
@@ -120,22 +132,28 @@ async function main() {
             const keyRect=key=>{const r=document.querySelector('[data-remote-key="'+key+'"]').getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
             const keyRows=[...new Set([...document.querySelectorAll('.remote-key')].map(key=>key.getBoundingClientRect().y))];
             const tool=document.querySelector('#floating-toolbar button').getBoundingClientRect();
-            return {viewport:rect('remote-viewport'),dock:rect('remote-controls'),toolbar:rect('floating-toolbar'),keys:rect('remote-keybar'),up:keyRect('ArrowUp'),down:keyRect('ArrowDown'),keyRows,tool:{width:tool.width,height:tool.height},pageWidth:document.documentElement.scrollWidth,focus:document.activeElement.id};
+            return {wrapper:rect('monitor-wrapper'),side:rect('remote-toolbar-dock'),handle:rect('remote-toolbar-handle'),viewport:rect('remote-viewport'),dock:rect('remote-controls'),toolbar:rect('floating-toolbar'),keys:rect('remote-keybar'),up:keyRect('ArrowUp'),down:keyRect('ArrowDown'),keyRows,tool:{width:tool.width,height:tool.height},pageWidth:document.documentElement.scrollWidth,focus:document.activeElement.id};
         })()`);
         let boxes = await geometry();
         assert.equal(boxes.keyRows.length, 2, 'shortcut keys use exactly two rows below the controls');
         assert.ok(boxes.keys.height >= 64 && boxes.keys.height <= 74, 'the two shortcut rows use their original compact size');
         assert.equal(boxes.up.x, boxes.down.x, 'Up stays directly above Down');
         assert.ok(boxes.up.y < boxes.down.y);
-        assert.equal(boxes.tool.width, 45, 'toolbar buttons are 25% wider');
-        assert.equal(boxes.tool.height, 37.5, 'toolbar buttons are 25% taller');
+        assert.ok(boxes.tool.width >= 28 && boxes.tool.width <= 36 && boxes.tool.height >= 28 && boxes.tool.height <= 36, 'sidebar buttons stay compact');
+        assert.equal(await evaluate('document.querySelectorAll("#floating-toolbar > button").length'), 5, 'sidebar has exactly Settings, Keyboard, Zoom, Fullscreen and shortcut toggle');
+        assert.ok(boxes.side.x <= 1 || boxes.side.right >= 389, 'sidebar attaches flush to a screen edge');
+        assert.ok(boxes.toolbar.height > boxes.toolbar.width, 'five controls form a vertical sidebar');
         assert.equal(boxes.up.height, 30, 'only lower shortcut keys return to their original height');
         const keyStyle = await evaluate(`(() => {const style=getComputedStyle(document.querySelector('.remote-key'));return {minWidth:style.minWidth,fontSize:style.fontSize,padding:style.padding};})()`);
         assert.deepEqual(keyStyle, { minWidth: '28px', fontSize: '11px', padding: '3px 5px' }, 'lower keys restore their original dimensions');
         assert.deepEqual(await evaluate('[...document.querySelectorAll(".remote-key")].filter(key=>key.scrollWidth>key.clientWidth).map(key=>({key:key.textContent,width:key.clientWidth,content:key.scrollWidth}))'), [], 'key labels fit their buttons');
         assert.equal(boxes.dock.x, 12, 'left viewport gap is 12px');
         assert.equal(390 - boxes.dock.right, 12, 'right viewport gap is 12px');
-        assert.ok(boxes.dock.y >= boxes.viewport.bottom - 1, 'dock never overlays the remote desktop');
+        assert.ok(boxes.dock.y < boxes.viewport.bottom && boxes.dock.bottom <= boxes.viewport.bottom + 1, 'keybar overlays the bottom of the remote viewport');
+        assert.equal(await evaluate('document.getElementById("setting-backend")===null'), true, 'backend selection is removed');
+        assert.equal(await evaluate('document.getElementById("audio-btn")===null'), true, 'audio no longer adds a sixth sidebar button');
+        const translucent=await evaluate(`(() => {const c=document.createElement('canvas');c.width=c.height=1;const ctx=c.getContext('2d');return ['remote-controls','floating-toolbar'].map(id=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=getComputedStyle(document.getElementById(id)).backgroundColor;ctx.fillRect(0,0,1,1);return ctx.getImageData(0,0,1,1).data[3];});})()`);
+        assert.ok(translucent.every(alpha=>alpha>0 && alpha<240), 'keybar and sidebar backgrounds are translucent');
         assert.ok(boxes.dock.right <= 391 && boxes.dock.bottom <= 845 && boxes.pageWidth <= 391, 'controls do not overflow the mobile page');
         assert.equal(await evaluate('document.querySelectorAll(".quick-tabs").length'), 0, 'header has no duplicate navigation row');
         assert.equal(await evaluate('hiddenInput.readOnly'), false, 'the remote IME target stays editable before user activation');
@@ -148,7 +166,7 @@ async function main() {
         await evaluate('__testViewport.resize(390,500);true'); await settle();
         boxes = await geometry();
         assert.ok(boxes.dock.bottom <= 501, 'all three controls rows stay above the simulated Android keyboard');
-        assert.ok(boxes.viewport.bottom <= boxes.dock.y + 1, 'remote desktop shrinks above all three rows');
+        assert.ok(boxes.wrapper.bottom <= 501 && boxes.side.bottom <= boxes.dock.y + 1, 'desktop and sidebar stay inside the visible area above the keyboard');
         assert.ok(boxes.viewport.height > 100, 'remote desktop remains usable above the keyboard');
         await tap('#keyboard-btn');
         assert.equal(await evaluate('remoteKeyboard.isOpen() || document.activeElement===hiddenInput'), false, 'touch release and its compatibility click close a confirmed keyboard once');
@@ -197,10 +215,30 @@ async function main() {
         await evaluate('document.getElementById("remote-keybar").scrollLeft=20;true');
         boxes = await geometry();
         assert.equal(boxes.up.x, boxes.down.x, 'Up and Down remain aligned after horizontal key scrolling');
+        // Move the toolbar while collapsed and expanded, keeping its grip reachable.
+        await evaluate('__testViewport.resize(390,844);true'); await settle();
+        await tap('#toggle-keybar-btn');
+        assert.equal(await evaluate('remoteKeybar.hidden'), true, 'sidebar toggles the shortcut overlay');
+        await dragHandle(387,830);
+        boxes = await geometry();
+        assert.ok(Math.abs(boxes.side.right-390)<1, 'dragging horizontally attaches toolbar to the opposite edge');
+        const lowBottom=boxes.side.bottom;
+        await tap('#toggle-keybar-btn');
+        boxes = await geometry();
+        assert.ok(boxes.side.bottom <= boxes.dock.y+1 && boxes.side.bottom < lowBottom, 'opening shortcuts lifts a toolbar dragged to the bottom just above the overlay: '+JSON.stringify({side:boxes.side,dock:boxes.dock,lowBottom}));
+        await tap('#remote-toolbar-handle');
+        assert.equal(await evaluate('document.getElementById("remote-toolbar-handle").getAttribute("aria-expanded")'), 'false', 'grip collapses sidebar');
+        assert.equal(await evaluate('document.getElementById("floating-toolbar").getClientRects().length'), 0, 'collapsed controls leave only the grip');
+        await dragHandle(2,250);
+        boxes = await geometry();
+        assert.ok(boxes.handle.x<=1, 'collapsed grip can move back to the left edge');
+        await tap('#remote-toolbar-handle');
+        assert.equal(await evaluate('document.getElementById("floating-toolbar").getClientRects().length>0'), true, 'same grip reopens controls without another tab');
+        await evaluate('__testViewport.resize(390,500);true'); await settle();
         // All remote dialogs follow the common theme, contain focus and fit a short visual viewport.
         await evaluate('toggleSettingsModalRDP();true'); await settle();
         assert.equal(await evaluate('document.getElementById("rdp-settings-modal").contains(document.activeElement)'), true, 'settings receive focus');
-        assert.equal(await evaluate('document.getElementById("setting-backend").value'), 'auto', 'capture backend retains its current selection');
+        assert.equal(await evaluate('document.getElementById("setting-backend")===null'), true, 'no capture backend selector is offered');
         await evaluate(`const settings=document.getElementById('rdp-settings-modal');settings.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',isComposing:true}));settings.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',keyCode:229}));true`);
         assert.equal(await evaluate('document.getElementById("rdp-settings-modal").style.display'), 'flex', 'IME Escape and keyCode 229 keep settings open');
         assert.equal(await evaluate('document.querySelectorAll("#rdp-session-controls,#rdp-log-modal,#setting-startup,#setting-session-type").length'), 0, 'all virtual desktop creation and startup log UI is removed');
@@ -208,7 +246,7 @@ async function main() {
             await evaluate(`document.body.classList.toggle('dark-theme',${dark});true`);
             await settle();
             const appearance = await evaluate(`(() => {
-                const modal=document.getElementById('rdp-settings-modal'),dialog=modal.querySelector('.rdp-dialog'),field=document.getElementById('setting-backend');
+                const modal=document.getElementById('rdp-settings-modal'),dialog=modal.querySelector('.rdp-dialog'),field=document.getElementById('setting-monitor');
                 const style=getComputedStyle(dialog),r=dialog.getBoundingClientRect();
                 const probe=document.createElement('div');probe.style.backgroundColor='var(--card-bg)';document.body.appendChild(probe);const expected=getComputedStyle(probe).backgroundColor;probe.remove();
                 return {background:style.backgroundColor,expected,radius:style.borderRadius,bottom:r.bottom,top:r.top,fieldRadius:getComputedStyle(field).borderRadius};
@@ -240,7 +278,7 @@ async function main() {
         assert.equal(await evaluate('document.getElementById("remote-keybar").hidden'), true, 'key row preference survives reload');
         await evaluate(`const setting=document.getElementById('setting-show-keybar');setting.checked=true;setting.dispatchEvent(new Event('change',{bubbles:true}));__testViewport.resize(390,500);true`);
         await settle();
-        assert.ok((await geometry()).viewport.height < hiddenHeight + 1, 'showing shortcut row reserves desktop space');
+        assert.ok((await geometry()).viewport.height <= hiddenHeight + 1, 'showing shortcut row retains the visible desktop bounds');
         await evaluate('__testViewport.resize(844,390);true');
         await call('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
         await settle(); boxes = await geometry();
@@ -253,6 +291,27 @@ async function main() {
         boxes = await geometry();
         assert.ok(await evaluate('document.getElementById("remote-keybar").scrollLeft>0'), 'narrow zoomed viewport scrolls the shortcut keys');
         assert.equal(boxes.up.x, boxes.down.x, 'Up stays directly above Down while horizontally scrolled');
+        // Real fullscreen plus both Android IME layout modes: viewport resize
+        // and overlay geometry that leaves visualViewport unchanged.
+        await call('Emulation.setDeviceMetricsOverride', { width:390,height:844,deviceScaleFactor:2,mobile:true });
+        await evaluate('__testViewport.resize(390,844);remoteKeyboard.close();canvas.width=900;canvas.height=1600;setZoom(1);true'); await settle();
+        await tap('#fs-btn');
+        await until(() => evaluate('document.fullscreenElement===document.getElementById("page-content") && document.fullscreenElement.contains(hiddenInput)'), 'actual remote fullscreen');
+        await evaluate('__testViewport.resize(390,844);true'); await settle();
+        const fullCanvasHeight=await evaluate('canvas.getBoundingClientRect().height');
+        await tap('#keyboard-btn');
+        assert.equal(await evaluate('document.activeElement===hiddenInput && remoteKeyboard.isOpen()'), true, 'fullscreen keyboard focuses the input inside the fullscreen element');
+        await evaluate('__testKeyboard.resize(500,344,390);true'); await settle(); boxes=await geometry();
+        assert.ok(boxes.wrapper.bottom<=501 && boxes.dock.bottom<=501 && boxes.side.bottom<=boxes.dock.y+1, 'fullscreen wrapper, shortcut overlay and sidebar move above an overlay keyboard: '+JSON.stringify({boxes,visible:await evaluate('remoteVisibleBounds()'),style:await evaluate('({inline:document.getElementById("monitor-wrapper").style.cssText,computedHeight:getComputedStyle(document.getElementById("monitor-wrapper")).height})')}));
+        assert.ok(await evaluate('canvas.getBoundingClientRect().height') < fullCanvasHeight-100, 'fit rescales desktop after fullscreen overlay keyboard opens');
+        await call('Input.insertText', {text:'Fullscreen tiếng Việt 👩🏽‍💻'});
+        await until(()=>evaluate('__remoteActions.some(action=>action.action==="text" && action.text==="Fullscreen tiếng Việt 👩🏽‍💻")'), 'fullscreen IME input');
+        await evaluate('__testKeyboard.resize(844,0,390);__testViewport.resize(390,500);true'); await settle(); boxes=await geometry();
+        assert.ok(boxes.wrapper.bottom<=501 && boxes.dock.bottom<=501, 'fullscreen follows viewport-resizing keyboard too');
+        await evaluate('__testViewport.resize(281,260,30,40,1.5);true'); await settle(); boxes=await geometry();
+        assert.ok(boxes.wrapper.x>=39 && boxes.wrapper.right<=322 && boxes.dock.bottom<=291, 'fullscreen follows zoomed visual viewport offsets above keyboard');
+        await evaluate('document.exitFullscreen()');
+        await until(()=>evaluate('!document.fullscreenElement'), 'exit fullscreen');
         // A physical mouse uses the trusted click path rather than touch release.
         await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
         await call('Emulation.setTouchEmulationEnabled', { enabled: false });
@@ -265,8 +324,9 @@ async function main() {
         await call('Input.insertText', { text: 'Desktop tiếng Việt 👩🏽‍💻' });
         await until(() => evaluate('__remoteActions.some(action=>action.action==="text"&&action.text==="Desktop tiếng Việt 👩🏽‍💻")'), 'desktop Unicode input without a captured screen');
         assert.deepEqual(errors, [], errors.join('\n'));
+        assert.equal(apiRequests.some(url => /[?&]backend=/.test(url)), false, 'display discovery uses automatic capture');
         assert.equal(apiRequests.some(url => url.startsWith('/api/rdp/sessions')), false, 'page initialization and settings never call removed desktop session APIs');
-        console.log('Remote controls source Chromium smoke passed: trusted touch and desktop IME activation with Unicode input even without displays or after capture failure, one toggle per tap, compact lower keys, enlarged top controls, three rows, aligned Up/Down, 12px side gaps, removed desktop creation, themed dialogs/focus, sticky shortcuts, held-key cleanup, keyboard resize, rotation and zoom. Android OS keyboard itself requires a device.');
+        console.log('Remote controls source Chromium smoke passed: trusted touch and desktop IME activation with Unicode input even without displays or after capture failure, one toggle per tap, translucent draggable sidebar with five controls, compact shortcut overlay, fullscreen keyboard geometry, aligned Up/Down, removed desktop creation, themed dialogs/focus, sticky shortcuts, held-key cleanup, keyboard resize, rotation and zoom. Android OS keyboard itself requires a device.');
     } finally {
         await fixtures?.cleanup();
         socket?.close();

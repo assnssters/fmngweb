@@ -71,6 +71,8 @@ pub struct RemoteState {
     client: reqwest::Client,
     stream_client: reqwest::Client,
     pub desktop_config: Mutex<config::RemoteDesktopConfig>,
+    #[cfg(not(windows))]
+    desktop_environment: remote_linux::DesktopEnvironment,
     settings_write: Mutex<()>,
 }
 impl RemoteState {
@@ -107,6 +109,8 @@ impl RemoteState {
                 .build()
                 .expect("Streaming HTTP client"),
             desktop_config: Mutex::new(desktop_config),
+            #[cfg(not(windows))]
+            desktop_environment: remote_linux::DesktopEnvironment::default(),
             settings_write: Mutex::new(()),
         }
     }
@@ -230,7 +234,7 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         #[cfg(not(windows))]
         environment: remote_linux::DesktopEnvironment {
             backend: c.backend.clone(),
-            ..Default::default()
+            ..state.desktop_environment.clone()
         },
         backend: c.backend,
         allow_input: c.allow_input,
@@ -254,26 +258,40 @@ fn remember(state: &RemoteState, key: &str, cfg: &CaptureConfig) {
     selected.insert(key.to_owned(), (cfg.clone(), Instant::now()));
 }
 fn selection(state: &RemoteState, headers: &HeaderMap) -> CaptureConfig {
-    state
-        .selected
-        .lock()
-        .ok()
-        .and_then(|mut s| {
-            s.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(86400));
-            s.get_mut(&browser_key(headers)).map(|(cfg, t)| {
-                *t = Instant::now();
-                let defaults = capture_config(state);
-                let mut cfg = cfg.clone();
-                cfg.backend = defaults.backend;
-                cfg.allow_input = defaults.allow_input;
-                #[cfg(not(windows))]
-                {
-                    cfg.environment = defaults.environment;
-                }
-                cfg
-            })
-        })
-        .unwrap_or_else(|| capture_config(state))
+    selection_for_key(state, &browser_key(headers))
+}
+fn selection_for_key(state: &RemoteState, key: &str) -> CaptureConfig {
+    let defaults = capture_config(state);
+    let Ok(mut selected) = state.selected.lock() else {
+        return defaults;
+    };
+    selected.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(86400));
+    if let Some((cfg, time)) = selected.get_mut(key) {
+        *time = Instant::now();
+        cfg.backend = defaults.backend;
+        cfg.allow_input = defaults.allow_input;
+        #[cfg(not(windows))]
+        {
+            cfg.environment.backend = cfg.backend.clone();
+        }
+        return cfg.clone();
+    }
+    if selected.len() >= 1024
+        && let Some(oldest) = selected
+            .iter()
+            .min_by_key(|(_, (_, time))| *time)
+            .map(|(key, _)| key.clone())
+    {
+        selected.remove(&oldest);
+    }
+    #[cfg(not(windows))]
+    let defaults = {
+        let mut defaults = defaults;
+        defaults.environment.selected_backend = Arc::new(Mutex::new(None));
+        defaults
+    };
+    selected.insert(key.to_owned(), (defaults.clone(), Instant::now()));
+    defaults
 }
 fn request_selection(
     state: &RemoteState,
@@ -427,13 +445,17 @@ async fn proxy_json(
 }
 async fn monitor_list(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
     let remote = state.remote;
-    let backend = query
-        .get("backend")
-        .cloned()
-        .unwrap_or_else(|| capture_config(&remote).backend);
+    let selected = selection(&remote, &headers);
+    let backend = query.get("backend").cloned().unwrap_or(selected.backend);
+    #[cfg(not(windows))]
+    let environment = remote_linux::DesktopEnvironment {
+        backend: backend.clone(),
+        ..selected.environment
+    };
     #[cfg(not(windows))]
     let headless = matches!(backend.as_str(), "auto" | "x11" | "wayland")
         && std::env::var_os("DISPLAY").is_none()
@@ -441,10 +463,7 @@ async fn monitor_list(
     let items = tokio::task::spawn_blocking(move || {
         let mut items = crate::windows_agent::sessions();
         #[cfg(not(windows))]
-        let monitors = remote_linux::monitors_in(&remote_linux::DesktopEnvironment {
-            backend,
-            ..Default::default()
-        });
+        let monitors = remote_linux::monitors_in(&environment);
         #[cfg(windows)]
         let monitors = {
             let _ = backend;
@@ -481,14 +500,24 @@ async fn rdp(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpg
     ws.max_message_size(64 * 1024)
         .on_upgrade(move |socket| rdp_socket(socket, state.remote, key, false))
 }
-async fn rdp_input(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
+async fn rdp_input(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let key = browser_key(&headers);
     ws.max_message_size(64 * 1024)
-        .on_upgrade(move |socket| rdp_input_socket(socket, state.remote, false))
+        .on_upgrade(move |socket| rdp_input_socket(socket, state.remote, key, false))
 }
 
 /// Control traffic has its own connection so a large, slowly transferred JPEG
 /// cannot delay input reception or its small acknowledgements.
-async fn rdp_input_socket(mut socket: WebSocket, state: Arc<RemoteState>, local_only: bool) {
+async fn rdp_input_socket(
+    mut socket: WebSocket,
+    state: Arc<RemoteState>,
+    key: String,
+    local_only: bool,
+) {
     let Ok(permit) = state.input_streams.clone().try_acquire_owned() else {
         let _ = send_socket(
             &mut socket,
@@ -501,7 +530,7 @@ async fn rdp_input_socket(mut socket: WebSocket, state: Arc<RemoteState>, local_
         .await;
         return;
     };
-    let mut cfg = capture_config(&state);
+    let mut cfg = selection_for_key(&state, &key);
     let Ok(Some(Ok(Message::Text(text)))) =
         tokio::time::timeout(Duration::from_secs(3), socket.recv()).await
     else {
@@ -519,7 +548,7 @@ async fn rdp_input_socket(mut socket: WebSocket, state: Arc<RemoteState>, local_
             .session_id
             .filter(|s| *s != crate::windows_agent::own_session_id())
     {
-        proxy_socket(socket, state, String::new(), sid, cfg, true).await;
+        proxy_socket(socket, state, key, sid, cfg, true).await;
         return;
     }
     if send_socket(
@@ -578,10 +607,15 @@ fn socket_input_worker(
             }
             let action = input.data["action"].as_str().unwrap_or("").to_owned();
             let button = input.data["button"].as_str().unwrap_or("left").to_owned();
-            let held_press =
-                (action == "mousedown").then(|| (input.cfg.clone(), input.data.clone()));
-            let result =
-                execute_desktop_input(state.clone(), input.cfg, input.data, local_only).await;
+            let cfg = input.cfg;
+            #[cfg(not(windows))]
+            let cfg = {
+                let mut cfg = cfg;
+                cfg.environment.freeze_backend();
+                cfg
+            };
+            let held_press = (action == "mousedown").then(|| (cfg.clone(), input.data.clone()));
+            let result = execute_desktop_input(state.clone(), cfg, input.data, local_only).await;
             update_held_buttons(&mut held, &action, &button, result.is_ok(), held_press);
             if ack_tx.send(input_ack(input.id, result)).await.is_err() {
                 break;
@@ -597,7 +631,7 @@ fn socket_input_worker(
 }
 
 async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String, local_only: bool) {
-    let mut cfg = capture_config(&state);
+    let mut cfg = selection_for_key(&state, &key);
     if let Ok(Some(Ok(Message::Text(t)))) =
         tokio::time::timeout(Duration::from_secs(3), socket.recv()).await
         && let Ok(v) = serde_json::from_str::<Value>(&t)
@@ -867,8 +901,9 @@ fn capture_loop(
             }
             continue;
         }
-        let force =
-            previous.len() != pixels.len() || last_full.elapsed() >= Duration::from_secs(10);
+        let force = previous.len() != pixels.len()
+            || last_size != (width, height)
+            || last_full.elapsed() >= Duration::from_secs(10);
         if let Some(rect) = damage_rect(pixels, &previous, width, height, force) {
             let packet = encode_rect(pixels, width, rect, cfg.quality);
             match packet {
@@ -1723,7 +1758,7 @@ async fn agent_rdp(State(state): State<Arc<RemoteState>>, ws: WebSocketUpgrade) 
 }
 async fn agent_rdp_input(State(state): State<Arc<RemoteState>>, ws: WebSocketUpgrade) -> Response {
     ws.max_message_size(64 * 1024)
-        .on_upgrade(move |ws| rdp_input_socket(ws, state, true))
+        .on_upgrade(move |ws| rdp_input_socket(ws, state, "agent".into(), true))
 }
 async fn agent_screenshot(
     State(state): State<Arc<RemoteState>>,
@@ -2850,6 +2885,64 @@ mod tests {
         assert_eq!(cfg.environment.backend, "wayland");
         assert!(cfg.allow_input);
     }
+    #[cfg(not(windows))]
+    #[test]
+    fn browser_capture_provider_caches_are_isolated_and_shared_with_control_requests() {
+        let state = RemoteState::with_config(config::RemoteDesktopConfig::default());
+        let mut first_headers = HeaderMap::new();
+        first_headers.insert("cookie", "winmng_session=first-viewer".parse().unwrap());
+        let mut second_headers = HeaderMap::new();
+        second_headers.insert("cookie", "winmng_session=second-viewer".parse().unwrap());
+        let first = selection(&state, &first_headers);
+        *first.environment.selected_backend.lock().unwrap() = Some("x11".into());
+        let second = selection(&state, &second_headers);
+        *second.environment.selected_backend.lock().unwrap() = Some("wayland".into());
+        let first_control = selection_for_key(&state, &browser_key(&first_headers));
+        assert!(Arc::ptr_eq(
+            &first.environment.selected_backend,
+            &first_control.environment.selected_backend
+        ));
+        assert!(!Arc::ptr_eq(
+            &first.environment.selected_backend,
+            &second.environment.selected_backend
+        ));
+        assert_eq!(
+            first_control
+                .environment
+                .selected_backend
+                .lock()
+                .unwrap()
+                .as_deref(),
+            Some("x11")
+        );
+        assert_eq!(
+            selection(&state, &second_headers)
+                .environment
+                .selected_backend
+                .lock()
+                .unwrap()
+                .as_deref(),
+            Some("wayland")
+        );
+        assert!(
+            state
+                .desktop_environment
+                .selected_backend
+                .lock()
+                .unwrap()
+                .is_none()
+        );
+    }
+    #[test]
+    fn new_browser_selections_stay_bounded() {
+        let state = RemoteState::with_config(config::RemoteDesktopConfig::default());
+        for index in 0..1030 {
+            selection_for_key(&state, &format!("viewer-{index}"));
+        }
+        let selected = state.selected.lock().unwrap();
+        assert_eq!(selected.len(), 1024);
+        assert!(selected.contains_key("viewer-1029"));
+    }
     #[tokio::test]
     async fn disabled_socket_input_cannot_override_permission_and_operations_are_bounded() {
         let state = Arc::new(RemoteState::with_config(
@@ -2890,8 +2983,9 @@ mod tests {
                 "/input",
                 get(
                     |State(state): State<Arc<RemoteState>>, ws: WebSocketUpgrade| async move {
-                        ws.max_message_size(64 * 1024)
-                            .on_upgrade(move |socket| rdp_input_socket(socket, state, false))
+                        ws.max_message_size(64 * 1024).on_upgrade(move |socket| {
+                            rdp_input_socket(socket, state, "test-input".into(), false)
+                        })
                     },
                 ),
             )

@@ -517,3 +517,48 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   binary release và `./winmng`. Không thay đổi dữ liệu/cấu hình thật. Chưa
   kiểm chứng bàn phím Android trên thiết bị thật, runtime Windows/ARM64 hoặc
   CI đa target trong lượt này.
+
+## Remote tự dò backend, thanh bên và bàn phím fullscreen — 2026-12-11
+
+- `src/features/monitor/monitor.html`: bỏ chọn capture backend, thay hàng
+  điều khiển bằng thanh bên gọn kiểu noVNC với đúng năm nút Settings,
+  Keyboard, Zoom, Fullscreen và hiện/ẩn phím tắt. Tay nắm sát cạnh màn hình
+  vừa thu gọn/mở lại khi bấm, vừa kéo lên/xuống hoặc đổi cạnh trái/phải;
+  vị trí và trạng thái được lưu trên trình duyệt. Audio và hướng dẫn chuyển
+  vào Settings, cập nhật nội dung hướng dẫn theo thanh bên mới.
+- Thanh bên và hai hàng phím tắt có nền trong mờ; nút điều khiển 32 px,
+  phím tắt cao 30 px. Khi mở phím tắt gần đáy, thanh bên tự nhích lên vừa
+  đủ. Fit và cuộn theo con trỏ dành khoảng trống để đáy desktop hiện phía
+  trên phím tắt; giữ Up ngay trên Down, modifier, nhấn giữ và IME Unicode.
+- Sửa fullscreen mobile bằng cách fullscreen khung ngoài, giữ khung Remote
+  bên trong co theo visualViewport/VirtualKeyboard. Bàn phím mở ở chế độ
+  overlay hoặc resize đều cập nhật scale và đưa phím tắt lên trên bàn phím,
+  kể cả khi xoay, zoom hoặc có viewport offset; tránh trừ chiều cao IME hai
+  lần. Thao tác touch trên các nút giữ user activation và chặn click lặp.
+- `src/features/monitor/{backend,remote_linux}.rs`: auto thử Wayland, X11
+  rồi GPU/DRM; lỗi dò/capture ban đầu sẽ thử provider tiếp theo. Capture,
+  input và clipboard dùng chung provider theo từng browser, có giới hạn
+  cache; sau frame thành công, stream giữ provider tới khi kết nối lại.
+  Giữ backend lúc nhấn chuột để nhả đúng desktop và gửi full frame khi
+  thay đổi kích thước dù tổng số pixel bằng nhau. GPU không tự gửi input
+  sang X11 khác. Cấu hình/CLI backend thủ công vẫn tương thích, không ghi
+  đè cấu hình thật; `static/settings.js` bỏ lựa chọn backend cũ của browser.
+- Cập nhật README và regression test Rust/client. Relay browser fixture
+  dùng GPU card không tồn tại để kiểm tra headless độc lập với DRM thật
+  trên host; native fixture có Wayland lỗi để xác minh auto fallback X11.
+- Kiểm chứng cục bộ: fmt, Clippy `-D warnings`, **119 test Rust** và **147
+  test Node** đạt. Chromium kiểm tra fullscreen thật cùng geometry IME
+  giả lập, kéo/đổi cạnh/thu gọn thanh bên, transparency, phím tắt, vùng đáy
+  desktop, viewport 280×180, IME tiếng Việt/emoji và hàng đợi input.
+- Release Linux x64 musl static PIE stripped **10.639.848 byte** được chép
+  ra `./winmg` theo yêu cầu và `./winmng`, cả hai ngoài Git; không có
+  interpreter hoặc thư viện `NEEDED`. Standalone, mobile browser, Remote
+  browser, HTTPS và relay browser smoke đạt. Native X11 auto trực tiếp và
+  explicit X11 qua outbound
+  relay đạt capture/input/Unicode/clipboard; input vẫn đáp ứng khi video TCP
+  nghẽn hơn 6 giây. Mọi kiểm tra dùng dữ liệu tạm.
+- Khởi động lại bản kiểm tra tại `http://127.0.0.1:8767` với cùng thư mục
+  dữ liệu tạm; login, CSS và Settings JS trả HTTP 200, hash process trùng
+  release và hai binary tại gốc dự án. Không đổi dữ liệu hay server thật.
+  Chưa kiểm chứng IME Android trên thiết bị thật, runtime Windows/ARM64
+  hoặc CI đa target trong lượt này.

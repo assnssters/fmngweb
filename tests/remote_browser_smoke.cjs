@@ -131,11 +131,44 @@ async function main() {
         })()`);
         await settle();
         const read = expression => evaluate(`(() => {${expression}})()`);
-        const layout = () => read(`const v=remoteViewport.getBoundingClientRect(),t=document.getElementById('floating-toolbar').getBoundingClientRect(),c=canvas.getBoundingClientRect();return {v:{x:v.x,y:v.y,width:v.width,height:v.height},t:{x:t.x,y:t.y,width:t.width,height:t.height},c:{x:c.x,y:c.y,width:c.width,height:c.height},pageWidth:document.documentElement.scrollWidth,windowWidth:innerWidth};`);
+        const layout = () => read(`const rect=element=>{const r=element.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom};};return {v:rect(remoteViewport),t:rect(document.getElementById('floating-toolbar')),dock:rect(document.getElementById('remote-toolbar-dock')),keys:rect(document.getElementById('remote-controls')),c:rect(canvas),pageWidth:document.documentElement.scrollWidth,windowWidth:innerWidth};`);
         let boxes = await layout();
-        assert.ok(boxes.t.height <= 50, 'compact horizontal controls');
-        assert.ok(boxes.t.y >= boxes.v.y + boxes.v.height - 1, 'control dock stays outside gesture surface');
-        assert.ok(boxes.t.x + boxes.t.width <= 391, 'dock stays on screen');
+        assert.ok(boxes.t.width <= 42 && boxes.t.height > boxes.t.width * 4, 'five compact controls form a vertical sidebar');
+        assert.equal(await evaluate('document.querySelectorAll("#floating-toolbar > button").length'), 5, 'sidebar has exactly five action buttons');
+        assert.equal(await evaluate('document.getElementById("setting-backend")'), null, 'capture provider is detected automatically without a selector');
+        assert.ok(Math.abs(boxes.dock.right - boxes.v.right) <= 1, 'sidebar touches the right screen edge');
+        assert.ok(boxes.t.x + boxes.t.width <= 391, 'sidebar stays on screen');
+        assert.ok(boxes.keys.y < boxes.v.bottom && boxes.keys.bottom <= boxes.v.bottom + 1, 'shortcut rows overlay the desktop at the visible bottom');
+        const transparent = await evaluate(`(() => {const alpha=id=>{const color=getComputedStyle(document.getElementById(id)).backgroundColor;return color.includes('/')?parseFloat(color.split('/')[1]):color.startsWith('rgba(')?parseFloat(color.split(',')[3]):1;};return {toolbar:alpha('floating-toolbar'),keys:alpha('remote-controls')};})()`);
+        assert.ok(transparent.toolbar > 0 && transparent.toolbar < 1 && transparent.keys > 0 && transparent.keys < 1, 'both control surfaces let desktop content show through');
+        await tap('#remote-toolbar-handle');
+        assert.equal(await evaluate('document.getElementById("remote-toolbar-handle").getAttribute("aria-expanded")'), 'false', 'handle collapses the sidebar');
+        await tap('#remote-toolbar-handle');
+        assert.equal(await evaluate('document.getElementById("remote-toolbar-handle").getAttribute("aria-expanded")'), 'true', 'the exposed edge handle reopens the sidebar');
+        const cancelHandle=await read('const r=document.getElementById("remote-toolbar-handle").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};');
+        await touches('touchStart', [[1, cancelHandle.x, cancelHandle.y]]);
+        await touches('touchCancel', []);await settle();
+        assert.equal(await evaluate('document.getElementById("remote-toolbar-handle").getAttribute("aria-expanded")'), 'true', 'cancelling an edge handle gesture does not collapse controls');
+        assert.equal(await evaluate('document.getElementById("remote-toolbar-dock").classList.contains("dragging")'), false, 'cancelled handle releases its drag state');
+        await tap('#toggle-keybar-btn');
+        assert.equal(await evaluate('document.getElementById("remote-keybar").hidden'), true, 'sidebar button hides the shortcut overlay');
+        const handlePoint=await read('const r=document.getElementById("remote-toolbar-handle").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};');
+        await touches('touchStart', [[1, handlePoint.x, handlePoint.y]]);
+        await touches('touchMove', [[1, 4, 820]]);
+        await touches('touchEnd', []);await settle();
+        assert.equal(await evaluate('document.getElementById("remote-toolbar-dock").dataset.side'), 'left', 'dragging the handle across the screen docks it to the left');
+        boxes=await layout();
+        assert.ok(Math.abs(boxes.dock.x - boxes.v.x) <= 1, 'left sidebar is flush with the viewport edge');
+        const bottomToolbar=boxes.dock.bottom;
+        await tap('#toggle-keybar-btn');boxes=await layout();
+        assert.equal(await evaluate('document.getElementById("remote-keybar").hidden'), false);
+        assert.ok(boxes.dock.bottom <= boxes.keys.y + 1 && boxes.dock.bottom < bottomToolbar - 20, 'showing shortcut keys lifts a sidebar placed at the bottom just above them');
+        // Keep controls away from the native gesture samples below.
+        const restoreHandle=await read('const r=document.getElementById("remote-toolbar-handle").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};');
+        await touches('touchStart', [[1, restoreHandle.x, restoreHandle.y]]);
+        await touches('touchMove', [[1, 386, boxes.v.y + 55]]);
+        await touches('touchEnd', []);await settle();
+        boxes=await layout();
         assert.ok(boxes.pageWidth <= boxes.windowWidth + 1, 'no horizontal page overflow');
         assert.equal(await evaluate('document.getElementById("remote-view-controls").hidden'), true);
         const x = boxes.v.x + boxes.v.width * 0.4, y = boxes.v.y + boxes.v.height * 0.5;
@@ -205,6 +238,18 @@ async function main() {
         const after = await read(`const v=remoteViewport.getBoundingClientRect(),r=canvas.getBoundingClientRect();return (v.left+${anchored.p.x}-r.left)/r.width;`);
         assert.ok(Math.abs(after - anchored.before) < 0.003, 'zoom preserves off-center content anchor');
         assert.ok(Math.abs(await evaluate('zoomLevel') - 2.437) < 0.0001, 'pinch scale retains fractional precision');
+        // Following the remote pointer to its lower edge must pan the desktop
+        // above the transparent shortcut overlay rather than leave it covered.
+        await evaluate('setZoom(4);desktopTouch.sync({x_percent:.5,y_percent:.99});true');await settle();
+        boxes=await layout();
+        const edgeX=boxes.v.x+boxes.v.width*.55,edgeY=boxes.v.y+Math.min(100,(boxes.keys.y-boxes.v.y)*.35);
+        await touches('touchStart', [[1, edgeX, edgeY]]);
+        await touches('touchMove', [[1, edgeX, edgeY + 45]]);
+        await touches('touchEnd', []);await settle();
+        boxes=await layout();
+        assert.ok(Math.abs((await evaluate('desktopTouch.position()')).y-1)<.001, 'touch cursor reaches the bottom remote row');
+        assert.ok(boxes.c.bottom <= boxes.keys.y + 1, 'remote screen bottom can be reached above shortcut keys');
+        assert.ok(boxes.c.bottom >= boxes.keys.y - 60, 'bottom pan retains the last desktop rows in the usable viewport');
         await tap('#view-controls-btn');
         await tap('#zoom-reset-btn');
         assert.equal(await evaluate('zoomLevel'), 1, 'Fit resets zoom');
@@ -292,8 +337,14 @@ async function main() {
             const screenshot = await call('Page.captureScreenshot', { format: 'png' });
             await fs.writeFile(process.env.REMOTE_SCREENSHOT.replace(/\.png$/i, '') + '-landscape.png', Buffer.from(screenshot.data, 'base64'));
         }
+        await call('Emulation.setDeviceMetricsOverride', { width: 280, height: 180, deviceScaleFactor: 1, mobile: true });
+        await settle();await evaluate('setZoom(1);true');await settle();boxes=await layout();
+        assert.ok(boxes.dock.x >= boxes.v.x - 1 && boxes.dock.right <= boxes.v.right + 1, 'sidebar stays on the narrow 280px screen');
+        assert.ok(boxes.dock.y >= boxes.v.y - 1 && boxes.dock.bottom <= boxes.keys.y + 1, 'short screen clamps and scrolls the sidebar above shortcut keys');
+        assert.ok(boxes.keys.y >= boxes.v.y - 1 && boxes.keys.bottom <= boxes.v.bottom + 1, 'both shortcut rows remain inside a 180px tall viewport');
+        assert.ok(boxes.pageWidth <= boxes.windowWidth + 1, 'small viewport keeps the page within screen width');
         assert.deepEqual(errors, [], errors.join('\n'));
-        console.log(`Remote Chromium smoke passed: compact control dock, relative cursor, tap clicks, zoomed scroll, smooth pinch/wheel, anchor, Fit, rotation and 24 input events at 80 ms RTT in ${Math.round(inputPipeline.elapsed)} ms (eight in flight); slow pointer converged in ${Math.round(slowPointer.elapsed)} ms with ${slowPointer.sent} transmitted positions.`);
+        console.log(`Remote Chromium smoke passed: transparent draggable edge sidebar, collapse, keybar overlay/bottom pointer visibility, relative cursor, tap clicks, zoomed scroll, smooth pinch/wheel, anchor, Fit, rotation and 24 input events at 80 ms RTT in ${Math.round(inputPipeline.elapsed)} ms (eight in flight); slow pointer converged in ${Math.round(slowPointer.elapsed)} ms with ${slowPointer.sent} transmitted positions.`);
     } finally {
         socket?.close();
         await stop(chrome);

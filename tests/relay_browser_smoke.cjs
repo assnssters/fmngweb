@@ -28,6 +28,15 @@ async function main() {
     const env = { ...process.env, HOME: temporary, USERPROFILE: temporary };
     delete env.DISPLAY;
     delete env.WAYLAND_DISPLAY;
+    // Automatic capture also supports DRM/KMS without a display environment.
+    // Pin this headless fixture to a validated card name absent on this host.
+    let absentCard = null;
+    for (let number = 255; number >= 0; number--) {
+        const card = `card${number}`;
+        if (!(await fs.stat(`/dev/dri/${card}`).catch(() => null))) { absentCard = card; break; }
+    }
+    assert.ok(absentCard, 'a missing GPU card is available for the headless fixture');
+    env.WINMNG_GPU_CARD = absentCard;
     delete env.HOST;
     delete env.PORT;
     const children = [];

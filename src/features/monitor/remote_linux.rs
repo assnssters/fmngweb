@@ -10,6 +10,7 @@ use std::{
     io::{Read, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Child, ChildStderr, ChildStdout, Command, Stdio},
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
@@ -31,6 +32,8 @@ pub struct DesktopEnvironment {
     pub runtime_dir: Option<String>,
     pub xauthority: Option<String>,
     pub home: Option<String>,
+    // Clones used by capture, input and clipboard share the actual provider.
+    pub(super) selected_backend: Arc<Mutex<Option<String>>>,
 }
 
 impl Default for DesktopEnvironment {
@@ -42,11 +45,16 @@ impl Default for DesktopEnvironment {
             runtime_dir: env::var("XDG_RUNTIME_DIR").ok().filter(|v| !v.is_empty()),
             xauthority: env::var("XAUTHORITY").ok().filter(|v| !v.is_empty()),
             home: env::var("HOME").ok().filter(|v| !v.is_empty()),
+            selected_backend: Arc::new(Mutex::new(None)),
         }
     }
 }
 
 impl DesktopEnvironment {
+    pub(super) fn freeze_backend(&mut self) {
+        self.backend = chosen_backend(&self.backend, self);
+    }
+
     fn wayland(&self) -> bool {
         self.wayland_display.is_some() && self.runtime_dir.is_some()
     }
@@ -76,19 +84,59 @@ impl DesktopEnvironment {
     }
 }
 
-fn chosen_backend(requested: &str, environment: &DesktopEnvironment) -> String {
+fn requested_backend(requested: &str) -> String {
     let value = if requested.trim().is_empty() || requested == "auto" {
         env::var("WINMNG_REMOTE_BACKEND").unwrap_or_else(|_| "auto".into())
     } else {
         requested.into()
     };
     match value.to_ascii_lowercase().as_str() {
-        "x11" | "wayland" | "windows" => value.to_ascii_lowercase(),
-        // GPU capture is provided by remote_gpu.rs.  The Linux platform
-        // adapter reports it as unavailable rather than silently using X11.
-        "gpu" => "gpu".into(),
-        _ if environment.wayland() => "wayland".into(),
-        _ => "x11".into(),
+        "x11" | "wayland" | "windows" | "gpu" => value.to_ascii_lowercase(),
+        _ => "auto".into(),
+    }
+}
+
+fn backend_candidates(requested: &str, environment: &DesktopEnvironment) -> VecDeque<String> {
+    let requested = requested_backend(requested);
+    if requested != "auto" {
+        return VecDeque::from([requested]);
+    }
+    automatic_candidates(environment)
+}
+
+fn automatic_candidates(environment: &DesktopEnvironment) -> VecDeque<String> {
+    let mut candidates = VecDeque::new();
+    if let Some(selected) = environment
+        .selected_backend
+        .lock()
+        .ok()
+        .and_then(|v| v.clone())
+    {
+        candidates.push_back(selected);
+    }
+    for (backend, available) in [
+        ("wayland", environment.wayland()),
+        ("x11", environment.display.is_some()),
+        ("gpu", true),
+    ] {
+        if available && !candidates.iter().any(|value| value == backend) {
+            candidates.push_back(backend.into());
+        }
+    }
+    candidates
+}
+
+fn chosen_backend(requested: &str, environment: &DesktopEnvironment) -> String {
+    backend_candidates(requested, environment)
+        .pop_front()
+        .unwrap_or_else(|| "gpu".into())
+}
+
+fn remember_backend(environment: &DesktopEnvironment, backend: &str) {
+    if let Ok(mut selected) = environment.selected_backend.lock()
+        && selected.as_deref() != Some(backend)
+    {
+        *selected = Some(backend.to_owned());
     }
 }
 
@@ -288,13 +336,32 @@ fn wayland_monitors(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, St
 }
 
 pub fn monitors_in(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, String> {
-    let mut environment = environment.clone();
-    environment.backend = chosen_backend(&environment.backend, &environment);
+    let automatic = requested_backend(&environment.backend) == "auto";
+    let mut errors = Vec::new();
+    for backend in backend_candidates(&environment.backend, environment) {
+        let mut selected = environment.clone();
+        selected.backend = backend.clone();
+        match provider_monitors(&selected) {
+            Ok(monitors) if !monitors.is_empty() => {
+                if automatic {
+                    remember_backend(environment, &backend);
+                }
+                return Ok(monitors);
+            }
+            Ok(_) => errors.push(format!("{backend}: no displays are available")),
+            Err(error) => errors.push(format!("{backend}: {error}")),
+        }
+    }
+    Err(errors.join("; "))
+}
+
+fn provider_monitors(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, String> {
     match environment.backend.as_str() {
-        "wayland" => wayland_monitors(&environment),
+        "wayland" => wayland_monitors(environment),
         "gpu" => {
             let (_, width, height) =
                 super::remote_gpu::capture_bgra(&super::remote_gpu::GpuCaptureConfig {
+                    card: env::var("WINMNG_GPU_CARD").unwrap_or_else(|_| "card0".into()),
                     scale: 1.0,
                     ..Default::default()
                 })?;
@@ -306,7 +373,7 @@ pub fn monitors_in(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, Str
             }])
         }
         "windows" => Err("Windows capture backend is unavailable on Linux".into()),
-        _ => x11_monitors(&environment),
+        _ => x11_monitors(environment),
     }
 }
 
@@ -386,6 +453,8 @@ fn scale_rgb_to_bgra(rgb: &[u8], width: u32, height: u32, scale: f64) -> (Vec<u8
 
 pub struct Capturer {
     backend: String,
+    fallbacks: VecDeque<String>,
+    automatic: bool,
     monitor: usize,
     scale: f64,
     fps: u32,
@@ -693,7 +762,9 @@ impl Capturer {
         fps: u32,
     ) -> Result<Self, String> {
         let mut environment = environment.clone();
-        environment.backend = chosen_backend(backend, &environment);
+        let automatic = requested_backend(backend) == "auto";
+        let mut fallbacks = backend_candidates(backend, &environment);
+        environment.backend = fallbacks.pop_front().unwrap_or_else(|| "gpu".into());
         let backend = environment.backend.clone();
         if backend == "windows" {
             return Err("Windows capture backend is unavailable on Linux".into());
@@ -709,6 +780,8 @@ impl Capturer {
         }
         Ok(Self {
             backend,
+            fallbacks,
+            automatic,
             monitor: index.max(1),
             scale: scale.clamp(0.1, 1.0),
             fps: fps.clamp(1, 60),
@@ -720,6 +793,31 @@ impl Capturer {
         })
     }
     pub fn frame(&mut self) -> Result<(&[u8], u32, u32), String> {
+        let mut errors = Vec::new();
+        loop {
+            match self.capture_frame() {
+                Ok(()) => {
+                    if self.automatic {
+                        remember_backend(&self.environment, &self.backend);
+                    }
+                    // Keep coordinates and input bound to this provider for
+                    // the stream's lifetime. A later failure reconnects.
+                    self.fallbacks.clear();
+                    return Ok((&self.pixels, self.width, self.height));
+                }
+                Err(error) => {
+                    errors.push(format!("{}: {error}", self.backend));
+                    let Some(backend) = self.fallbacks.pop_front() else {
+                        return Err(errors.join("; "));
+                    };
+                    self.x11 = None;
+                    self.backend = backend;
+                    self.environment.backend = self.backend.clone();
+                }
+            }
+        }
+    }
+    fn capture_frame(&mut self) -> Result<(), String> {
         if self.backend == "gpu" {
             let (pixels, width, height) =
                 super::remote_gpu::capture_bgra(&super::remote_gpu::GpuCaptureConfig {
@@ -730,7 +828,7 @@ impl Capturer {
             self.pixels = pixels;
             self.width = width;
             self.height = height;
-            return Ok((&self.pixels, self.width, self.height));
+            return Ok(());
         }
         if self.backend == "wayland" {
             let ppm = run_bounded(
@@ -778,7 +876,7 @@ impl Capturer {
                 .expect("X11 capture initialized")
                 .read_latest(&mut self.pixels)?;
         }
-        Ok((&self.pixels, self.width, self.height))
+        Ok(())
     }
 }
 
@@ -902,6 +1000,88 @@ pub fn audio(
 mod tests {
     use super::*;
 
+    #[test]
+    fn automatic_provider_cache_is_shared_by_capture_input_and_clipboard() {
+        let environment = DesktopEnvironment {
+            display: Some(":42".into()),
+            wayland_display: Some("wayland-stale".into()),
+            runtime_dir: Some("/tmp/winmng-test-runtime".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            automatic_candidates(&environment),
+            VecDeque::from(["wayland".to_owned(), "x11".to_owned(), "gpu".to_owned()])
+        );
+        let input_environment = environment.clone();
+        remember_backend(&environment, "x11");
+        assert_eq!(
+            automatic_candidates(&input_environment),
+            VecDeque::from(["x11".to_owned(), "wayland".to_owned(), "gpu".to_owned()])
+        );
+        let mut held_button_environment = input_environment.clone();
+        held_button_environment.freeze_backend();
+        remember_backend(&environment, "gpu");
+        assert_eq!(
+            automatic_candidates(&input_environment)
+                .front()
+                .map(String::as_str),
+            Some("gpu")
+        );
+        assert_eq!(
+            held_button_environment.backend, "x11",
+            "releases retain the provider that accepted the button press"
+        );
+        assert_eq!(
+            backend_candidates("wayland", &environment),
+            VecDeque::from(["wayland".to_owned()])
+        );
+        assert_eq!(
+            backend_candidates("gpu", &environment),
+            VecDeque::from(["gpu".to_owned()])
+        );
+    }
+
+    #[test]
+    fn automatic_gpu_fallback_does_not_inject_into_an_unrelated_x11_desktop() {
+        let environment = DesktopEnvironment {
+            backend: "gpu".into(),
+            display: Some(":42".into()),
+            ..Default::default()
+        };
+        assert!(
+            action_in(
+                &serde_json::json!({"action":"key","key":"Enter"}),
+                &environment
+            )
+            .unwrap_err()
+            .contains("does not support desktop input")
+        );
+        assert!(
+            clipboard_get_in(&environment)
+                .unwrap_err()
+                .contains("does not support clipboard")
+        );
+        assert!(
+            clipboard_set_in("test", &environment)
+                .unwrap_err()
+                .contains("does not support clipboard")
+        );
+    }
+
+    #[test]
+    fn automatic_capture_without_desktop_environment_retains_gpu_fallback() {
+        let environment = DesktopEnvironment {
+            display: None,
+            wayland_display: None,
+            runtime_dir: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            automatic_candidates(&environment),
+            VecDeque::from(["gpu".to_owned()])
+        );
+    }
+
     fn capture_from_script(script: &str) -> X11Capture {
         let mut child = Command::new("sh")
             .args(["-c", script])
@@ -927,6 +1107,33 @@ mod tests {
             pending: Vec::new(),
             frame_bytes: 4,
         }
+    }
+
+    #[test]
+    fn a_successful_frame_pins_the_stream_provider_and_remembers_it_for_input() {
+        let environment = DesktopEnvironment::default();
+        let mut capture = Capturer {
+            backend: "x11".into(),
+            fallbacks: VecDeque::from(["wayland".to_owned(), "gpu".to_owned()]),
+            automatic: true,
+            monitor: 1,
+            scale: 1.0,
+            fps: 25,
+            pixels: Vec::new(),
+            width: 1,
+            height: 1,
+            environment: environment.clone(),
+            x11: Some(capture_from_script("printf ABCD; IFS= read -r signal")),
+        };
+        assert_eq!(capture.frame().unwrap(), (&b"ABCD"[..], 1, 1));
+        assert!(
+            capture.fallbacks.is_empty(),
+            "an established stream never redirects input to another desktop provider"
+        );
+        assert_eq!(
+            environment.selected_backend.lock().unwrap().as_deref(),
+            Some("x11")
+        );
     }
 
     #[test]
