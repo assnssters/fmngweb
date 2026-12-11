@@ -28,7 +28,7 @@ function environment(initial = {}, blocked = false) {
     vm.runInNewContext(source, { window, document, CustomEvent: class {
         constructor(type, options) { this.type = type; this.detail = options.detail; }
     } });
-    return { api: window.WinMNGSettings, stored, handlers, classes, nodes, document };
+    return { api: window.WinMNGSettings, window, stored, handlers, classes, nodes, document };
 }
 
 test('preferences persist, clamp expensive options, and preserve unrelated values', () => {
@@ -109,4 +109,21 @@ test('existing dark theme persists independently of terminal preferences', () =>
     api.setTheme('light');
     assert.ok(!classes.has('dark-theme'));
     assert.equal(stored.get('theme'), 'light');
+});
+
+test('server transport settings use authenticated API and never cache certificate paths locally', async () => {
+    const { api, window, stored } = environment();
+    const requests = [];
+    window.fetch = async (url, options) => {
+        requests.push({ url, options });
+        return { ok: true, json: async () => ({ http: { protocol: 'https', cert_path: 'tls/cert.pem', key_path: 'tls/key.pem' }, restart_required: true }) };
+    };
+    assert.equal((await api.loadServerSettings()).http.protocol, 'https');
+    await api.saveServerSettings({ protocol: 'https', cert_path: 'tls/cert.pem', key_path: 'tls/key.pem', token: 'never-send' });
+    assert.equal(requests[0].url, '/api/server/settings');
+    assert.equal(requests[1].options.credentials, 'same-origin');
+    assert.deepEqual(JSON.parse(requests[1].options.body), { http: { protocol: 'https', cert_path: 'tls/cert.pem', key_path: 'tls/key.pem' } });
+    assert.ok(!JSON.stringify([...stored]).includes('key.pem'));
+    window.fetch = async () => ({ ok: false, json: async () => ({ error: 'Invalid TLS certificate' }) });
+    await assert.rejects(api.saveServerSettings({ protocol: 'https' }), /Invalid TLS certificate/);
 });

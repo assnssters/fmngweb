@@ -499,7 +499,9 @@ fn xauthority(path: &Path, display: &str) -> Result<(), String> {
     let cookie = crate::random_id();
     let cookie: Vec<u8> = cookie
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take(16)
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap_or("00"), 16).unwrap_or(0))
         .collect();

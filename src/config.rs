@@ -8,9 +8,57 @@ use std::{
     fs::{self, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 const CONFIG_LIMIT: u64 = 64 * 1024;
+static CONFIG_WRITE: Mutex<()> = Mutex::new(());
+
+/// Listener transport. Certificate paths are relative to the data directory
+/// unless an absolute path is supplied; private key contents never enter JSON.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct HttpConfig {
+    pub protocol: String,
+    pub cert_path: Option<String>,
+    pub key_path: Option<String>,
+}
+
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self {
+            protocol: "http".into(),
+            cert_path: None,
+            key_path: None,
+        }
+    }
+}
+
+impl HttpConfig {
+    pub fn validate(&self) -> io::Result<()> {
+        if !matches!(self.protocol.as_str(), "http" | "https") {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "http.protocol must be http or https",
+            ));
+        }
+        for path in [&self.cert_path, &self.key_path].into_iter().flatten() {
+            if path.trim().is_empty() || path.len() > 4096 || path.contains('\0') {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "TLS certificate/key paths must contain 1–4096 bytes without NUL",
+                ));
+            }
+        }
+        if self.protocol == "https" && (self.cert_path.is_none() || self.key_path.is_none()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "HTTPS requires http.cert_path and http.key_path",
+            ));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
@@ -137,6 +185,7 @@ pub struct Config {
     pub relay_port: u16,
     pub server: Option<String>,
     pub terminal_home: Option<String>,
+    pub http: HttpConfig,
     pub remote_desktop: RemoteDesktopConfig,
     pub relay: RelayConfig,
 }
@@ -151,6 +200,7 @@ impl Default for Config {
             relay_port: 8766,
             server: None,
             terminal_home: None,
+            http: HttpConfig::default(),
             remote_desktop: RemoteDesktopConfig::default(),
             relay: RelayConfig::default(),
         }
@@ -169,6 +219,7 @@ impl Config {
         // tests and supervised launches. Nonzero values are already bounded
         // by their u16 representation.
         self.remote_desktop.validate()?;
+        self.http.validate()?;
         self.relay.validate()
     }
 }
@@ -220,11 +271,53 @@ pub fn load(root: &Path) -> io::Result<Config> {
 
 /// Persist config without exposing it through logs or command line output.
 /// A temporary file and rename avoid leaving a truncated config after a crash.
+#[cfg(test)]
 pub fn save(root: &Path, config: &Config) -> io::Result<()> {
+    let _guard = CONFIG_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    save_locked(root, config)
+}
+
+/// Serialize the entire read/modify/write operation shared by settings APIs.
+pub fn update(
+    root: &Path,
+    apply: impl FnOnce(&mut Config) -> io::Result<()>,
+) -> io::Result<Config> {
+    let _guard = CONFIG_WRITE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut config = load(root)?;
+    apply(&mut config)?;
+    save_locked(root, &config)?;
+    Ok(config)
+}
+
+fn save_locked(root: &Path, config: &Config) -> io::Result<()> {
     config.validate()?;
     let path = config_path(root);
     let tmp = root.join(format!("config.json.tmp-{}", std::process::id()));
-    let data = serde_json::to_vec_pretty(config).map_err(io::Error::other)?;
+    // Preserve extension settings belonging to operators and future versions.
+    let mut document = match fs::File::open(&path) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take(CONFIG_LIMIT + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > CONFIG_LIMIT {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "config.json exceeds 64 KiB",
+                ));
+            }
+            serde_json::from_slice(&bytes).map_err(io::Error::other)?
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => serde_json::json!({}),
+        Err(error) => return Err(error),
+    };
+    merge_json(
+        &mut document,
+        serde_json::to_value(config).map_err(io::Error::other)?,
+    );
+    let data = serde_json::to_vec_pretty(&document).map_err(io::Error::other)?;
     if data.len() as u64 > CONFIG_LIMIT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -255,6 +348,19 @@ pub fn save(root: &Path, config: &Config) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn merge_json(existing: &mut serde_json::Value, incoming: serde_json::Value) {
+    if let (Some(target), Some(source)) = (existing.as_object_mut(), incoming.as_object()) {
+        for (key, value) in source {
+            merge_json(
+                target.entry(key.clone()).or_insert(serde_json::Value::Null),
+                value.clone(),
+            );
+        }
+    } else {
+        *existing = incoming;
+    }
 }
 
 #[cfg(test)]
@@ -315,5 +421,63 @@ mod tests {
         .unwrap();
         assert!(load(&root).is_err());
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn transport_settings_preserve_extension_fields_and_other_updates() {
+        let root = root();
+        fs::write(root.join("config.json"), br#"{"port":1234,"operator_extension":{"mode":"keep"},"remote_desktop":{"extension":42},"http":{"custom":true}}"#).unwrap();
+        let left_root = root.clone();
+        let left = std::thread::spawn(move || {
+            update(&left_root, |config| {
+                config.http.cert_path = Some("tls/cert.pem".into());
+                Ok(())
+            })
+            .unwrap()
+        });
+        let right_root = root.clone();
+        let right = std::thread::spawn(move || {
+            update(&right_root, |config| {
+                config.remote_desktop.quality = 89;
+                Ok(())
+            })
+            .unwrap()
+        });
+        left.join().unwrap();
+        right.join().unwrap();
+        let config = load(&root).unwrap();
+        assert_eq!(config.port, 1234);
+        assert_eq!(config.remote_desktop.quality, 89);
+        assert_eq!(config.http.cert_path.as_deref(), Some("tls/cert.pem"));
+        let document: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+        assert_eq!(document["operator_extension"]["mode"], "keep");
+        assert_eq!(document["remote_desktop"]["extension"], 42);
+        assert_eq!(document["http"]["custom"], true);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_https_updates_leave_configuration_unchanged() {
+        let root = root();
+        load(&root).unwrap();
+        let before = fs::read(root.join("config.json")).unwrap();
+        assert!(
+            update(&root, |config| {
+                config.http.protocol = "https".into();
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(root.join("config.json")).unwrap(), before);
+        let mut config = HttpConfig {
+            protocol: "https".into(),
+            cert_path: Some("cert.pem".into()),
+            key_path: Some("key.pem".into()),
+        };
+        config.validate().unwrap();
+        config.key_path = Some("bad\0path".into());
+        assert!(config.validate().is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }

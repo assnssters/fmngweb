@@ -10,6 +10,51 @@ Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi 
 - Tự xử lý và kiểm tra nhiều lượt các lỗi đường dẫn Linux, terminal tiếng Việt trên mobile và lỗi phát hiện thêm. Chủ dự án yêu cầu phối hợp 6 agent.
 - Giữ `pass.hash`, ID client, trạng thái relay, cấu hình module và dữ liệu người dùng.
 
+## Giảm lag thao tác, cập nhật ZIP và tab quản lý — 2026-12-10
+
+- Phối hợp sáu agent theo vùng file và rà soát chéo. Giữ các thay đổi remote
+  chưa commit đã có trước đợt này, giao diện nguồn và dữ liệu người dùng.
+- `file_manager.html`: phân trang 200 hàng, giữ lựa chọn giữa các trang;
+  hủy request cũ khi điều hướng/tìm kiếm/mở editor, chặn lưu lặp hoặc lưu
+  nội dung chưa tải. Poll truyền file tuần tự, upload tối đa ba luồng với
+  timeout và hàng đợi giới hạn; dọn request/timer khi rời trang.
+- `src/modules.rs`: thêm `POST /api/modules/update` multipart `id`/`file`,
+  ZIP tối đa 128 MiB, giải nén tối đa 1 GiB/10.000 entry. Chỉ một phiên cài
+  hoặc cập nhật; khóa riêng từng module trả 409 khi bận, không để module
+  khác chờ tác vụ dài. Giữ permit/khóa qua tác vụ filesystem khi HTTP ngắt.
+- Cập nhật ZIP tạo cây tạm, hợp nhất rồi đổi thư mục có rollback: giữ nguyên
+  byte `module_config.json`, file đã có trong `data/` và file ngoài gói;
+  giữ quyền thư mục. Module đang chạy, ID khác, traversal, tên ZIP xung đột
+  hoặc symlink/file đặc biệt được từ chối an toàn. Manifest HTML/actions
+  không cần `entry`; entry được khai báo vẫn phải tồn tại. Log action được
+  giữ cho tab Output, có giới hạn bộ đệm và số module.
+- `app_modules.html`, `app_module_detail.html`: tìm kiếm/lọc module; tab
+  Installed/Install package và Overview/Files/Output/Update ZIP, upload có
+  tiến độ, chặn bấm lặp, lỗi hiển thị tại chỗ. Files chia 100 mục mỗi trang,
+  Output chỉ poll khi đang xem; chuyển tab giữ iframe/config của manifest.
+- `base.html`, `static/navigation.js`, CSS: tab chuyển mục nhanh, đánh dấu
+  mục hiện tại, menu hỗ trợ Escape/focus. `shell.html`: tạo/đóng tab có giới
+  hạn chờ và trạng thái bận, chặn callback WebSocket cũ, dọn reconnect khi
+  rời trang; giữ IME và viewport mobile hiện có.
+- `static/vendor/`, `src/assets.rs`: nhúng phiên bản hiện tại của FontAwesome,
+  Chart.js, xterm/fit, Ace cùng font/license; không cần CDN. Editor dùng mode
+  thông dụng đã nhúng, mode khác về text, tắt worker ngoài. `src/main.rs`
+  trả ETag theo nội dung/304 để dùng lại thư viện khi chuyển trang và nhận
+  tài nguyên mới khi đổi binary. Không thêm crate Rust hay module mẫu.
+- Kiểm chứng cục bộ: fmt, Clippy `-D warnings`, **86 test Rust**, **92 test
+  Node** đạt; build Linux x64 musl release. Standalone/API smoke xác minh
+  ZIP import/update, giữ cấu hình/data, rollback/từ chối gói lỗi, phản hồi
+  busy nhanh, module độc lập, dọn file tạm, log action và cache 304.
+- Chrome thật đã kiểm tra 1.000 file, editor, PTY, tab/module ZIP qua UI với
+  HTTPS/CDN bị chặn và không có request ngoài; smoke hiện có tiếp tục qua
+  process nhiều core, Unicode/IME, viewport bàn phím/xoay, phím phụ và TUI.
+  Smoke remote được sửa race trong fixture: chờ discovery rỗng xong mới ẩn
+  overlay, rồi xác minh kéo chuột chạm đúng interaction layer; không thay
+  logic remote cho lỗi fixture này.
+- Chỉ xác minh runtime Linux x64/Chrome giả lập mobile. Chưa chạy Windows,
+  ARM64, thiết bị Android thật hoặc CI cho đợt này. Cập nhật có symlink/file
+  đặc biệt sẽ báo lỗi để giữ dữ liệu; không tự xóa các file cũ ngoài gói.
+
 ## Terminal tự co giãn, Settings và Task Manager — 2026-12-09
 
 - Yêu cầu mới nhất cho phép cài Rust, build và chạy cục bộ; thay thế hạn chế
@@ -208,3 +253,104 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   Không chạy test hoặc smoke theo yêu cầu; runtime X11/Wayland thật chưa được
   kiểm tra trong lượt này. Build cảnh báo wrapper `new_backend` chưa được dùng
   trên Linux.
+
+## Remote mobile: bàn rê chuột và zoom — 2026-12-10
+
+- `monitor.html`: rê một ngón di chuyển con trỏ tương đối và giữ vị trí khi
+  nhấc tay; chạm một ngón click trái, chạm hai ngón click phải. Kéo hai ngón
+  lên/xuống luôn cuộn desktop ở mọi mức zoom. Chạm hai lần rồi kéo hỗ trợ
+  kéo thả; hủy cảm ứng, thêm ngón, mất focus/bắt chuột và rời trang nhả
+  trạng thái đang giữ. Con trỏ cục bộ tự theo vùng nhìn khi zoom.
+- Chụm/tách hai ngón và Ctrl + lăn chuột điều chỉnh zoom liên tục 100–400%,
+  giữ điểm nội dung dưới tâm zoom; bỏ bước nhảy 5%. Thanh bên cố định gọn
+  chứa bàn phím, toàn màn hình, cài đặt, âm thanh và hướng dẫn. Nút zoom mở
+  thanh trượt 1%, nút +/− và Fit; thanh bên nằm ngoài vùng desktop và cập
+  nhật theo viewport khi xoay. `README.md` bổ sung cách thao tác.
+- Lệnh chuột dùng giao thức mouse hiện có, kể cả trên Windows; hàng đợi
+  giới hạn 32 lệnh, một request đang chạy, gộp các lệnh rê/cuộn liên tiếp.
+  Thứ tự nhấn/nhả được giữ, nhả chuột về đúng desktop đã nhận nhấn kể cả
+  khi đổi lựa chọn màn hình. Giữ nguyên route, dữ liệu và tài nguyên nhúng.
+- `src/remote_linux.rs`, `src/remote_session.rs`: bỏ wrapper không dùng,
+  sửa định dạng và hai cảnh báo Clippy có sẵn. Test backend không hỗ trợ
+  trong `src/remote.rs` dùng GPU tường minh để không click desktop thật
+  của máy chạy test.
+- Kiểm chứng cục bộ: formatter và Clippy `-D warnings` đạt; **76 test Rust**,
+  **72 test client Node** đạt, gồm regression cảm ứng và hàng đợi chuột mới.
+  Build release Linux x64 musl đạt; ELF static PIE stripped, không có
+  interpreter hoặc thư viện NEEDED. Binary **8.190.440 byte** được chép
+  thành `./winmng` (ngoài Git). Standalone smoke và smoke Chromium tổng thể
+  đạt với binary này và thư mục home/dữ liệu tạm.
+- `tests/remote_browser_smoke.cjs` chạy Chromium mobile với binary nhúng,
+  chặn input tại HTTP để tránh điều khiển desktop thật: thanh bên, con trỏ
+  tương đối, click trái/phải, cuộn khi zoom, thanh trượt, pinch chậm,
+  Ctrl + wheel, tích lũy wheel nhỏ, điểm neo zoom, Fit không tràn khi con
+  trỏ ở mép, xoay màn hình và nhả khi mất bắt chuột đều đạt; không có lỗi JS.
+- Chưa xác nhận Android/Windows trên thiết bị thật; không chạy CI đa target
+  trong lượt này. Dữ liệu, mật khẩu và cấu hình thật không được thay đổi.
+
+## Remote and terminal latency fixes — 2026-12-11
+
+- `monitor.html`, `src/remote.rs`: allow eight ordered desktop inputs in flight
+  so keys and pointer events do not each wait a network round trip. Saturated
+  queues retain accepted releases; socket recovery serializes unsent HTTP input
+  and does not replay uncertain requests. Recover a stalled JPEG decode/draw.
+  Track held mouse buttons only after a successful press.
+- `src/remote.rs`: keep draining native capture while the browser decodes, but
+  stop encoding/prefetching until its frame acknowledgement. Resume with a
+  delta against the last delivered pixels, so a slow viewer gets current screen
+  state instead of a stale queued frame.
+- `src/remote_linux.rs`: limit FFmpeg scaling/encoder workers and use fast
+  bilinear when downscaling. Isolated 2560x1440→1792x1008 Xvfb capture retained
+  25 FPS while helper threads fell 21→8 and measured CPU fell about 58%.
+  Validate frame bounds before spawning and retain a complete final frame at
+  EOF. Downscaled images use a slightly softer filter; native-resolution frames
+  are unchanged.
+- `shell.html`, `src/shell.rs`: negotiate output acknowledgements and pause PTY
+  reads when rendered output reaches 64 KiB. Input stays live during output
+  stalls; the prior terminal text-stream protocol remains supported.
+- Local validation: formatting and Clippy `-D warnings` pass; 103 Rust and 115
+  Node tests pass. Release standalone, browser, Chromium mobile, native X11,
+  Remote Chromium, and terminal backpressure smokes pass. X11 smoke measured
+  4.4 ms input p95 and a 26 ms fresh frame after a delayed acknowledgement.
+  Remote Chromium sent 24 actions through simulated 80 ms RTT in 253 ms with
+  at most eight in flight. Terminal smoke held output to about 64 KiB during a
+  500 ms renderer stall, then verified exact 2 MiB output, Ctrl+C, final output
+  on exit, and legacy-client compatibility. Runtime checks used temporary data;
+  Android and Windows device behavior remains unverified.
+
+## Tự chạy ngay sau khi sửa code — 2026-12-11
+
+- `AGENTS.md`: ghi rõ sau khi sửa backend/client phải tự kiểm tra, build
+  release và chạy ngay binary mới; khởi động lại server của lượt làm việc
+  nếu đang dùng bản cũ, dùng cùng dữ liệu tạm và xác nhận HTTP trước khi báo URL.
+- Lượt này chỉ cập nhật hướng dẫn; bản sửa lag đã build và chạy vẫn đang phục
+  vụ tại `http://127.0.0.1:8765`, dùng thư mục dữ liệu tạm của lượt trước.
+
+## Gộp điều khiển Remote và sửa bàn phím mobile — 2026-12-11
+
+- `monitor.html`: gộp thanh bên và thanh phím thành một thanh dưới, hai hàng
+  nhỏ. Hàng trên chứa Settings/Audio/Keyboard/Zoom/Fullscreen/hướng dẫn;
+  hàng dưới chứa Esc/Ctrl/Alt/Del và điều hướng, cuộn ngang tới các phím bổ
+  sung. Ctrl/Alt/Shift có trạng thái nhấn giữ và ghép được với phím mobile,
+  kể cả IME chỉ phát input; điều hướng và phím xoá hỗ trợ nhấn giữ và dừng
+  khi nhả, huỷ, mất focus hoặc rời trang. Mất focus cũng xoá modifier vật lý
+  còn giữ để tránh Ctrl/Alt bị kẹt khi không nhận được keyup.
+- Thanh dưới là phần tử riêng ngoài vùng desktop. Layout theo visualViewport
+  để co khung Remote khi mở bàn phím, xoay, phóng to hoặc fullscreen; hai
+  hàng luôn nằm trên bàn phím. Nút phím tắt không gọi focus hoặc tự mở/đóng
+  IME. Nút Keyboard chỉ dùng một đường click, focus đồng bộ, theo dõi OS
+  đóng bàn phím, hỗ trợ mở lại, xoay màn hình và VirtualKeyboard geometry.
+- Settings trong Remote có **Show shortcut keys**, lưu riêng tại trình
+  duyệt và nhả modifier khi ẩn hàng phím. `base.html`, `static/navigation.js`,
+  `static/style.css`: bỏ thanh tab dưới tiêu đề, giữ drawer và trạng thái
+  route. `README.md` cập nhật thao tác thanh dưới.
+- Kiểm chứng cục bộ: formatter và Clippy `-D warnings` đạt; **103 test Rust**,
+  **131 test Node** đạt. Thêm 16 regression cho modifier/IME/vòng đời keyboard
+  và smoke Chromium từ HTML/CSS nguồn với API giả: focus, tổ hợp phím,
+  giữ/nhả/huỷ, lưu tuỳ chọn, viewport bàn phím, xoay và zoom đều đạt.
+- Build release Linux x64 musl hoàn tất, binary static PIE stripped
+  **10.627.624 byte** được chép ra `./winmng` (ngoài Git); kiểm tra ELF
+  không có interpreter hoặc thư viện NEEDED. Theo yêu cầu riêng lượt này,
+  **không chạy binary**, không khởi động lại server và không chạy smoke cần
+  binary. Chưa xác minh bàn phím Android trên thiết bị thật hoặc runtime
+  Windows/ARM64; không thay đổi dữ liệu/cấu hình thật.

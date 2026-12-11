@@ -1,0 +1,134 @@
+{
+  "fontawesome.min.css": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css",
+    "sha256": "1edb1725a9ea8ca4dcf2f5508cee183218aa1685e47c1b23056717f754f58ebf"
+  },
+  "chart.umd.min.js": {
+    "source": "https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js",
+    "sha256": "c40877e88de4df7201532014e14fb707f0f07a196a4ec63e070544b80184fb00"
+  },
+  "xterm.min.css": {
+    "source": "https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css",
+    "sha256": "64ee6c4db69b4224d3362aced0fd4cdd620e0e60b3d01566450ae2d4b9e81849"
+  },
+  "xterm.min.js": {
+    "source": "https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js",
+    "sha256": "fc1dd31b221e3e5f929486e07a80b477a8aaf9dce2b4f9c3ffe7dd25f370655d"
+  },
+  "xterm-addon-fit.min.js": {
+    "source": "https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js",
+    "sha256": "c78e5795c6487acdf24ab436798d4a9cec3848101b281bc65b061f39db714be1"
+  },
+  "webfonts/fa-brands-400.woff2": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/webfonts/fa-brands-400.woff2",
+    "sha256": "748332090c4b8e20f95d0ff59f0be20fa9c889359d3b36d4b886d73376054207"
+  },
+  "webfonts/fa-regular-400.woff2": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/webfonts/fa-regular-400.woff2",
+    "sha256": "8e7e5ea1b15f62ab14dbd41768e8fbcd21cc859a4ea5da812457ee714299fb35"
+  },
+  "webfonts/fa-solid-900.woff2": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/webfonts/fa-solid-900.woff2",
+    "sha256": "7152a6933ee3d690ec2af3d09da9d701723d16aa3410a6d80f28ff8866f3b880"
+  },
+  "webfonts/fa-v4compatibility.woff2": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/webfonts/fa-v4compatibility.woff2",
+    "sha256": "694a17c3d9d6c05f8aac63c544615552a4b220e9a4de863d87341a6bcfc1bc8d"
+  },
+  "ace/ace.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ace.js",
+    "sha256": "4e0c6dffb6ee6e897100b445a01a1f83aeb7ef484144e6f4cf196898f7c675bb"
+  },
+  "ace/ext-modelist.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ext-modelist.js",
+    "sha256": "7c187174e9a7c14950fa1a825321e3917c427d31e0e9544e67ea564478faabcc"
+  },
+  "ace/ext-prompt.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ext-prompt.js",
+    "sha256": "fd69f394f1456b969e98059db6ece9402b4c935a8fc82dd641f09cddae07b20f"
+  },
+  "ace/ext-searchbox.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ext-searchbox.js",
+    "sha256": "426a5545d13b834f47c46df457be92b3b8b8a1d848e6fd9fea4183bc0a61ddff"
+  },
+  "ace/ext-settings_menu.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ext-settings_menu.js",
+    "sha256": "186bf6f1d95f848b16fdbc9a6ec50db82fe0d0cc6cabe0caab38873e2de5a72a"
+  },
+  "ace/mode-c_cpp.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-c_cpp.js",
+    "sha256": "518d97d76f8eb69eb271789a31ca4ba6ef739ed3defb624169fe6666bcf1bc8c"
+  },
+  "ace/mode-css.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-css.js",
+    "sha256": "34e1dc359f0be46076451cc4e2a91bbb638c297d10362c5d339e5e0a2f81e1fd"
+  },
+  "ace/mode-html.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-html.js",
+    "sha256": "bcc8fc1671c82695a4f6e325a89fe5950909518def0c6257a47e280002bd7a39"
+  },
+  "ace/mode-javascript.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-javascript.js",
+    "sha256": "1144d9c01b69150506542bfd51ba6e374c8355674b00943d27f5c8363b8c6087"
+  },
+  "ace/mode-json.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-json.js",
+    "sha256": "816362476a7cb347e422e03c8cb5c81918cce5de11ac4da7df1aec5b38cc8a31"
+  },
+  "ace/mode-markdown.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-markdown.js",
+    "sha256": "f53a274b0da1a2476ee81e1e65cb7f3e6d120cc656d0a9447ad0149d76848df5"
+  },
+  "ace/mode-python.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-python.js",
+    "sha256": "b5433747ea81c286c7dc8eded3089f2edee8f5ea84c5328f95cd17594775b406"
+  },
+  "ace/mode-rust.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-rust.js",
+    "sha256": "908b11c68321bcba35726b10253c047a779afb7df1fbc501b985f9001b638db8"
+  },
+  "ace/mode-scss.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-scss.js",
+    "sha256": "df3606f81262a9a24a415db937df19dedafef7e32998ca29cea7859a4a54dfd3"
+  },
+  "ace/mode-sh.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-sh.js",
+    "sha256": "93ff4d82690bfa70764ff59bf30f395dcdfade4ba52475debf8a61f0838224ff"
+  },
+  "ace/mode-sql.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-sql.js",
+    "sha256": "8bf2c079b89e25de21463aa83a8ae79c1a5cc81188f2673595c00344420a5faa"
+  },
+  "ace/mode-text.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-text.js",
+    "sha256": "5c12a10384c6e40c6975768d4c895b110ed073faf8da38ce386c37a7939ef162"
+  },
+  "ace/mode-yaml.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/mode-yaml.js",
+    "sha256": "25afd0b54386dae0f9389c14c25c149d14ff86a6ec23e94391469f7a83bd302b"
+  },
+  "ace/theme-github_dark.js": {
+    "source": "https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/theme-github_dark.js",
+    "sha256": "5aabda680460bd5336c4d3f00a3b7b806d4f619c1f39147fb016c1331e50d71d"
+  },
+  "licenses/ace-LICENSE.txt": {
+    "source": "https://cdn.jsdelivr.net/npm/ace-builds@1.32.7/LICENSE",
+    "sha256": "850f545c5254e8c08204edb2a6d50bbb72727c38a82982c17a84bebf6064cdf8"
+  },
+  "licenses/fontawesome-LICENSE.txt": {
+    "source": "https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.4.0/LICENSE.txt",
+    "sha256": "0aa8f86525273b2efa4f40f4272a188e187704252170e979dc06879adf68d43c"
+  },
+  "licenses/chartjs-LICENSE.md": {
+    "source": "https://cdn.jsdelivr.net/npm/chart.js@4.4.8/LICENSE.md",
+    "sha256": "41a84aa2caba645f966a18d9c2056b73e6d3a81d80bc0046bc0011a2634d4cce"
+  },
+  "licenses/xterm-LICENSE.txt": {
+    "source": "https://cdn.jsdelivr.net/npm/xterm@5.3.0/LICENSE",
+    "sha256": "b569f629d00f2626a8100df2a1798210535621e42164dfd426a6fe5aac7b0ccd"
+  },
+  "licenses/xterm-addon-fit-LICENSE.txt": {
+    "source": "https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/LICENSE",
+    "sha256": "e256f01188af527e4d06d21d06fbf785ae9c50d4b328bf03cbe0ba7f0aa4228f"
+  }
+}

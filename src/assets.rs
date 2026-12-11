@@ -38,6 +38,143 @@ pub fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../static/settings.js") as &'static [u8],
         )),
+        "navigation.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/navigation.js") as &'static [u8],
+        )),
+        "vendor/fontawesome.min.css" => Some((
+            "text/css; charset=utf-8",
+            include_bytes!("../static/vendor/fontawesome.min.css") as &'static [u8],
+        )),
+        "vendor/xterm.min.css" => Some((
+            "text/css; charset=utf-8",
+            include_bytes!("../static/vendor/xterm.min.css") as &'static [u8],
+        )),
+        "vendor/chart.umd.min.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/chart.umd.min.js") as &'static [u8],
+        )),
+        "vendor/xterm.min.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/xterm.min.js") as &'static [u8],
+        )),
+        "vendor/xterm-addon-fit.min.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/xterm-addon-fit.min.js") as &'static [u8],
+        )),
+        "vendor/webfonts/fa-solid-900.woff2" => Some((
+            "font/woff2",
+            include_bytes!("../static/vendor/webfonts/fa-solid-900.woff2") as &'static [u8],
+        )),
+        "vendor/webfonts/fa-regular-400.woff2" => Some((
+            "font/woff2",
+            include_bytes!("../static/vendor/webfonts/fa-regular-400.woff2") as &'static [u8],
+        )),
+        "vendor/webfonts/fa-brands-400.woff2" => Some((
+            "font/woff2",
+            include_bytes!("../static/vendor/webfonts/fa-brands-400.woff2") as &'static [u8],
+        )),
+        "vendor/webfonts/fa-v4compatibility.woff2" => Some((
+            "font/woff2",
+            include_bytes!("../static/vendor/webfonts/fa-v4compatibility.woff2") as &'static [u8],
+        )),
+        "vendor/licenses/fontawesome-LICENSE.txt" => Some((
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/fontawesome-LICENSE.txt") as &'static [u8],
+        )),
+        "vendor/licenses/chartjs-LICENSE.md" => Some((
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/chartjs-LICENSE.md") as &'static [u8],
+        )),
+        "vendor/licenses/xterm-LICENSE.txt" => Some((
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/xterm-LICENSE.txt") as &'static [u8],
+        )),
+        "vendor/licenses/xterm-addon-fit-LICENSE.txt" => Some((
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/xterm-addon-fit-LICENSE.txt")
+                as &'static [u8],
+        )),
+        "vendor/ace/ace.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/ace.js") as &'static [u8],
+        )),
+        "vendor/ace/ext-modelist.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/ext-modelist.js") as &'static [u8],
+        )),
+        "vendor/ace/ext-searchbox.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/ext-searchbox.js") as &'static [u8],
+        )),
+        "vendor/ace/ext-settings_menu.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/ext-settings_menu.js") as &'static [u8],
+        )),
+        "vendor/ace/ext-prompt.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/ext-prompt.js") as &'static [u8],
+        )),
+        "vendor/ace/theme-github_dark.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/theme-github_dark.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-javascript.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-javascript.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-json.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-json.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-html.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-html.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-css.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-css.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-scss.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-scss.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-sh.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-sh.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-rust.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-rust.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-python.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-python.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-c_cpp.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-c_cpp.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-yaml.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-yaml.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-markdown.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-markdown.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-sql.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-sql.js") as &'static [u8],
+        )),
+        "vendor/ace/mode-text.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/vendor/ace/mode-text.js") as &'static [u8],
+        )),
+        "vendor/licenses/ace-LICENSE.txt" => Some((
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/ace-LICENSE.txt") as &'static [u8],
+        )),
         _ => None,
     }
 }

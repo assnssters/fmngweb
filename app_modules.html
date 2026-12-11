@@ -2,89 +2,147 @@
 {% block title %}App Modules{% endblock %}
 {% block content %}
 <script>
-window.WinMNGSettings?.registerTranslations({
-    "vi": {
-        "Choose JSON": "Chọn JSON",
-        "No file selected": "Chưa chọn file",
-        "Loading…": "Đang tải…",
-        "No modules installed": "Chưa có module",
-        "Open →": "Mở →",
-        "Could not load modules: ": "Không tải được module: ",
-        "Choose a JSON file first.": "Hãy chọn file JSON",
-        "Imported": "Đã import",
-        "Import failed: ": "Import lỗi: ",
-        "Import": "Nhập",
-        "Refresh": "Tải lại",
-        "App Modules": "Module ứng dụng",
-        "No": "Không"
-    }
-});
+window.WinMNGSettings?.registerTranslations({vi:{
+  'App Modules':'Module ứng dụng','Installed':'Đã cài','Install package':'Cài gói',
+  'Choose JSON / ZIP':'Chọn JSON / ZIP','No file selected':'Chưa chọn file','Loading…':'Đang tải…',
+  'No modules installed':'Chưa có module','No matching modules':'Không có module phù hợp',
+  'Open →':'Mở →','Refresh':'Tải lại','Search modules':'Tìm module','All modules':'Tất cả module',
+  'Running':'Đang chạy','Stopped':'Đã dừng','Install':'Cài đặt','Upload':'Tải lên',
+  'Choose a JSON or ZIP file first.':'Hãy chọn file JSON hoặc ZIP trước.',
+  'Package must be JSON or ZIP and no larger than 128 MiB.':'Gói phải là JSON hoặc ZIP và không quá 128 MiB.',
+  'Uploading…':'Đang tải lên…','Installing…':'Đang cài đặt…','Installed successfully':'Cài đặt thành công',
+  'Could not load modules: ':'Không tải được module: ','Import failed: ':'Cài đặt lỗi: ',
+  'Upload failed. Check your connection and try again.':'Tải lên lỗi. Kiểm tra kết nối rồi thử lại.',
+  'The request timed out. Refresh to check the result before retrying.':'Yêu cầu quá hạn. Tải lại để kiểm tra kết quả trước khi thử lại.',
+  'Install a manifest JSON or a ZIP containing manifest.json and its files.':'Cài manifest JSON hoặc ZIP chứa manifest.json và các file đi kèm.',
+  'To update an installed module, open it and use the Update ZIP tab.':'Để cập nhật module đã cài, mở module rồi chọn tab Cập nhật ZIP.'
+}});
 </script>
-
 <style>
-.module-import{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.module-list{display:grid;gap:8px;margin-top:12px}.module-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--card-border);border-radius:8px;background:var(--card-bg);cursor:pointer}.module-card:hover{background:var(--nav-hover-bg)}.module-muted{font-size:12px;color:#888}
+.module-tabs .theme-btn,.module-toolbar .theme-btn,.module-import .theme-btn{width:auto;flex-shrink:0}
+.module-import,.module-toolbar,.module-tabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.module-tabs{margin-top:12px;border-bottom:1px solid var(--card-border);padding-bottom:10px}.module-tabs [aria-selected=true]{background:var(--primary-color,#3478f6);color:#fff}.module-toolbar{margin-bottom:12px}.module-search{flex:1;min-width:140px;box-sizing:border-box;padding:8px 10px;background:var(--bg-color);color:var(--text-color);border:1px solid var(--card-border);border-radius:6px}.module-list{display:grid;gap:8px;margin-top:12px}.module-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--card-border);border-radius:8px;background:var(--card-bg);text-decoration:none;color:inherit}.module-card:hover{background:var(--nav-hover-bg)}.module-card>div{min-width:0;overflow-wrap:anywhere}.module-muted{font-size:12px;color:var(--text-secondary,#888)}.module-running{color:#198754}.module-status{min-height:1.5em;overflow-wrap:anywhere;margin-top:10px}.module-status[data-error=true]{color:#d9534f}.module-progress{width:100%;max-width:420px;margin-top:10px}.module-tabs button:focus-visible,.module-card:focus-visible{outline:2px solid var(--primary-color,#3478f6);outline-offset:3px}[hidden]{display:none!important}
 </style>
 <h2 style="margin:0"><i class="fas fa-puzzle-piece"></i> <span data-i18n="App Modules">App Modules</span></h2>
-<div class="fm-card" style="margin-top:12px">
+<div class="module-tabs" role="tablist" aria-label="App Modules" data-i18n-aria-label="App Modules">
+  <button class="theme-btn" id="modules-tab-installed" type="button" role="tab" aria-controls="modules-panel-installed" aria-selected="true" data-i18n="Installed">Installed</button>
+  <button class="theme-btn" id="modules-tab-install" type="button" role="tab" aria-controls="modules-panel-install" aria-selected="false" tabindex="-1" data-i18n="Install package">Install package</button>
+</div>
+<section class="fm-card" id="modules-panel-installed" role="tabpanel" aria-labelledby="modules-tab-installed" style="margin-top:12px">
+  <div class="module-toolbar">
+    <input id="module-search" class="module-search" type="search" placeholder="Search modules" data-i18n-placeholder="Search modules" aria-label="Search modules" data-i18n-aria-label="Search modules" autocomplete="off">
+    <select id="module-filter" class="module-search" style="flex:0 1 auto;width:auto" aria-label="All modules" data-i18n-aria-label="All modules"><option value="all" data-i18n="All modules">All modules</option><option value="running" data-i18n="Running">Running</option><option value="stopped" data-i18n="Stopped">Stopped</option></select>
+    <button class="theme-btn" type="button" id="module-refresh" data-i18n="Refresh">Refresh</button>
+    <span id="module-count" class="module-muted" role="status" aria-live="polite"></span>
+  </div>
+  <div id="modules-list" class="module-list" aria-busy="true"><div class="module-muted" data-i18n="Loading…">Loading…</div></div>
+  <p id="module-list-error" class="module-status" role="status" aria-live="polite" hidden></p>
+</section>
+<section class="fm-card" id="modules-panel-install" role="tabpanel" aria-labelledby="modules-tab-install" style="margin-top:12px" hidden>
+  <p class="module-muted" data-i18n="Install a manifest JSON or a ZIP containing manifest.json and its files.">Install a manifest JSON or a ZIP containing manifest.json and its files.</p>
   <div class="module-import">
     <input id="module-file" type="file" accept=".json,.zip,application/json,application/zip" hidden>
-    <button class="theme-btn" type="button" id="module-pick" data-i18n="Choose JSON">Choose JSON</button>
-    <span id="module-file-name" class="module-muted">No file selected</span>
-    <button class="theme-btn" type="button" id="module-import" data-i18n="Import">Import</button>
-    <button class="theme-btn" type="button" id="module-refresh" data-i18n="Refresh">Refresh</button>
+    <button class="theme-btn" type="button" id="module-pick" data-i18n="Choose JSON / ZIP">Choose JSON / ZIP</button>
+    <span id="module-file-name" class="module-muted" data-i18n="No file selected">No file selected</span>
+    <button class="theme-btn" type="button" id="module-import" data-i18n="Install">Install</button>
   </div>
-  <div id="modules-list" class="module-list"><div class="module-muted" data-i18n="Loading…">Loading…</div></div>
-</div>
+  <progress id="module-import-progress" class="module-progress" max="100" value="0" aria-label="Upload" data-i18n-aria-label="Upload" hidden></progress>
+  <p id="module-import-status" class="module-status" role="status" aria-live="polite"></p>
+  <p class="module-muted" data-i18n="To update an installed module, open it and use the Update ZIP tab.">To update an installed module, open it and use the Update ZIP tab.</p>
+</section>
 <script>
 (() => {
   const text = value => window.WinMNGSettings?.t(value, value) || value;
-  const file = document.getElementById('module-file');
-  const name = document.getElementById('module-file-name');
-  const list = document.getElementById('modules-list');
-  let loading = false;
-  async function api(url, options = {}) {
-    const response = await fetch(url, options);
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
-    return data;
+  const $ = id => document.getElementById(id);
+  const file = $('module-file'), name = $('module-file-name'), list = $('modules-list');
+  const tabs = ['installed', 'install'];
+  let items = [], loading = false, importing = false, stopped = false, listController = null, upload = null;
+  function showTab(selected) {
+    for (const tab of tabs) {
+      const active = tab === selected, button = $(`modules-tab-${tab}`);
+      button.setAttribute('aria-selected', String(active)); button.tabIndex = active ? 0 : -1;
+      $(`modules-panel-${tab}`).hidden = !active;
+    }
+  }
+  for (const tab of tabs) {
+    const button = $(`modules-tab-${tab}`);
+    button.addEventListener('click', () => showTab(tab));
+    button.addEventListener('keydown', event => {
+      if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      event.preventDefault(); const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1) : tabs[(tabs.indexOf(tab) + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      showTab(next); $(`modules-tab-${next}`).focus();
+    });
+  }
+  function render() {
+    const query = $('module-search').value.trim().toLocaleLowerCase(), filter = $('module-filter').value;
+    const visible = items.filter(item => `${item.name || ''} ${item.id || ''} ${item.version || ''}`.toLocaleLowerCase().includes(query) && (filter === 'all' || (filter === 'running') === !!item.running));
+    const fragment = document.createDocumentFragment();
+    for (const item of visible) {
+      const card = document.createElement('a'); card.className = 'module-card'; card.href = `/app_modules/${encodeURIComponent(String(item.id || ''))}`;
+      const info = document.createElement('div'), title = document.createElement('b'); title.textContent = String(item.name || item.id || 'Module');
+      const meta = document.createElement('div'); meta.className = 'module-muted'; meta.textContent = `${String(item.id || '')} · ${String(item.version || '')}`;
+      const status = document.createElement('div'); status.className = 'module-muted' + (item.running ? ' module-running' : ''); status.textContent = text(item.running ? 'Running' : 'Stopped');
+      info.append(title, meta, status);
+      const open = document.createElement('span'); open.className = 'module-muted'; open.textContent = text('Open →');
+      card.append(info, open); fragment.append(card);
+    }
+    if (!visible.length) { const empty = document.createElement('div'); empty.className = 'module-muted'; empty.textContent = text(items.length ? 'No matching modules' : 'No modules installed'); fragment.append(empty); }
+    list.replaceChildren(fragment); $('module-count').textContent = `${visible.length} / ${items.length}`;
   }
   async function refresh() {
-    if (loading) return;
-    loading = true;
+    if (loading || stopped) return;
+    loading = true; $('module-refresh').disabled = true; list.setAttribute('aria-busy','true');
+    const controller = new AbortController(); listController = controller;
+    const timer = setTimeout(() => controller.abort(), 20000);
     try {
-      const data = await api('/api/modules/list');
-      list.replaceChildren();
-      const items = Array.isArray(data.modules) ? data.modules : [];
-      if (!items.length) {
-        const empty = document.createElement('div'); empty.className = 'module-muted'; empty.textContent = text('No modules installed'); list.append(empty);
-      }
-      for (const item of items) {
-        const card = document.createElement('a'); card.className = 'module-card'; card.href = `/app_modules/${encodeURIComponent(String(item.id || ''))}`; card.style.textDecoration = 'none'; card.style.color = 'inherit';
-        const info = document.createElement('div');
-        const title = document.createElement('b'); title.textContent = String(item.name || item.id || 'Module');
-        const meta = document.createElement('div'); meta.className = 'module-muted'; meta.textContent = `${String(item.id || '')} · ${String(item.version || '')}`;
-        info.append(title, meta);
-        const open = document.createElement('span'); open.className = 'module-muted'; open.textContent = text('Open →');
-        card.append(info, open); list.append(card);
-      }
-    } catch (error) { list.textContent = text('Could not load modules: ') + error.message; }
-    finally { loading = false; }
+      const response = await fetch('/api/modules/list', {signal:controller.signal});
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+      if (stopped) return;
+      items = Array.isArray(data.modules) ? data.modules : []; $('module-list-error').hidden = true; render();
+    } catch (error) {
+      if (stopped) return;
+      const status = $('module-list-error'); status.textContent = text('Could not load modules: ') + (error.name === 'AbortError' ? text('The request timed out. Refresh to check the result before retrying.') : error.message); status.dataset.error = 'true'; status.hidden = false;
+    } finally { clearTimeout(timer); loading = false; listController = null; $('module-refresh').disabled = false; list.setAttribute('aria-busy','false'); }
   }
-  file.addEventListener('change', () => { name.textContent = file.files?.[0]?.name || text('No file selected'); });
-  document.getElementById('module-pick').addEventListener('click', () => file.click());
-  document.getElementById('module-refresh').addEventListener('click', refresh);
-  document.getElementById('module-import').addEventListener('click', async event => {
-    const selected = file.files?.[0];
-    if (!selected) { name.textContent = text('Choose a JSON file first.'); return; }
-    const form = new FormData(); form.append('file', selected);
-    event.currentTarget.disabled = true;
+  function uploadPackage(form) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest(); upload = xhr; xhr.open('POST','/api/modules/import'); xhr.timeout = 600000;
+      xhr.upload.onprogress = event => {
+        if (stopped) return;
+        $('module-import-progress').value = event.lengthComputable ? event.loaded / event.total * 100 : 0;
+        $('module-import-status').textContent = text(event.lengthComputable && event.loaded === event.total ? 'Installing…' : 'Uploading…');
+      };
+      xhr.onload = () => { let data; try { data = JSON.parse(xhr.responseText); } catch (_) { data = {}; } if (xhr.status < 200 || xhr.status >= 300 || data.error) reject(new Error(data.error || `HTTP ${xhr.status}`)); else resolve(data); };
+      xhr.onerror = () => reject(new Error(text('Upload failed. Check your connection and try again.')));
+      xhr.ontimeout = () => reject(new Error(text('The request timed out. Refresh to check the result before retrying.')));
+      xhr.onabort = () => reject(new Error('Upload cancelled'));
+      xhr.send(form);
+    });
+  }
+  file.addEventListener('change', () => { name.textContent = file.files?.[0]?.name || text('No file selected'); $('module-import-status').textContent = ''; });
+  $('module-pick').addEventListener('click', () => file.click());
+  $('module-refresh').addEventListener('click', refresh);
+  $('module-search').addEventListener('input', render); $('module-filter').addEventListener('change', render);
+  $('module-import').addEventListener('click', async () => {
+    if (importing || stopped) return;
+    const selected = file.files?.[0], status = $('module-import-status'); status.dataset.error = 'false';
+    if (!selected || !/\.(json|zip)$/i.test(selected.name) || selected.size > 128 * 1024 * 1024) {
+      status.dataset.error = 'true'; status.textContent = text(selected ? 'Package must be JSON or ZIP and no larger than 128 MiB.' : 'Choose a JSON or ZIP file first.'); return;
+    }
+    importing = true; $('module-import').disabled = true; $('module-pick').disabled = true; file.disabled = true;
+    const progress = $('module-import-progress'); progress.hidden = false; progress.value = 0; status.textContent = text('Uploading…');
+    const form = new FormData(); form.append('file',selected);
     try {
-      const result = await api('/api/modules/import', { method: 'POST', body: form });
-      file.value = ''; name.textContent = text('Imported'); await refresh();
-      if (result.module_id) location.href = `/app_modules/${encodeURIComponent(result.module_id)}`;
-    } catch (error) { name.textContent = text('Import failed: ') + error.message; }
-    finally { document.getElementById('module-import').disabled = false; }
+      const result = await uploadPackage(form);
+      if (stopped) return;
+      file.value = ''; name.textContent = text('No file selected'); status.textContent = text('Installed successfully'); await refresh();
+      if (result.module_id) location.href = `/app_modules/${encodeURIComponent(String(result.module_id))}`;
+    } catch (error) { if (!stopped) { status.dataset.error = 'true'; status.textContent = text('Import failed: ') + error.message; } }
+    finally { importing = false; upload = null; progress.hidden = true; $('module-import').disabled = false; $('module-pick').disabled = false; file.disabled = false; }
   });
+  window.addEventListener('pagehide', () => { stopped = true; listController?.abort(); upload?.abort(); });
+  window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; refresh(); } });
+  window.addEventListener('winmng:settings', render);
   refresh();
 })();
 </script>

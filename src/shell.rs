@@ -19,10 +19,10 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -33,6 +33,9 @@ const SCROLLBACK_BYTES: usize = 80_000;
 const MAX_SESSIONS: usize = 32;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const COMMAND_OUTPUT_BYTES: usize = 512 * 1024;
+const OUTPUT_WINDOW_BYTES: usize = 64 * 1024;
+const OUTPUT_QUEUE_WINDOW: usize = 16;
+const OUTPUT_ACK_HELLO: &[u8] = b"WMS1";
 static EXEC_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 fn error(status: StatusCode, message: impl ToString) -> ApiError {
@@ -112,6 +115,7 @@ struct Session {
     child_exited: AtomicBool,
     polling: bool,
     output: Mutex<Output>,
+    output_progress: Condvar,
     updates: broadcast::Sender<Arc<str>>,
     exited: watch::Sender<bool>,
     #[cfg(unix)]
@@ -135,6 +139,23 @@ impl Session {
         // Subscribers are registered under the same mutex as replay generation.
         let _ = self.updates.send(Arc::from(text));
     }
+    fn wait_for_output_capacity(&self) {
+        let started = Instant::now();
+        let mut output = lock(&self.output);
+        // Pause the PTY reader instead of letting a fast command repeatedly
+        // overrun the broadcast ring and reconnect a slow terminal renderer.
+        // A dead subscriber cannot stall the persistent session indefinitely.
+        while self.alive.load(Ordering::Acquire)
+            && self.updates.len() >= OUTPUT_QUEUE_WINDOW
+            && started.elapsed() < Duration::from_secs(5)
+        {
+            let result = self
+                .output_progress
+                .wait_timeout(output, Duration::from_millis(250))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            output = result.0;
+        }
+    }
     fn close(&self) {
         if self.alive.swap(false, Ordering::AcqRel) {
             #[cfg(windows)]
@@ -152,6 +173,7 @@ impl Session {
             }
         }
         let _ = self.exited.send(true);
+        self.output_progress.notify_all();
     }
     fn input(&self, bytes: &[u8]) -> Result<(), ApiError> {
         if !self.alive.load(Ordering::Acquire) {
@@ -274,6 +296,7 @@ impl ShellState {
             child_exited: AtomicBool::new(false),
             polling,
             output: Mutex::new(Output::default()),
+            output_progress: Condvar::new(),
             updates,
             exited,
             #[cfg(unix)]
@@ -289,6 +312,11 @@ impl ShellState {
                 let mut decoder = Utf8Decoder::default();
                 let mut buffer = [0; 4096];
                 loop {
+                    if let Some(session) = weak.upgrade() {
+                        session.wait_for_output_capacity();
+                    } else {
+                        break;
+                    }
                     match reader.read(&mut buffer) {
                         Ok(0) => break,
                         Ok(count) => {
@@ -438,6 +466,8 @@ async fn delete_session(
 struct ShellQuery {
     #[serde(default)]
     sid: String,
+    #[serde(default)]
+    output_ack: bool,
 }
 async fn ws_shell(
     State(state): State<AppState>,
@@ -453,7 +483,7 @@ async fn ws_shell(
         .max_write_buffer_size(128 * 1024)
         .max_message_size(MAX_INPUT_BYTES)
         .max_frame_size(MAX_INPUT_BYTES)
-        .on_upgrade(move |ws| attach(ws, session)))
+        .on_upgrade(move |ws| attach(ws, session, query.output_ack)))
 }
 async fn send_before_deadline<S>(sender: &mut S, message: Message, timeout: Duration) -> bool
 where
@@ -470,35 +500,63 @@ where
 {
     send_before_deadline(sender, message, Duration::from_secs(5)).await
 }
-async fn attach(socket: WebSocket, session: Arc<Session>) {
+async fn attach(socket: WebSocket, session: Arc<Session>, output_ack: bool) {
     let (mut sender, mut receiver) = socket.split();
     let (mut updates, replay) = {
         let output = lock(&session.output);
         (session.updates.subscribe(), output.history.clone())
     };
     let mut exited = session.exited.subscribe();
+    if output_ack
+        && !terminal_send(
+            &mut sender,
+            Message::Binary(OUTPUT_ACK_HELLO.to_vec().into()),
+        )
+        .await
+    {
+        return;
+    }
+    let mut pending_output = if output_ack { replay.len() } else { 0 };
+    let mut pending_since = Instant::now();
     if !replay.is_empty() && !terminal_send(&mut sender, Message::Text(replay.into())).await {
         return;
     }
-    'connection: loop {
+    let mut session_exited = *exited.borrow();
+    loop {
+        if session_exited && updates.is_empty() && pending_output == 0 {
+            break;
+        }
         tokio::select! {
-            changed = exited.changed() => {
+            changed = exited.changed(), if !session_exited => {
                 if changed.is_err() || *exited.borrow() {
-                    while let Ok(text) = updates.try_recv() {
-                        if !terminal_send(&mut sender, Message::Text(text.to_string().into())).await { break 'connection; }
-                    }
-                    break;
+                    // Drain final output through the same parser window before
+                    // closing; a process exit must not bypass flow control.
+                    session_exited = true;
                 }
             }
-            update = updates.recv() => match update {
-                Ok(text) => if !terminal_send(&mut sender, Message::Text(text.to_string().into())).await { break; },
+            update = updates.recv(), if !output_ack || pending_output < OUTPUT_WINDOW_BYTES => match update {
+                Ok(text) => {
+                    session.output_progress.notify_all();
+                    if output_ack {
+                        if pending_output == 0 { pending_since = Instant::now(); }
+                        pending_output += text.len();
+                    }
+                    if !terminal_send(&mut sender, Message::Text(text.to_string().into())).await { break; }
+                },
                 // A slow client must reconnect and receive the bounded replay;
                 // silently losing terminal output would corrupt xterm state.
                 Err(_) => break,
             },
+            _ = tokio::time::sleep_until((pending_since + Duration::from_secs(10)).into()), if output_ack && pending_output > 0 => break,
             message = receiver.next() => {
                 let bytes = match message {
                     Some(Ok(Message::Text(text))) => {
+                        if output_ack && let Some(bytes) = output_ack_message(&text) {
+                            if bytes == 0 || bytes > pending_output { break; }
+                            pending_output -= bytes;
+                            pending_since = Instant::now();
+                            continue;
+                        }
                         if let Some(size) = resize_message(&text) {
                             let session = session.clone();
                             let size = size.to_owned();
@@ -520,7 +578,17 @@ async fn attach(socket: WebSocket, session: Arc<Session>) {
             }
         }
     }
+    drop(updates);
+    session.output_progress.notify_all();
     terminal_send(&mut sender, Message::Close(None)).await;
+}
+
+fn output_ack_message(text: &str) -> Option<usize> {
+    let bytes = text.strip_prefix("\u{2}ack:")?;
+    if bytes.is_empty() || !bytes.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    bytes.parse().ok()
 }
 
 fn resize_message(text: &str) -> Option<&str> {

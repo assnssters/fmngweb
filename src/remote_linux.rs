@@ -1,9 +1,7 @@
 //! Linux desktop capture and input adapters.
 //!
-//! This module deliberately uses the desktop protocols' small, well-known
-//! command line clients instead of pretending that an X11 or Wayland frame is
-//! available from a headless process. Invocations have a deadline and bounded
-//! output; each capture keeps its own display environment.
+//! X11 input and clipboard use a persistent native protocol connection.
+//! Capture and Wayland adapters use bounded helpers with per-session environment.
 use super::{MAX_CAPTURE_PIXELS, Monitor};
 use serde_json::Value;
 use std::{
@@ -15,6 +13,9 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+#[path = "remote_x11.rs"]
+mod native_x11;
 
 const MAX_RAW_BYTES: usize = 32 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -242,6 +243,7 @@ fn drain_pipe(pipe: &mut impl Read, bytes: &mut Vec<u8>, limit: usize) -> Result
     }
 }
 
+#[cfg(test)]
 fn parse_size(value: &str) -> Option<(u32, u32)> {
     let geometry_end = value
         .char_indices()
@@ -260,6 +262,7 @@ fn parse_size(value: &str) -> Option<(u32, u32)> {
     }
 }
 
+#[cfg(test)]
 fn parse_offset(value: &str) -> (i32, i32) {
     let Some(start) = value
         .char_indices()
@@ -296,65 +299,7 @@ fn x11_monitors(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, String
             height,
         }]);
     }
-    let out = run_bounded(environment, "xrandr", &[], None).or_else(|randr_error| {
-        let out = run_bounded(environment, "xdpyinfo", &[], None).map_err(|xdpy_error| {
-            format!("Cannot query X11 geometry: {randr_error}; {xdpy_error}")
-        })?;
-        let text = String::from_utf8_lossy(&out);
-        let size = text
-            .lines()
-            .find_map(|line| {
-                line.trim()
-                    .strip_prefix("dimensions:")
-                    .and_then(|rest| rest.split_whitespace().next())
-                    .and_then(parse_size)
-            })
-            .ok_or("X11 did not report display dimensions")?;
-        Ok::<_, String>(format!("screen connected {}x{}+0+0", size.0, size.1).into_bytes())
-    })?;
-    let text = String::from_utf8_lossy(&out);
-    let mut monitors = Vec::new();
-    for line in text.lines() {
-        let Some(pos) = line.find(" connected") else {
-            continue;
-        };
-        let rest = &line[pos + " connected".len()..];
-        for token in rest.split_whitespace() {
-            if let Some((w, h)) = parse_size(token) {
-                let (left, top) = parse_offset(token);
-                monitors.push(Monitor {
-                    left,
-                    top,
-                    width: w,
-                    height: h,
-                });
-                break;
-            }
-        }
-    }
-    if monitors.is_empty() {
-        // Xvfb and virtual X servers can report only the root screen, with
-        // no RandR connector. That root geometry is still capturable.
-        if let Some((width, height)) = text.lines().find_map(|line| {
-            let rest = line.split_once(" current ")?.1;
-            let mut tokens = rest.split_whitespace();
-            let width: u32 = tokens.next()?.parse().ok()?;
-            if tokens.next()? != "x" {
-                return None;
-            }
-            let height: u32 = tokens.next()?.trim_end_matches(',').parse().ok()?;
-            parse_size(&format!("{width}x{height}"))
-        }) {
-            return Ok(vec![Monitor {
-                left: 0,
-                top: 0,
-                width,
-                height,
-            }]);
-        }
-        return Err("X11 did not report a capturable screen".into());
-    }
-    Ok(monitors)
+    native_x11::monitors(environment)
 }
 
 fn wayland_monitors(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, String> {
@@ -509,6 +454,11 @@ impl X11Capture {
         height: u32,
         fps: u32,
     ) -> Result<Self, String> {
+        let frame_bytes = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .filter(|bytes| *bytes > 0 && *bytes <= MAX_RAW_BYTES)
+            .ok_or("X11 capture frame exceeds the 32 MiB buffer limit")?;
         let mut command = Command::new("ffmpeg");
         command
             .args([
@@ -532,8 +482,17 @@ impl X11Capture {
                 &format!("{source_width}x{source_height}"),
                 "-i",
                 &display_input,
+                // FFmpeg otherwise creates filter/encoder workers from every
+                // host CPU. Two scaling workers keep 1440p capture realtime
+                // without multiplying threads for each connected viewer.
+                "-filter_threads",
+                "2",
+                "-threads",
+                "1",
                 "-vf",
-                &format!("scale={width}:{height}"),
+                // Desktop updates favor bounded latency over the more costly
+                // default bicubic resampling before JPEG compression.
+                &format!("scale={width}:{height}:flags=fast_bilinear"),
                 "-fps_mode",
                 "passthrough",
                 "-pix_fmt",
@@ -554,8 +513,7 @@ impl X11Capture {
         let stderr = child.stderr.take().ok_or("Missing FFmpeg capture log")?;
         for fd in [stdout.as_raw_fd(), stderr.as_raw_fd()] {
             let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-            if flags < 0
-                || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
             {
                 let error = std::io::Error::last_os_error();
                 unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
@@ -563,11 +521,6 @@ impl X11Capture {
                 return Err(format!("Prepare FFmpeg capture pipe: {error}"));
             }
         }
-        let frame_bytes = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
-            .filter(|bytes| *bytes > 0 && *bytes <= MAX_RAW_BYTES)
-            .ok_or("X11 capture frame exceeds the 32 MiB buffer limit")?;
         Ok(Self {
             child,
             stdout,
@@ -583,7 +536,7 @@ impl X11Capture {
         let deadline = Instant::now() + CAPTURE_FRAME_TIMEOUT;
         let mut ready_until = None;
         let mut scratch = [0u8; 64 * 1024];
-        loop {
+        'read: loop {
             self.drain_stderr();
             let ready = self.pending.len() >= self.frame_bytes;
             if ready && ready_until.is_none() {
@@ -624,23 +577,25 @@ impl X11Capture {
                 return Err(format!("Wait for X11 capture frame: {error}"));
             }
             if polled == 0 {
-                if !ready {
-                    if let Some(status) = self
+                if !ready
+                    && let Some(status) = self
                         .child
                         .try_wait()
                         .map_err(|error| format!("Check FFmpeg capture process: {error}"))?
-                    {
-                        return Err(format!(
-                            "FFmpeg capture process exited ({status}): {}",
-                            self.stderr_text()
-                        ));
-                    }
+                {
+                    return Err(format!(
+                        "FFmpeg capture process exited ({status}): {}",
+                        self.stderr_text()
+                    ));
                 }
                 continue;
             }
             if pollfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
                 && pollfd.revents & libc::POLLIN == 0
             {
+                if self.pending.len() >= self.frame_bytes {
+                    break;
+                }
                 return Err(format!(
                     "FFmpeg capture pipe closed: {}",
                     self.stderr_text()
@@ -649,6 +604,9 @@ impl X11Capture {
             loop {
                 match self.stdout.read(&mut scratch) {
                     Ok(0) => {
+                        if self.pending.len() >= self.frame_bytes {
+                            break 'read;
+                        }
                         return Err(format!(
                             "FFmpeg capture stream ended: {}",
                             self.stderr_text()
@@ -683,7 +641,9 @@ impl X11Capture {
     }
 
     fn trim_backlog(&mut self) {
-        let limit = self.frame_bytes.saturating_mul(MAX_CAPTURE_BACKLOG_FRAMES + 1);
+        let limit = self
+            .frame_bytes
+            .saturating_mul(MAX_CAPTURE_BACKLOG_FRAMES + 1);
         if self.pending.len() > limit {
             let complete = self.pending.len() / self.frame_bytes;
             let drop_bytes = complete.saturating_sub(MAX_CAPTURE_BACKLOG_FRAMES) * self.frame_bytes;
@@ -694,7 +654,11 @@ impl X11Capture {
     }
 
     fn stderr_text(&self) -> String {
-        self.stderr_lines.iter().cloned().collect::<Vec<_>>().join("\n")
+        self.stderr_lines
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn drain_stderr(&mut self) {
@@ -707,7 +671,9 @@ impl X11Capture {
             };
             for byte in &bytes[..count] {
                 if *byte == b'\n' {
-                    let line = String::from_utf8_lossy(&self.stderr_partial).trim().to_owned();
+                    let line = String::from_utf8_lossy(&self.stderr_partial)
+                        .trim()
+                        .to_owned();
                     if !line.is_empty() {
                         if self.stderr_lines.len() == MAX_CAPTURE_STDERR_LINES {
                             self.stderr_lines.pop_front();
@@ -747,9 +713,6 @@ impl Drop for X11Capture {
 }
 
 impl Capturer {
-    pub fn new_backend(index: usize, scale: f64, backend: &str) -> Result<Self, String> {
-        Self::new_backend_in_fps(index, scale, backend, &DesktopEnvironment::default(), 25)
-    }
     pub fn new_backend_in(
         index: usize,
         scale: f64,
@@ -863,107 +826,7 @@ fn coordinate(v: &Value, field: &str) -> f64 {
 }
 
 fn x11_action_in(v: &Value, environment: &DesktopEnvironment) -> Result<(), String> {
-    if !executable("xdotool") {
-        return Err("xdotool is required for X11 input".into());
-    }
-    let action = v["action"].as_str().unwrap_or_default();
-    if action == "text" {
-        let text = v["text"].as_str().ok_or("text must be a string")?;
-        run_bounded(
-            environment,
-            "xdotool",
-            &[
-                "type".into(),
-                "--clearmodifiers".into(),
-                "--delay".into(),
-                "0".into(),
-                "--".into(),
-                text.into(),
-            ],
-            None,
-        )?;
-        return Ok(());
-    }
-    if action == "key" {
-        let key = v["key"].as_str().ok_or("key must be a string")?;
-        run_bounded(
-            environment,
-            "xdotool",
-            &[
-                "key".into(),
-                "--clearmodifiers".into(),
-                "--".into(),
-                key.into(),
-            ],
-            None,
-        )?;
-        return Ok(());
-    }
-    if action == "scroll" {
-        let delta = v["delta"].as_f64().unwrap_or(0.).clamp(-12000., 12000.);
-        let button = if delta < 0. { "5" } else { "4" };
-        let count = (delta.abs() / 120.).ceil().clamp(1., 100.) as usize;
-        let mut args = vec![
-            "click".into(),
-            "--repeat".into(),
-            count.to_string(),
-            "--".into(),
-            button.into(),
-        ];
-        run_bounded(environment, "xdotool", &args, None)?;
-        args.clear();
-        return Ok(());
-    }
-    let monitors = x11_monitors(environment)?;
-    let index = v["monitor"].as_u64().unwrap_or(1).clamp(1, 256) as usize;
-    let m = *monitors
-        .get(index - 1)
-        .ok_or("Display index is unavailable")?;
-    let x = m.left + (coordinate(v, "x_percent") * m.width.saturating_sub(1) as f64).round() as i32;
-    let y = m.top + (coordinate(v, "y_percent") * m.height.saturating_sub(1) as f64).round() as i32;
-    run_bounded(
-        environment,
-        "xdotool",
-        &[
-            "mousemove".into(),
-            "--sync".into(),
-            x.to_string(),
-            y.to_string(),
-        ],
-        None,
-    )?;
-    match action {
-        "mousemove" => Ok(()),
-        "mousedown" => run_bounded(
-            environment,
-            "xdotool",
-            &["mousedown".into(), button(v).into()],
-            None,
-        )
-        .map(|_| ()),
-        "mouseup" => run_bounded(
-            environment,
-            "xdotool",
-            &["mouseup".into(), button(v).into()],
-            None,
-        )
-        .map(|_| ()),
-        "click" => run_bounded(
-            environment,
-            "xdotool",
-            &["click".into(), button(v).into()],
-            None,
-        )
-        .map(|_| ()),
-        _ => Err("Unsupported input action".into()),
-    }
-}
-fn button(v: &Value) -> &'static str {
-    match v["button"].as_str().unwrap_or("left") {
-        "right" => "3",
-        "middle" => "2",
-        _ => "1",
-    }
+    native_x11::action(v, environment)
 }
 
 fn wayland_action_in(v: &Value, environment: &DesktopEnvironment) -> Result<(), String> {
@@ -992,9 +855,6 @@ fn wayland_action_in(v: &Value, environment: &DesktopEnvironment) -> Result<(), 
     }
 }
 
-pub fn action(v: &Value) -> Result<(), String> {
-    action_in(v, &DesktopEnvironment::default())
-}
 pub fn action_in(v: &Value, environment: &DesktopEnvironment) -> Result<(), String> {
     let backend = chosen_backend(&environment.backend, environment);
     match backend.as_str() {
@@ -1008,22 +868,22 @@ pub fn clipboard_get() -> Result<String, String> {
     clipboard_get_in(&DesktopEnvironment::default())
 }
 pub fn clipboard_get_in(environment: &DesktopEnvironment) -> Result<String, String> {
-    let wayland = chosen_backend(&environment.backend, environment) == "wayland";
-    let program = if wayland { "wl-paste" } else { "xclip" };
-    if !executable(program) {
-        return Err(format!("{program} is required for clipboard access"));
+    match chosen_backend(&environment.backend, environment).as_str() {
+        "x11" => native_x11::clipboard_get(environment),
+        "wayland" => {
+            if !executable("wl-paste") {
+                return Err("wl-paste is required for Wayland clipboard access".into());
+            }
+            let output = run_bounded(environment, "wl-paste", &["--no-newline".into()], None)?;
+            if output.len() > 4 * 1024 * 1024 {
+                return Err("Clipboard exceeds 4 MiB".into());
+            }
+            String::from_utf8(output).map_err(|_| "Clipboard is not valid UTF-8".into())
+        }
+        _ => Err("The selected capture backend does not support clipboard access".into()),
     }
-    let args = if wayland {
-        vec!["--no-newline".into()]
-    } else {
-        vec!["-selection".into(), "clipboard".into(), "-o".into()]
-    };
-    let output = run_bounded(environment, program, &args, None)?;
-    if output.len() > 4 * 1024 * 1024 {
-        return Err("Clipboard exceeds 4 MiB".into());
-    }
-    String::from_utf8(output).map_err(|_| "Clipboard is not valid UTF-8".into())
 }
+
 pub fn clipboard_set(text: &str) -> Result<(), String> {
     clipboard_set_in(text, &DesktopEnvironment::default())
 }
@@ -1031,27 +891,37 @@ pub fn clipboard_set_in(text: &str, environment: &DesktopEnvironment) -> Result<
     if text.len() > 4 * 1024 * 1024 {
         return Err("Clipboard exceeds 4 MiB".into());
     }
-    let wayland = chosen_backend(&environment.backend, environment) == "wayland";
-    let program = if wayland { "wl-copy" } else { "xclip" };
-    if !executable(program) {
-        return Err(format!("{program} is required for clipboard access"));
+    match chosen_backend(&environment.backend, environment).as_str() {
+        "x11" => native_x11::clipboard_set(text, environment),
+        "wayland" => {
+            if !executable("wl-copy") {
+                return Err("wl-copy is required for Wayland clipboard access".into());
+            }
+            run_bounded(
+                environment,
+                "wl-copy",
+                &["--type".into(), "text/plain;charset=utf-8".into()],
+                Some(text.as_bytes()),
+            )
+            .map(|_| ())
+        }
+        _ => Err("The selected capture backend does not support clipboard access".into()),
     }
-    let args = if wayland {
-        vec!["--type".into(), "text/plain;charset=utf-8".into()]
-    } else {
-        vec!["-selection".into(), "clipboard".into()]
-    };
-    run_bounded(environment, program, &args, Some(text.as_bytes())).map(|_| ())
 }
 
-pub fn capabilities() -> Value {
+pub fn capabilities_in(environment: &DesktopEnvironment) -> Value {
     let gpu = super::remote_gpu::capabilities();
+    let native = if environment.display.is_some() {
+        native_x11::probe(environment).ok()
+    } else {
+        None
+    };
     serde_json::json!({
         "platform": "linux",
-        "display": if DesktopEnvironment::default().wayland() { "wayland" } else { "x11" },
-        "capture": { "x11": executable("ffmpeg") && env::var_os("DISPLAY").is_some(), "wayland": executable("grim") && DesktopEnvironment::default().wayland(), "gpu": gpu.available, "gpu_detail": gpu.detail, "gpu_devices": gpu.devices },
-        "input": { "x11": executable("xdotool") && env::var_os("DISPLAY").is_some(), "wayland": executable("wtype") && DesktopEnvironment::default().wayland() },
-        "clipboard": { "x11": executable("xclip") && env::var_os("DISPLAY").is_some(), "wayland": executable("wl-copy") && DesktopEnvironment::default().wayland() }
+        "display": chosen_backend(&environment.backend, environment),
+        "capture": { "x11": executable("ffmpeg") && native.is_some(), "wayland": executable("grim") && environment.wayland(), "gpu": gpu.available, "gpu_detail": gpu.detail, "gpu_devices": gpu.devices },
+        "input": { "x11": native.unwrap_or(false), "wayland": executable("wtype") && environment.wayland() },
+        "clipboard": { "x11": native.is_some(), "wayland": executable("wl-copy") && executable("wl-paste") && environment.wayland() }
     })
 }
 
@@ -1067,6 +937,70 @@ pub fn audio(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn capture_from_script(script: &str) -> X11Capture {
+        let mut child = Command::new("sh")
+            .args(["-c", script])
+            .process_group(0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        for fd in [stdout.as_raw_fd(), stderr.as_raw_fd()] {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            assert!(flags >= 0);
+            assert!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0);
+        }
+        X11Capture {
+            child,
+            stdout,
+            stderr,
+            stderr_lines: VecDeque::new(),
+            stderr_partial: Vec::new(),
+            pending: Vec::new(),
+            frame_bytes: 4,
+        }
+    }
+
+    #[test]
+    fn capture_reads_newest_frame_without_losing_partial_tail() {
+        let mut capture = capture_from_script(
+            "printf ABCD1234WX; IFS= read -r signal; printf YZ; IFS= read -r signal",
+        );
+        let mut pixels = Vec::new();
+        capture.read_latest(&mut pixels).unwrap();
+        assert_eq!(pixels, b"1234");
+        assert_eq!(capture.pending, b"WX");
+        capture
+            .child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"\n")
+            .unwrap();
+        capture.read_latest(&mut pixels).unwrap();
+        assert_eq!(pixels, b"WXYZ");
+        assert!(capture.pending.is_empty());
+        let pid = capture.child.id();
+        drop(capture);
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
+    }
+
+    #[test]
+    fn capture_delivers_final_complete_frame_and_rejects_truncated_eof() {
+        let mut capture = capture_from_script("printf ABCD1234");
+        let mut pixels = Vec::new();
+        capture.read_latest(&mut pixels).unwrap();
+        assert_eq!(pixels, b"1234");
+        assert!(capture.read_latest(&mut pixels).is_err());
+
+        let mut truncated = capture_from_script("printf WX");
+        assert!(truncated.read_latest(&mut pixels).is_err());
+    }
+
     #[test]
     fn parses_x11_geometry() {
         assert_eq!(parse_size("1920x1080+10+20"), Some((1920, 1080)));

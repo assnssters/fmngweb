@@ -230,6 +230,154 @@ test('large paste splits below the wire limit and preserves Unicode', () => {
     for (const chunk of sent) assert(Buffer.byteLength(chunk) <= 32768);
 });
 
+function sessionClient() {
+    const scheduled = new Map();
+    const events = {};
+    const status = { textContent:'' };
+    const createButton = { disabled:false, setAttribute() {} };
+    const sockets = [];
+    class Socket {
+        static OPEN = 1;
+        readyState = 1;
+        constructor() { sockets.push(this); }
+        close() { this.readyState = 3; this.onclose?.(); }
+        send() {}
+    }
+    const client = vm.createContext({
+        navigator:{ maxTouchPoints:0 }, TextEncoder, TextDecoder, AbortController, WebSocket:Socket,
+        location:{ protocol:'http:', host:'localhost', pathname:'/shell' },
+        document:{
+            getElementById:id => id === 'shell-status' ? status : null,
+            querySelectorAll:() => [createButton]
+        },
+        window:{
+            addEventListener(name, handler) { (events[name] ??= []).push(handler); },
+            matchMedia:() => ({ matches:false }), location:{ search:'' }
+        },
+        setTimeout(fn) { scheduled.set(fn, fn); return fn; },
+        clearTimeout(fn) { scheduled.delete(fn); }, clearInterval() {}
+    });
+    vm.runInContext(script, client);
+    client.updateTabMenu = () => {};
+    return { client, scheduled, events, status, createButton, sockets };
+}
+
+test('rapid new-tab taps create one session and restore controls after success', async () => {
+    const { client, scheduled, status, createButton } = sessionClient();
+    let finish, calls = 0;
+    const attached = [];
+    client.fetch = () => { calls++; return new Promise(resolve => { finish = resolve; }); };
+    client.attachTab = (...args) => attached.push(args);
+    const pending = client.createNewTab('user');
+    await client.createNewTab('user');
+    assert.equal(calls, 1);
+    assert.equal(createButton.disabled, true);
+    assert.match(status.textContent, /Creating/);
+    finish({ ok:true, json:async () => ({ id:'one', type:'user', name:'Shell' }) });
+    await pending;
+    assert.equal(attached.length, 1);
+    assert.equal(createButton.disabled, false);
+    assert.equal(status.textContent, '');
+    assert.equal(scheduled.size, 0);
+});
+
+test('closing a tab suppresses duplicate deletes and keeps failed sessions available to retry', async () => {
+    const { client, status } = sessionClient();
+    let finish, calls = 0, disposed = 0;
+    const tab = {
+        sid:'Tiếng Việt / tab', ws:{ readyState:1, close() {} },
+        inputBridge:{ dispose() { disposed++; } }, term:{ dispose() {} }, container:{ remove() {} }
+    };
+    client.__tab = tab;
+    vm.runInContext('tabs = {one:__tab}; activeTabId = "one"', client);
+    client.fetch = (url, options) => {
+        calls++;
+        assert.equal(url, '/api/shell/sessions/Ti%E1%BA%BFng%20Vi%E1%BB%87t%20%2F%20tab');
+        assert.equal(options.method, 'DELETE');
+        return new Promise(resolve => { finish = resolve; });
+    };
+    const pending = client.closeTab('one');
+    await client.closeTab('one');
+    assert.equal(calls, 1);
+    assert.equal(tab.closing, true);
+    assert.match(status.textContent, /Closing/);
+    finish({ ok:false, status:503, json:async () => ({ error:'Temporarily unavailable' }) });
+    await pending;
+    assert.equal(tab.closing, false);
+    assert.equal(disposed, 0);
+    assert.match(status.textContent, /Temporarily unavailable/);
+    // A session removed by another browser is already closed successfully.
+    client.fetch = async () => ({ ok:false, status:404 });
+    await client.closeTab('one');
+    assert.equal(disposed, 1);
+    assert.equal(vm.runInContext('Object.keys(tabs).length', client), 0);
+});
+
+test('session requests have a deadline and release their timer when aborted', async () => {
+    const { client, scheduled } = sessionClient();
+    client.fetch = (_, options) => new Promise((_, reject) => {
+        options.signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name:'AbortError' })));
+    });
+    const pending = client.shellRequest('/api/shell/sessions');
+    assert.equal(scheduled.size, 1);
+    scheduled.values().next().value();
+    await assert.rejects(pending, /timed out/);
+    assert.equal(scheduled.size, 0);
+});
+
+test('stale sockets and page exit cannot reconnect or write into disposed terminal views', () => {
+    const { client, scheduled, events, sockets } = sessionClient();
+    let writes = 0;
+    const tab = { sid:'one', term:{ cols:80, rows:24 }, inputBridge:{ commit() {} } };
+    client.__tab = tab;
+    vm.runInContext('tabs = {one:__tab}', client);
+    client.writeTerminalOutput = () => writes++;
+    client.connectWS('one');
+    const staleClose = sockets[0].onclose, staleOutput = sockets[0].onmessage;
+    staleClose();
+    assert.equal(scheduled.size, 1);
+    client.connectWS('one');
+    assert.equal(scheduled.size, 0);
+    staleClose(); staleOutput({ data:'stale' });
+    assert.equal(scheduled.size, 0);
+    assert.equal(writes, 0);
+    const lastClose = sockets[1].onclose, lastOutput = sockets[1].onmessage;
+    events.pagehide.forEach(fn => fn());
+    lastClose(); lastOutput({ data:'after page exit' });
+    client.connectWS('one');
+    assert.equal(writes, 0);
+    assert.equal(scheduled.size, 0);
+    assert.equal(sockets.length, 2);
+});
+
+test('terminal output acknowledges parsed UTF-8 bytes only after negotiated rendering', () => {
+    const { client, events, sockets } = sessionClient();
+    const parsed = [];
+    const sent = [];
+    const tab = { sid:'one', scrollLocked:false,
+        term:{ cols:80, rows:24, write(data, complete) { parsed.push({data, complete}); } },
+        inputBridge:{ commit() {} } };
+    client.__tab = tab;
+    vm.runInContext('tabs = {one:__tab}', client);
+    client.connectWS('one');
+    const socket = sockets[0];
+    socket.send = data => sent.push(data);
+    socket.onmessage({data:'legacy text'});
+    parsed.shift().complete();
+    assert.deepEqual(sent, [], 'legacy servers never receive reserved control data');
+    client.__hello = event => socket.onmessage(event);
+    vm.runInContext('__hello({data:Uint8Array.of(87,77,83,49).buffer})', client);
+    assert.equal(parsed.length, 0, 'binary capability marker is not printed');
+    socket.onmessage({data:'Tiếng Việt 🎉'});
+    assert.deepEqual(sent, [], 'the receive event cannot outrun the xterm parser');
+    parsed.shift().complete();
+    assert.deepEqual(sent, ['\x02ack:' + Buffer.byteLength('Tiếng Việt 🎉')]);
+    socket.onmessage({data:'already queued'});
+    events.pagehide.forEach(fn => fn());
+    parsed.shift().complete();
+    assert.equal(sent.length, 1, 'disposed terminal callbacks cannot acknowledge stale sockets');
+});
+
 test('navigation follows application cursor mode and encodes modifiers', () => {
     const term = { modes: { applicationCursorKeysMode:true } };
     assert.equal(sandbox.terminalKeySequence(term, 'up'), '\x1bOA');

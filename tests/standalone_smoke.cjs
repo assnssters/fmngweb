@@ -58,6 +58,13 @@ async function main() {
         assert.equal(css.status, 200);
         assert.match(css.headers.get('content-type'), /text\/css/);
         assert.ok((await css.text()).startsWith(':root'));
+        const etag = css.headers.get('etag');
+        assert.ok(etag, 'embedded assets have content validators');
+        const cached = await fetch(base + '/static/style.css', { headers: { 'if-none-match': 'W/' + etag } });
+        assert.equal(cached.status, 304, 'unchanged CSS is reused across page navigation');
+        assert.equal(await cached.text(), '');
+        const changed = await fetch(base + '/static/style.css', { headers: { 'if-none-match': '"old-build"' } });
+        assert.equal(changed.status, 200, 'an older build validator gets current CSS');
         const preferences = await fetch(base + '/static/settings.js');
         assert.equal(preferences.status, 200, 'embedded settings script');
         assert.match(preferences.headers.get('content-type'), /javascript/);
@@ -142,6 +149,8 @@ async function main() {
             id: 'smoke_module', action_id: 'run', values: { message: 'action-ok', unlock: true }
         });
         assert.equal(action.status, 'ok');
+        assert.ok((await api('/api/modules/logs?id=smoke_module')).lines.some(line => line.includes('action-ok')),
+            'foreground action output remains available after opening the Output tab');
         const saved = await api('/api/modules/detail?id=smoke_module');
         assert.equal(saved.config.message, 'action-ok');
         const gui = await api('/api/modules/gui_fragment?id=smoke_module');

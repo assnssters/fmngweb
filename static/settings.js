@@ -31,6 +31,13 @@
             'settings.remoteHint': 'Đặt lệnh khởi động mặc định tại đây. Tạo phiên X11 hoặc Wayland trong Cài đặt ngay trong tab Điều khiển từ xa.',
             'settings.defaultXstartup': 'Lệnh xstartup mặc định',
             'settings.xstartupHint': 'Chạy trong phiên màn hình mới tạo; được lưu vào config.json của máy này.',
+            'settings.serverTransport': 'Kết nối HTTP / HTTPS',
+            'settings.transportHint': 'Lưu cấu hình máy này. Khởi động lại WinMNG để áp dụng; đường dẫn tương đối nằm trong thư mục dữ liệu.',
+            'settings.protocol': 'Giao thức',
+            'settings.certificate': 'File chứng chỉ PEM',
+            'settings.privateKey': 'File khóa riêng PEM',
+            'settings.saveTransport': 'Lưu cấu hình kết nối',
+            'settings.restartRequired': 'Đã lưu. Khởi động lại WinMNG để áp dụng cấu hình HTTP / HTTPS.',
             'settings.saveFailed': 'Không lưu được tùy chọn.'
         })
     };
@@ -105,6 +112,22 @@
         if (!response.ok) throw new Error(data.error || t('settings.saveFailed', 'Could not save preferences.'));
         return writeRemote(data);
     }
+    async function serverRequest(method, http) {
+        if (typeof window.fetch !== 'function') throw new Error(t('settings.saveFailed', 'Could not save preferences.'));
+        const options = { method, credentials: 'same-origin' };
+        if (http) {
+            options.headers = { 'content-type': 'application/json' };
+            options.body = JSON.stringify({ http: {
+                protocol: http.protocol,
+                cert_path: typeof http.cert_path === 'string' && http.cert_path.trim() ? http.cert_path : null,
+                key_path: typeof http.key_path === 'string' && http.key_path.trim() ? http.key_path : null
+            } });
+        }
+        const response = await window.fetch('/api/server/settings', options);
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || t('settings.saveFailed', 'Could not save preferences.'));
+        return data;
+    }
     let settings = decode(read(STORAGE_KEY));
     let theme = read('theme') === 'dark' ? 'dark' : 'light';
     function get() { return { ...settings }; }
@@ -156,6 +179,8 @@
         get, set, t, translate,
         getRemoteDesktop: readRemote, setRemoteDesktop: writeRemote,
         loadRemoteDesktop, saveRemoteDesktop,
+        loadServerSettings: () => serverRequest('GET'),
+        saveServerSettings: value => serverRequest('PUT', value),
         getTheme: () => theme,
         setTheme,
         reset: () => set(defaults),

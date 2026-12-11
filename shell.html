@@ -3,9 +3,9 @@
 {% block container_class %}container-full{% endblock %}
 
 {% block content %}
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/xterm@5.3.0/css/xterm.min.css" />
-    <script src="https://cdn.jsdelivr.net/npm/xterm@5.3.0/lib/xterm.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/xterm-addon-fit@0.8.0/lib/xterm-addon-fit.min.js"></script>
+    <link rel="stylesheet" href="/static/vendor/xterm.min.css" />
+    <script src="/static/vendor/xterm.min.js"></script>
+    <script src="/static/vendor/xterm-addon-fit.min.js"></script>
 
     <style>
         .tab-dropdown {
@@ -106,7 +106,8 @@
             <i class="fas fa-copy"></i> <span data-i18n="shell.select">Select</span>
         </button>
 
-        <button onclick="createNewTab('admin')" class="theme-btn"
+        <span id="shell-status" role="status" aria-live="polite" style="font-size:11px;color:#ddd;overflow:hidden;text-overflow:ellipsis;"></span>
+        <button onclick="createNewTab('admin')" class="theme-btn" data-shell-create
             style="padding:3px 8px; font-size:11px; background:#007acc; border-radius:3px; color:#fff;"
             title="Create a new shell tab" data-i18n-title="shell.newTab">
             <i class="fas fa-plus"></i> Tab
@@ -181,7 +182,10 @@
         'shell.tabs':'Các tab', 'shell.shortcuts':'Phím tắt terminal',
         'shell.keyboard':'Mở hoặc ẩn bàn phím', 'shell.scrollLock':'Giữ vị trí cuộn terminal',
         'shell.close':'Đóng', 'shell.noTabs':'Chưa có tab nào', 'shell.closeTab':'Đóng tab',
-        'shell.input':'Nhập lệnh terminal'
+        'shell.input':'Nhập lệnh terminal', 'shell.creating':'Đang tạo tab…',
+        'shell.closing':'Đang đóng tab…', 'shell.timeout':'Kết nối quá lâu. Hãy thử lại.',
+        'shell.closeFailed':'Không đóng được tab: ', 'shell.createFailed':'Không tạo được tab: ',
+        'shell.restoreFailed':'Không tải được các tab: '
     } });
 
     // Mobile terminal controls live outside xterm so the Android IME cannot
@@ -306,11 +310,14 @@
         tab.container.addEventListener('wheel', rememberUserScroll, { passive:true });
         tab.container.addEventListener('touchmove', rememberUserScroll, { passive:true });
     }
-    function writeTerminalOutput(tab, data) {
+    function writeTerminalOutput(tab, data, complete) {
         if (tab.scrollLocked && !tab.heldScrollMarker && tab.heldScrollY == null) rememberTerminalScroll(tab);
         // write() is asynchronous; restoring before its callback would let
         // xterm's own automatic follow override Hold, especially at bottom.
-        tab.term.write(data, () => restoreTerminalScroll(tab));
+        tab.term.write(data, () => {
+            restoreTerminalScroll(tab);
+            complete?.();
+        });
     }
     function terminalKeySequence(term, name, modifiers = {}) {
         const modifier = 1 + (modifiers.shift ? 1 : 0) + (modifiers.alt ? 2 : 0) + (modifiers.ctrl ? 4 : 0);
@@ -786,19 +793,24 @@
         // A single quoted shell word prevents them from becoming shell syntax.
         return (path.startsWith('/') ? "'" + path.replace(/'/g, "'\"'\"'") + "'" : `"${path}"`) + '\r';
     }
+    let shellPageStopped = false;
     function connectWS(tabId) {
         const t = tabs[tabId];
-        if (!t) return;
+        if (!t || t.closing || shellPageStopped) return;
+        clearTimeout(t.reconnectTimer);
 
         // Close old WS if any
         if (t.ws) { try { t.ws.onclose = null; t.ws.close(); } catch(e){} }
 
-        const ws = new WebSocket(buildWsUrl(`/ws/shell?sid=${encodeURIComponent(t.sid)}`));
+        const ws = new WebSocket(buildWsUrl(`/ws/shell?sid=${encodeURIComponent(t.sid)}&output_ack=true`));
         t.ws = ws;
         ws.binaryType = 'arraybuffer';
         const outputDecoder = new TextDecoder('utf-8');
+        const outputEncoder = new TextEncoder();
+        let acknowledgeOutput = false;
 
         ws.onopen = () => {
+            if (shellPageStopped || tabs[tabId] !== t || t.ws !== ws) return;
             ws.send('\x01' + t.term.cols + ';' + t.term.rows);
             t.inputBridge.commit();
             
@@ -816,20 +828,34 @@
         };
 
         ws.onmessage = (e) => {
-            if (typeof e.data === 'string') {
-                writeTerminalOutput(t, e.data);
-            } else {
-                writeTerminalOutput(t, outputDecoder.decode(new Uint8Array(e.data), { stream:true }));
+            if (shellPageStopped || tabs[tabId] !== t || t.ws !== ws) return;
+            // Only a binary handshake enables control messages. Text from a
+            // legacy server remains terminal output, including escape codes.
+            if (e.data instanceof ArrayBuffer) {
+                const bytes = new Uint8Array(e.data);
+                if (bytes.length === 4 && bytes[0] === 87 && bytes[1] === 77 && bytes[2] === 83 && bytes[3] === 49) {
+                    acknowledgeOutput = true;
+                    return;
+                }
             }
+            const data = typeof e.data === 'string' ? e.data : outputDecoder.decode(new Uint8Array(e.data), { stream:true });
+            const bytes = acknowledgeOutput ? outputEncoder.encode(data).length : 0;
+            // xterm's write queue is asynchronous. Acknowledge only after its
+            // parser consumes output so the server cannot fill browser memory
+            // faster than a phone can render a high-output command.
+            writeTerminalOutput(t, data, bytes ? () => {
+                if (!shellPageStopped && tabs[tabId] === t && t.ws === ws && ws.readyState === WebSocket.OPEN)
+                    ws.send('\x02ack:' + bytes);
+            } : undefined);
         };
 
         ws.onerror = () => {};
 
         ws.onclose = () => {
             // Auto-reconnect if the tab still exists (session is alive on server)
-            if (tabs[tabId]) {
-                setTimeout(() => {
-                    if (tabs[tabId]) connectWS(tabId);
+            if (tabs[tabId] === t && t.ws === ws && !t.closing && !shellPageStopped) {
+                t.reconnectTimer = setTimeout(() => {
+                    if (tabs[tabId] === t && t.ws === ws) connectWS(tabId);
                 }, 2000);
             }
         };
@@ -917,13 +943,43 @@
     }
 
     // ─── Close tab & destroy session on server ──────────────────────────────
+    function shellStatus(message = '') {
+        const status = document.getElementById('shell-status');
+        if (status) status.textContent = message;
+    }
+    async function shellRequest(url, options = {}, missingOk = false) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
+        try {
+            const response = await fetch(url, { ...options, signal:controller.signal });
+            if (missingOk && response.status === 404) return { status:'ok' };
+            const data = await response.json();
+            if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+            return data;
+        } catch (error) {
+            if (error.name === 'AbortError') throw new Error(shellText('shell.timeout', 'Connection timed out. Please retry.'));
+            throw error;
+        } finally { clearTimeout(timer); }
+    }
     async function closeTab(tabId, event) {
         if (event) event.stopPropagation();
         const t = tabs[tabId];
-        if (!t) return;
+        if (!t || t.closing) return;
+        t.closing = true;
+        clearTimeout(t.reconnectTimer);
+        shellStatus(shellText('shell.closing', 'Closing tab…'));
+        updateTabMenu();
 
         // Tell server to kill the PTY
-        try { await fetch(`/api/shell/sessions/${t.sid}`, { method: 'DELETE' }); } catch(e) {}
+        try {
+            await shellRequest(`/api/shell/sessions/${encodeURIComponent(t.sid)}`, { method:'DELETE' }, true);
+        } catch (error) {
+            t.closing = false;
+            shellStatus(shellText('shell.closeFailed', 'Could not close tab: ') + error.message);
+            updateTabMenu();
+            if (!shellPageStopped && (!t.ws || t.ws.readyState > WebSocket.OPEN)) connectWS(tabId);
+            return;
+        }
         // Disconnect WS
         if (t.ws) { t.ws.onclose = null; try { t.ws.close(); } catch(e) {} }
         t.inputBridge.dispose();
@@ -931,6 +987,7 @@
         t.term.dispose();
         t.container.remove();
         delete tabs[tabId];
+        shellStatus();
 
         if (activeTabId === tabId) {
             const keys = Object.keys(tabs);
@@ -989,6 +1046,8 @@
 
             const btn = document.createElement('button');
             btn.className = 'close-tab-btn';
+            btn.disabled = !!t.closing;
+            btn.setAttribute('aria-busy', String(!!t.closing));
             btn.title     = shellText('shell.closeTab', 'Close tab');
             btn.innerHTML = '<i class="fas fa-times"></i>';
             btn.onclick   = (e) => closeTab(key, e);
@@ -1013,8 +1072,8 @@
     window.onload = async () => {
         const hasRunCmd = window.location.search.includes('run=');
         try {
-            const resp = await fetch('/api/shell/sessions');
-            const sessions = await resp.json();
+            const sessions = await shellRequest('/api/shell/sessions');
+            if (shellPageStopped) return;
             if (sessions.length > 0) {
                 sessions.forEach(s => attachTab(s.id, s.type, s.name));
             } else if (!hasRunCmd) {
@@ -1027,27 +1086,46 @@
                 setTimeout(() => createNewTab('user', true), 150);
             }
         } catch (e) {
-            setTimeout(() => createNewTab('user', hasRunCmd), 100);
+            shellStatus(shellText('shell.restoreFailed', 'Could not load tabs: ') + e.message);
         }
     };
     
     // Sửa hàm createNewTab để hỗ trợ đánh dấu tab dùng để run
+    let creatingTab = false;
     async function createNewTab(type, isForRun = false) {
+        if (creatingTab || shellPageStopped) return;
+        creatingTab = true;
+        document.querySelectorAll('[data-shell-create]').forEach(button => { button.disabled = true; button.setAttribute('aria-busy', 'true'); });
+        shellStatus(shellText('shell.creating', 'Creating tab…'));
         try {
-            const resp = await fetch('/api/shell/sessions', {
+            const data = await shellRequest('/api/shell/sessions', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ type })
             });
-            const data = await resp.json();
-            if (data.error) { alert('Error: ' + data.error); return; }
+            if (shellPageStopped) return;
             if (isForRun) {
                 window._runPendingTabId = 'tab_' + data.id;
             }
             attachTab(data.id, data.type, data.name);
+            shellStatus();
         } catch (e) {
-            alert('Failed to create session: ' + e);
+            shellStatus(shellText('shell.createFailed', 'Could not create tab: ') + e.message);
+        } finally {
+            creatingTab = false;
+            document.querySelectorAll('[data-shell-create]').forEach(button => { button.disabled = false; button.setAttribute('aria-busy', 'false'); });
         }
     }
+    window.addEventListener('pagehide', () => {
+        shellPageStopped = true;
+        stopMobileKeyRepeat();
+        Object.values(tabs).forEach(tab => {
+            clearTimeout(tab.reconnectTimer);
+            if (tab.ws) { tab.ws.onclose = null; tab.ws.close(); }
+        });
+    });
+    window.addEventListener('pageshow', event => {
+        if (event.persisted && shellPageStopped) window.location.reload();
+    });
 </script>
 {% endblock %}

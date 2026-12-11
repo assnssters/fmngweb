@@ -105,6 +105,11 @@ window.WinMNGSettings?.registerTranslations({
         "Transfers": "Truyền file",
         "Cancel": "Hủy",
         "Next": "Tiếp",
+        "Previous": "Trước",
+        "items": "mục",
+        "selected": "đã chọn",
+        "Select this page": "Chọn trang hiện tại",
+        "Upload at most 128 files at a time.": "Mỗi lượt tải lên tối đa 128 file.",
         "Confirm": "Xác nhận",
         "Wrap": "Xuống dòng",
         "Save": "Lưu",
@@ -126,8 +131,8 @@ window.WinMNGSettings?.registerTranslations({
 });
 </script>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ace.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/ace/1.32.7/ext-modelist.js"></script>
+<script id="winmng-ace" src="{{ url_for('static', filename='vendor/ace/ace.js') }}"></script>
+<script src="{{ url_for('static', filename='vendor/ace/ext-modelist.js') }}"></script>
 <style>
     .fm-card {
         background: var(--card-bg);
@@ -400,7 +405,7 @@ window.WinMNGSettings?.registerTranslations({
         <table class="fm-table">
             <thead>
                 <tr>
-                    <th style="width: 30px;"><input type="checkbox" id="selectAll" onclick="toggleAll(this)"></th>
+                    <th style="width: 30px;"><input type="checkbox" id="selectAll" onclick="toggleAll(this)" title="Select this page" data-i18n-title="Select this page" aria-label="Select this page" data-i18n-aria-label="Select this page"></th>
                     <th style="width: 40px;"></th>
                     <th data-i18n="File / Folder name">File / Folder name</th>
                     <th style="width: 100px;" data-i18n="Size">Size</th>
@@ -415,6 +420,13 @@ window.WinMNGSettings?.registerTranslations({
                 </tr>
             </tbody>
         </table>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px">
+        <span id="file-list-status" role="status" aria-live="polite" style="font-size:13px;color:var(--text-muted,#888)"></span>
+        <div id="file-pagination" hidden>
+            <button class="fm-btn fm-btn-primary" id="file-page-previous" onclick="changeFilePage(-1)" data-i18n="Previous">Previous</button>
+            <button class="fm-btn fm-btn-primary" id="file-page-next" onclick="changeFilePage(1)" data-i18n="Next">Next</button>
+        </div>
     </div>
 </div>
 
@@ -504,6 +516,90 @@ window.WinMNGSettings?.registerTranslations({
     let archiveCaps = null;
     let _actionModalNext = null;
     let _confirmModalOk = null;
+    const FILE_PAGE_SIZE = 200;
+    let fileItems = [];
+    let filePage = 0;
+    const selectedFileNames = new Set();
+    let fileRequestNumber = 0;
+    let fileRequestController = null;
+    let filePageStopped = false;
+
+    function fileSelectionStatus() {
+        const start = filePage * FILE_PAGE_SIZE;
+        const end = Math.min(start + FILE_PAGE_SIZE, fileItems.length);
+        const selected = selectedFileNames.size;
+        document.getElementById('file-list-status').textContent =
+            `${fileItems.length ? start + 1 : 0}–${end} / ${fileItems.length} ${fileText('items')}` +
+            (selected ? ` · ${selected} ${fileText('selected')}` : '');
+        const visible = fileItems.slice(start, end);
+        const count = visible.filter(item => selectedFileNames.has(item.name)).length;
+        const all = document.getElementById('selectAll');
+        all.checked = count > 0 && count === visible.length;
+        all.indeterminate = count > 0 && count < visible.length;
+    }
+
+    function renderFilePage() {
+        const tbody = document.getElementById('file-list');
+        tbody.innerHTML = '';
+        const start = filePage * FILE_PAGE_SIZE;
+        for (const item of fileItems.slice(start, start + FILE_PAGE_SIZE)) tbody.appendChild(fileRow(item));
+        if (!fileItems.length) {
+            const row = document.createElement('tr');
+            const cell = document.createElement('td');
+            cell.colSpan = 6;
+            cell.style.cssText = 'text-align:center;color:#888;padding:16px';
+            cell.textContent = fileText(document.getElementById('search-keyword').value.trim() ? 'No results found.' : 'This folder is empty.');
+            row.appendChild(cell); tbody.appendChild(row);
+        }
+        document.getElementById('file-pagination').hidden = fileItems.length <= FILE_PAGE_SIZE;
+        document.getElementById('file-page-previous').disabled = filePage === 0;
+        document.getElementById('file-page-next').disabled = start + FILE_PAGE_SIZE >= fileItems.length;
+        fileSelectionStatus();
+    }
+
+    function setFileItems(items) {
+        fileItems = Array.isArray(items) ? items : [];
+        filePage = 0;
+        selectedFileNames.clear();
+        renderFilePage();
+    }
+
+    function changeFilePage(delta) {
+        const last = Math.max(0, Math.ceil(fileItems.length / FILE_PAGE_SIZE) - 1);
+        const next = Math.max(0, Math.min(last, filePage + delta));
+        if (next === filePage) return;
+        filePage = next;
+        renderFilePage();
+    }
+
+    function beginFileRequest() {
+        if (fileRequestController) fileRequestController.abort();
+        const controller = new AbortController();
+        fileRequestController = controller;
+        const number = ++fileRequestNumber;
+        const timer = setTimeout(() => controller.abort(), 20000);
+        document.getElementById('file-list').setAttribute('aria-busy', 'true');
+        document.getElementById('file-list-status').textContent = fileText('Loading...');
+        return { controller, number, timer };
+    }
+
+    function currentFileRequest(request) {
+        return !filePageStopped && request.number === fileRequestNumber;
+    }
+
+    function finishFileRequest(request) {
+        clearTimeout(request.timer);
+        if (!currentFileRequest(request)) return;
+        fileRequestController = null;
+        document.getElementById('file-list').setAttribute('aria-busy', 'false');
+    }
+
+    async function fileRequestJson(url, options, request) {
+        const response = await fetch(url, { ...options, signal: request.controller.signal });
+        const data = await response.json();
+        if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+        return data;
+    }
 
     function openActionModal(title, bodyHtml, onNext) {
         document.getElementById('actionModalTitle').innerText = fileText(title);
@@ -529,15 +625,20 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     function toggleAll(source) {
-        document.querySelectorAll('.file-chk').forEach(chk => chk.checked = source.checked);
+        document.querySelectorAll('.file-chk').forEach(chk => {
+            chk.checked = source.checked;
+            if (source.checked) selectedFileNames.add(chk.value);
+            else selectedFileNames.delete(chk.value);
+        });
+        fileSelectionStatus();
     }
 
     function getSelectedPaths() {
-        let paths = [];
+        const names = new Set(selectedFileNames);
         document.querySelectorAll('.file-chk:checked').forEach(chk => {
-            paths.push(joinPath(currentPath, chk.value));
+            names.add(chk.value);
         });
-        return paths;
+        return Array.from(names, name => joinPath(currentPath, name));
     }
 
     function copySelected() {
@@ -677,74 +778,65 @@ window.WinMNGSettings?.registerTranslations({
         return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[ch]));
     }
 
-    function loadDrives() {
-        fetch('/api/files/drives')
-            .then(res => res.json())
-            .then(data => {
-                const tbody = document.getElementById('file-list');
-                tbody.innerHTML = '';
-                const drives = Array.isArray(data.drives) ? data.drives : [];
-                document.getElementById('current-path').placeholder = data.default_path || 'Server path';
-                if (drives.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">No drives found</td></tr>';
-                    return;
-                }
-                currentPath = '';
-                document.getElementById('current-path').value = '';
-                drives.forEach(d => {
-                    const tr = document.createElement('tr');
-                    const used = d.total > 0 ? Math.max(0, d.total - d.free) : 0;
-                    tr.innerHTML = `
+    async function loadDrives() {
+        const request = beginFileRequest();
+        try {
+            const data = await fileRequestJson('/api/files/drives', {}, request);
+            if (!currentFileRequest(request)) return;
+            fileItems = []; filePage = 0; selectedFileNames.clear();
+            document.getElementById('selectAll').checked = false;
+            document.getElementById('selectAll').indeterminate = false;
+            document.getElementById('file-pagination').hidden = true;
+            const tbody = document.getElementById('file-list');
+            tbody.innerHTML = '';
+            const drives = Array.isArray(data.drives) ? data.drives : [];
+            document.getElementById('current-path').placeholder = data.default_path || fileText('Server path');
+            currentPath = '';
+            document.getElementById('current-path').value = '';
+            document.getElementById('file-list-status').textContent = '';
+            if (!drives.length) {
+                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;"></td></tr>';
+                tbody.firstElementChild.firstElementChild.textContent = fileText('No drives found');
+            }
+            for (const d of drives) {
+                const tr = document.createElement('tr');
+                const used = d.total > 0 ? Math.max(0, d.total - d.free) : 0;
+                tr.innerHTML = `
                     <td></td>
                     <td class="fm-icon"><i class="fas fa-hdd"></i></td>
                     <td style="cursor:pointer; font-weight:bold;"></td>
                     <td style="color:#888;">${formatSize(used)} / ${formatSize(d.total)}</td>
                     <td style="color:#888;">Free: ${formatSize(d.free)}</td>
                     <td></td>`;
-                    tr.children[2].textContent = d.name;
-                    tr.children[2].onclick = () => loadFiles(d.path);
-                    tbody.appendChild(tr);
-                });
-            }).catch(() => {
-                alert(fileText('Could not load drives.'));
-            });
+                tr.children[2].textContent = d.name;
+                tr.children[2].onclick = () => loadFiles(d.path);
+                tbody.appendChild(tr);
+            }
+        } catch (error) {
+            if (!currentFileRequest(request)) return;
+            document.getElementById('file-list-status').textContent = fileText('Could not load drives.');
+        } finally { finishFileRequest(request); }
     }
 
-    function loadFiles(pathOverride) {
-        let fetchPath = pathOverride ? pathOverride : currentPath;
-        if (!fetchPath) {
-            loadDrives();
-            return;
-        }
-
-        fetch('/api/files/list', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path: fetchPath })
-        })
-            .then(res => res.json())
-            .then(data => {
-                if (data.error) {
-                    alert(fileText("Could not open this folder: ") + data.error);
-                    document.getElementById('current-path').value = currentPath;
-                    return;
-                }
-                currentPath = data.path;
-                document.getElementById('current-path').value = currentPath;
-
-                const tbody = document.getElementById('file-list');
-                tbody.innerHTML = '';
-
-                if (data.items.length === 0) {
-                    tbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: #888;">This folder is empty.</td></tr>';
-                    return;
-                }
-
-                data.items.forEach(item => tbody.appendChild(fileRow(item)));
-            })
-            .catch(err => {
-                alert(fileText("File Manager connection failed or timed out."));
-            });
+    async function loadFiles(pathOverride) {
+        const fetchPath = pathOverride || currentPath;
+        if (!fetchPath) return loadDrives();
+        const request = beginFileRequest();
+        try {
+            const data = await fileRequestJson('/api/files/list', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: fetchPath })
+            }, request);
+            if (!currentFileRequest(request)) return;
+            currentPath = data.path;
+            document.getElementById('current-path').value = currentPath;
+            setFileItems(data.items);
+        } catch (error) {
+            if (!currentFileRequest(request)) return;
+            document.getElementById('current-path').value = currentPath;
+            document.getElementById('file-list-status').textContent =
+                error.name === 'AbortError' ? fileText('File Manager connection failed or timed out.') : fileText('Could not open this folder: ') + error.message;
+        } finally { finishFileRequest(request); }
     }
 
     function fileRow(item) {
@@ -761,7 +853,14 @@ window.WinMNGSettings?.registerTranslations({
                 <button title="Rename"><i class="fas fa-i-cursor"></i></button>
                 <button title="Properties"><i class="fas fa-info-circle"></i></button>
             </td>`;
-        tr.querySelector('.file-chk').value = item.name;
+        const checkbox = tr.querySelector('.file-chk');
+        checkbox.value = item.name;
+        checkbox.checked = selectedFileNames.has(item.name);
+        checkbox.onchange = () => {
+            if (checkbox.checked) selectedFileNames.add(item.name);
+            else selectedFileNames.delete(item.name);
+            fileSelectionStatus();
+        };
         tr.children[2].textContent = item.name;
         tr.children[2].onclick = () => item.is_dir ? openDir(item.name) : openFileAction(item.name, fullPath, item.size);
         const actions = tr.querySelector('.fm-actions');
@@ -778,28 +877,25 @@ window.WinMNGSettings?.registerTranslations({
         return tr;
     }
 
-    function searchFilesInCurrentFolder() {
+    async function searchFilesInCurrentFolder() {
         if (!currentPath) return alert(fileText('Open a drive or folder first.'));
         const keyword = (document.getElementById('search-keyword').value || '').trim();
         if (!keyword) return loadFiles();
-        fetch('/api/files/search', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path: currentPath, keyword })
-        }).then(r => r.json()).then(data => {
-            if (data.error) return alert(fileText('Search failed: ') + data.error);
-            if (data.path) {
-                currentPath = data.path;
-                document.getElementById('current-path').value = currentPath;
-            }
-            const tbody = document.getElementById('file-list');
-            tbody.innerHTML = '';
-            if (!data.items || data.items.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888;">No results found.</td></tr>';
-                return;
-            }
-            data.items.forEach(item => tbody.appendChild(fileRow(item)));
-        }).catch(() => alert(fileText('Search connection failed or timed out.')));
+        const request = beginFileRequest();
+        try {
+            const data = await fileRequestJson('/api/files/search', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: currentPath, keyword })
+            }, request);
+            if (!currentFileRequest(request)) return;
+            if (data.path) currentPath = data.path;
+            document.getElementById('current-path').value = currentPath;
+            setFileItems(data.items);
+        } catch (error) {
+            if (!currentFileRequest(request)) return;
+            document.getElementById('file-list-status').textContent =
+                error.name === 'AbortError' ? fileText('Search connection failed or timed out.') : fileText('Search failed: ') + error.message;
+        } finally { finishFileRequest(request); }
     }
 
     function clearSearchAndReload() {
@@ -914,10 +1010,19 @@ window.WinMNGSettings?.registerTranslations({
 
     let _currentEditorInfo = {};
     let _aceEditor = null;
+    let editorReadController = null;
+
+    function editorMode(name) {
+        const mode = ace.require('ace/ext/modelist').getModeForPath(name);
+        const bundled = new Set(['javascript', 'json', 'html', 'css', 'sh', 'rust', 'python', 'c_cpp', 'yaml', 'markdown', 'sql', 'text']);
+        return bundled.has(mode.name) ? mode : { name: 'text', mode: 'ace/mode/text' };
+    }
     
     function getEditor() {
         if (!_aceEditor) {
+            ace.config.set('basePath', document.getElementById('winmng-ace').src.replace(/\/ace\.js(?:[?#].*)?$/, ''));
             _aceEditor = ace.edit("editor-container");
+            _aceEditor.session.setUseWorker(false);
             _aceEditor.setTheme("ace/theme/github_dark");
             _aceEditor.setOptions({
                 fontSize: "14px",
@@ -939,14 +1044,18 @@ window.WinMNGSettings?.registerTranslations({
         const badge = document.getElementById('editor-mode-badge');
         
         const editor = getEditor();
-        const modelist = ace.require("ace/ext/modelist");
-        const modeObj = modelist.getModeForPath(name);
+        const modeObj = editorMode(name);
         editor.session.setMode(modeObj.mode);
 
         editor.setValue(`Loading ${name}...\nPlease wait...`, -1);
         editor.setReadOnly(true);
         nameInput.value = name;
-        _currentEditorInfo = { path: fullPath, mode: mode, originalName: name };
+        if (editorReadController) editorReadController.abort();
+        editorReadController = new AbortController();
+        const controller = editorReadController;
+        const readTimeout = setTimeout(() => controller.abort(), 20000);
+        const info = _currentEditorInfo = { path: fullPath, mode: mode, originalName: name, loaded: false };
+        saveBtn.disabled = true;
 
         if (mode === 'read') {
             nameInput.readOnly = true;
@@ -962,11 +1071,13 @@ window.WinMNGSettings?.registerTranslations({
         editorView.style.display = 'flex';
         editor.resize();
 
-        fetch('/api/files/read', {
+        return fetch('/api/files/read', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
+            signal: controller.signal,
             body: JSON.stringify({ path: fullPath, max_bytes: Math.floor(4.7 * 1024 * 1024) })
         }).then(r=>r.json()).then(d=>{
+            if (_currentEditorInfo !== info || filePageStopped) return;
             if (d.error) {
                 editor.setValue(`ERROR: ${d.error}`, -1);
                 editor.setReadOnly(true);
@@ -974,45 +1085,60 @@ window.WinMNGSettings?.registerTranslations({
                 return;
             }
             editor.setValue(d.content, -1);
+            info.loaded = true;
+            saveBtn.disabled = mode !== 'edit';
             if (mode === 'edit') editor.setReadOnly(false);
         }).catch(err => {
+            if (_currentEditorInfo !== info || filePageStopped) return;
             editor.setValue("Could not load file content.", -1);
+        }).finally(() => {
+            clearTimeout(readTimeout);
+            if (editorReadController === controller) editorReadController = null;
         });
     }
 
     function closeEditor() {
+        editorReadController?.abort();
+        editorReadController = null;
+        _currentEditorInfo = {};
         document.getElementById('editorView').style.display = 'none';
         document.getElementById('file-explorer-card').style.display = 'block';
         if (_aceEditor) _aceEditor.setValue("", -1);
     }
 
     function saveFileEditor() {
+        const info = _currentEditorInfo;
+        if (!info.loaded || info.mode !== 'edit' || info.saving) return;
         const fullPath = _currentEditorInfo.path;
         const newName = document.getElementById('editor-filename').value.trim();
         if (!_aceEditor) return;
         const content = _aceEditor.getValue();
 
         if (!newName) return alert(fileText('The name cannot be empty.'));
+        info.saving = true;
+        const saveBtn = document.getElementById('editor-save-btn');
+        saveBtn.disabled = true;
         
-        fetch('/api/files/write', {
+        return fetch('/api/files/write', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({ path: fullPath, content: content, new_name: newName })
         }).then(r=>r.json()).then(d=>{
             if (d.error) return alert(fileText('Save failed: ') + d.error);
+            if (_currentEditorInfo !== info || filePageStopped) return;
             // Cập nhật info nếu đổi tên
             _currentEditorInfo.path = d.path; 
             _currentEditorInfo.originalName = newName;
             
             // Xử lý auto syntax highlight lại nếu đổi đuôi
-            const modelist = ace.require("ace/ext/modelist");
-            const modeObj = modelist.getModeForPath(newName);
+            const modeObj = editorMode(newName);
             _aceEditor.session.setMode(modeObj.mode);
             document.getElementById('editor-mode-badge').textContent = 'EDIT (' + modeObj.name.toUpperCase() + ')';
 
             alert(fileText('Saved.'));
             loadFiles(); // reload background
-        });
+        }).catch(() => { if (_currentEditorInfo === info && !filePageStopped) alert(fileText('Save failed: ') + fileText('File Manager connection failed or timed out.')); })
+            .finally(() => { info.saving = false; if (_currentEditorInfo === info) saveBtn.disabled = false; });
     }
 
     function renamePath(fullPath, oldName) {
@@ -1287,22 +1413,22 @@ window.WinMNGSettings?.registerTranslations({
     let localTransfers = {};  // local upload tracking
     let serverTaskIds = [];   // server download task_ids
     let transferPollTimer = null;
+    let transferPollController = null;
+    let transferFinishTimer = null;
+    let transferRenderTimer = null;
+    let transferGeneration = 0;
+    let transferSnapshot = {};
+    const activeUploads = new Set();
+    const uploadQueue = [];
 
     function resetTransferStateForNewRun() {
-        if (transferPollTimer) {
-            clearInterval(transferPollTimer);
-            transferPollTimer = null;
+        // A second upload/download joins the active group. Its predecessor's
+        // callbacks must retain their records until every transfer finishes.
+        clearTimeout(transferFinishTimer);
+        transferFinishTimer = null;
+        for (const [id, transfer] of Object.entries(localTransfers)) {
+            if (transfer.pct >= 100 || transfer.error) delete localTransfers[id];
         }
-        const staleIds = [...serverTaskIds];
-        localTransfers = {};
-        serverTaskIds = [];
-        document.getElementById('transferList').innerHTML = '';
-        document.getElementById('transferWidget').style.display = 'none';
-        fetch('/api/files/transfers/clear', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ task_ids: staleIds })
-        }).catch(() => {});
     }
 
     function showTransferWidget() {
@@ -1310,6 +1436,8 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     function renderTransfers(serverData) {
+        if (serverData) transferSnapshot = serverData;
+        else serverData = transferSnapshot;
         const list = document.getElementById('transferList');
         let html = '';
 
@@ -1347,56 +1475,62 @@ window.WinMNGSettings?.registerTranslations({
         list.innerHTML = html;
     }
 
+    function scheduleTransferRender() {
+        if (transferRenderTimer || filePageStopped) return;
+        transferRenderTimer = setTimeout(() => {
+            transferRenderTimer = null;
+            if (!filePageStopped) renderTransfers(null);
+        }, 80);
+    }
+
     function startTransferPolling() {
-        if (transferPollTimer) return;
+        if (filePageStopped) return;
         showTransferWidget();
-        transferPollTimer = setInterval(() => {
-            fetch('/api/files/transfers').then(r => r.json()).then(data => {
+        if (transferPollTimer || transferPollController || transferFinishTimer) return;
+        const generation = transferGeneration;
+        transferPollTimer = setTimeout(async () => {
+            transferPollTimer = null;
+            const controller = new AbortController();
+            transferPollController = controller;
+            const timeout = setTimeout(() => controller.abort(), 15000);
+            const requestedIds = new Set(serverTaskIds);
+            let completed = false;
+            try {
+                const response = await fetch('/api/files/transfers', { signal: controller.signal });
+                if (!response.ok) throw new Error('Transfer status failed');
+                const data = await response.json();
+                if (filePageStopped || generation !== transferGeneration) return;
                 renderTransfers(data);
-
-                // Check if all done
-                let allLocalDone = Object.values(localTransfers).every(t => t.pct >= 100 || t.error);
-                const trackedServer = {};
-                serverTaskIds.forEach(id => {
-                    if (data[id]) trackedServer[id] = data[id];
-                });
-                let allServerDone = Object.keys(trackedServer).length === 0
-                    ? true
-                    : Object.values(trackedServer).every(t => t.done);
-
-                // Drop completed server tasks immediately to prevent log growth
-                const doneNow = [];
-                Object.keys(trackedServer).forEach(id => {
-                    if (trackedServer[id].done) doneNow.push(id);
-                });
-                if (doneNow.length > 0) {
-                    serverTaskIds = serverTaskIds.filter(id => !doneNow.includes(id));
-                    fetch('/api/files/transfers/clear', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ task_ids: doneNow })
-                    }).catch(() => {});
-                }
-
-                if (allLocalDone && allServerDone && (Object.keys(localTransfers).length > 0 || serverTaskIds.length > 0)) {
-                    setTimeout(() => {
-                        clearInterval(transferPollTimer);
-                        transferPollTimer = null;
+                const local = Object.values(localTransfers);
+                const allLocalDone = local.every(t => t.pct >= 100 || t.error);
+                // Newly added IDs await the next snapshot. Older missing IDs
+                // may have been cleared after completion in another tab.
+                const allServerDone = serverTaskIds.every(id => requestedIds.has(id) && (!data[id] || data[id].done));
+                completed = allLocalDone && allServerDone && (local.length > 0 || serverTaskIds.length > 0);
+                if (completed && !transferFinishTimer) {
+                    transferFinishTimer = setTimeout(() => {
+                        transferFinishTimer = null;
+                        if (filePageStopped || generation !== transferGeneration || activeUploads.size || uploadQueue.length) return;
                         localTransfers = {};
                         const doneIds = [...serverTaskIds];
                         serverTaskIds = [];
+                        transferSnapshot = {};
                         document.getElementById('transferWidget').style.display = 'none';
-                        if (doneIds.length > 0) {
-                            fetch('/api/files/transfers/clear', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ task_ids: doneIds })
-                            }).catch(() => {});
-                        }
+                        if (doneIds.length) fetch('/api/files/transfers/clear', {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ task_ids: doneIds })
+                        }).catch(() => {});
                         loadFiles();
                     }, 2500);
                 }
-            }).catch(() => {});
+            } catch (_) {
+                // Retry serially after network recovery; never stack polls.
+            } finally {
+                clearTimeout(timeout);
+                if (transferPollController === controller) transferPollController = null;
+                if (!filePageStopped && generation === transferGeneration && !completed &&
+                    (Object.keys(localTransfers).length || serverTaskIds.length)) startTransferPolling();
+            }
         }, 800);
     }
 
@@ -1417,44 +1551,95 @@ window.WinMNGSettings?.registerTranslations({
         });
     }
 
-    function uploadFiles(inputElement) {
-        if (inputElement.files.length === 0) return;
-        const files = Array.from(inputElement.files);
-        resetTransferStateForNewRun();
-
-        files.forEach((file, idx) => {
-            let localId = 'up_' + Date.now() + '_' + idx;
-            localTransfers[localId] = { name: file.name, pct: 0, error: false };
-
+    function pumpUploads() {
+        while (!filePageStopped && activeUploads.size < 3 && uploadQueue.length) {
+            const { file, path, localId } = uploadQueue.shift();
             const formData = new FormData();
-            formData.append('path', currentPath);
+            formData.append('path', path);
             formData.append('files', file);
-
             const xhr = new XMLHttpRequest();
+            activeUploads.add(xhr);
             xhr.open('POST', '/api/files/upload');
-
-            xhr.upload.onprogress = function(e) {
-                if (e.lengthComputable) {
-                    localTransfers[localId].pct = Math.round(e.loaded * 100 / e.total);
-                    renderTransfers(null);
+            xhr.timeout = 600000;
+            xhr.upload.onprogress = event => {
+                if (event.lengthComputable && localTransfers[localId]) {
+                    // Upload bytes reaching 100% does not mean the server has
+                    // accepted the file. Keep it pending until the HTTP reply.
+                    localTransfers[localId].pct = Math.min(99, Math.round(event.loaded * 100 / event.total));
+                    scheduleTransferRender();
                 }
             };
-
-            xhr.onload = function() {
-                localTransfers[localId].pct = 100;
-                renderTransfers(null);
+            const finish = error => {
+                if (!activeUploads.delete(xhr)) return;
+                if (localTransfers[localId]) {
+                    localTransfers[localId].error = !!error;
+                    localTransfers[localId].pct = 100;
+                }
+                scheduleTransferRender();
+                pumpUploads();
             };
-
-            xhr.onerror = function() {
-                localTransfers[localId].error = true;
-                renderTransfers(null);
+            xhr.onload = () => {
+                let error = xhr.status < 200 || xhr.status >= 300;
+                try { error = error || !!JSON.parse(xhr.responseText).error; } catch (_) { error = true; }
+                finish(error);
             };
-
+            xhr.onerror = () => finish(true);
+            xhr.ontimeout = () => finish(true);
+            xhr.onabort = () => finish(true);
             xhr.send(formData);
-        });
+        }
+    }
 
+    function uploadFiles(inputElement) {
+        if (!inputElement.files.length) return;
+        const files = Array.from(inputElement.files);
         inputElement.value = '';
+        if (files.length + uploadQueue.length + activeUploads.size > 128) {
+            alert(fileText('Upload at most 128 files at a time.'));
+            return;
+        }
+        resetTransferStateForNewRun();
+        for (const [index, file] of files.entries()) {
+            const localId = 'up_' + Date.now() + '_' + index + '_' + Math.random().toString(36).slice(2);
+            localTransfers[localId] = { name: file.name, pct: 0, error: false };
+            uploadQueue.push({ file, path: currentPath, localId });
+        }
+        pumpUploads();
         startTransferPolling();
+    }
+
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('pagehide', () => {
+            filePageStopped = true;
+            ++fileRequestNumber;
+            ++transferGeneration;
+            fileRequestController?.abort();
+            editorReadController?.abort();
+            transferPollController?.abort();
+            clearTimeout(transferPollTimer);
+            clearTimeout(transferFinishTimer);
+            clearTimeout(transferRenderTimer);
+            transferPollTimer = transferFinishTimer = transferRenderTimer = null;
+            transferPollController = null;
+            for (const { localId } of uploadQueue) {
+                if (localTransfers[localId]) {
+                    localTransfers[localId].error = true;
+                    localTransfers[localId].pct = 100;
+                }
+            }
+            uploadQueue.length = 0;
+            for (const xhr of activeUploads) xhr.abort();
+            activeUploads.clear();
+        });
+        window.addEventListener('pageshow', event => {
+            if (!event.persisted) return;
+            filePageStopped = false;
+            loadFiles();
+            if (_currentEditorInfo.path && !_currentEditorInfo.loaded) {
+                openEditor(_currentEditorInfo.originalName, _currentEditorInfo.path, _currentEditorInfo.mode);
+            }
+            if (Object.keys(localTransfers).length || serverTaskIds.length) startTransferPolling();
+        });
     }
 
     window.onload = () => {

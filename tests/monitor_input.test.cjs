@@ -103,14 +103,14 @@ test('keyboard requests stay ordered and retain target session metadata', async 
     const first = sandbox.sendAction('text', { text: 'Việt' });
     sandbox.getCurrentCfg = () => ({ monitor: 4, session_id: 8 });
     const second = sandbox.sendAction('key', { key: 'Enter' });
-    await Promise.resolve();
+    for (let i = 0; i < 8; i++) await Promise.resolve();
     assert.equal(sent.length, 1);
     assert.equal(sent[0].text, 'Việt');
     assert.equal(sent[0].session_id, 7);
     assert.equal(sent[0].monitor, 3);
     releases.shift()({});
     await first;
-    await Promise.resolve(); await Promise.resolve();
+    for (let i = 0; i < 8; i++) await Promise.resolve();
     assert.equal(sent.length, 2);
     assert.equal(sent[1].key, 'Enter');
     assert.equal(sent[1].session_id, 8);
@@ -122,14 +122,14 @@ function frame(x, y, w, h) {
     [x, y, w, h].forEach((n, i) => view.setInt32(i * 4, n, true));
     return data;
 }
-function renderer() {
+function renderer(drawImage) {
     images.length = 0;
     const target = { width: 0, height: 0 }, draws = [];
-    let current = true, failures = 0;
+    let current = true, failures = 0, rendered = 0;
     const renderer = sandbox.createDesktopFrameRenderer(target, {
-        drawImage(image, x, y) { draws.push([x, y]); }
-    }, () => current, () => failures++);
-    return { target, draws, renderer, stale() { current = false; }, failures: () => failures };
+        drawImage(image, x, y) { if (drawImage) drawImage(image, x, y); draws.push([x, y]); }
+    }, () => current, () => failures++, () => rendered++);
+    return { target, draws, renderer, stale() { current = false; }, failures: () => failures, rendered: () => rendered };
 }
 test('desktop size changes and JPEG deltas render in wire order', () => {
     const { target, draws, renderer: client } = renderer();
@@ -166,4 +166,58 @@ test('invalid desktop metadata and truncated frames close safely', () => {
         const state = renderer(); state.renderer.push(invalid);
         assert.equal(state.failures(), 1);
     }
+});
+test('desktop frame acknowledgement follows successful draw and excludes stale or invalid decodes', () => {
+    const state = renderer();
+    state.renderer.push(frame(0, 0, 20, 10));
+    assert.equal(state.rendered(), 0, 'receipt alone cannot release server frame backpressure');
+    images[0].complete(20, 10);
+    assert.equal(state.rendered(), 1);
+    state.renderer.push(frame(1, 1, 2, 2));
+    images[1].complete(3, 2);
+    assert.equal(state.rendered(), 1, 'bad JPEG dimensions do not acknowledge an unusable frame');
+    assert.equal(state.failures(), 1);
+    const stale = renderer();
+    stale.renderer.push(frame(0, 0, 20, 10));
+    stale.stale(); images[0].complete(20, 10);
+    assert.equal(stale.rendered(), 0, 'old connection cannot acknowledge a current stream');
+});
+test('a newer full image safely replaces obsolete legacy frame backlog', () => {
+    const state = renderer();
+    state.renderer.push(frame(0, 0, 20, 20));
+    for (let i = 0; i < 3; i++) state.renderer.push(frame(1, 1, 2, 2));
+    state.renderer.push(frame(0, 0, 20, 20));
+    assert.equal(images.length, 2, 'full frame cancels decode of old desktop');
+    images[0].complete(20, 20);
+    assert.equal(state.draws.length, 0);
+    images[1].complete(20, 20);
+    assert.deepEqual(state.draws, [[0, 0]]);
+    assert.equal(state.rendered(), 1);
+    assert.equal(state.failures(), 0, 'safe replacement avoids a reconnect pause');
+});
+test('a stalled JPEG decoder requests a fresh desktop and releases its image resources', () => {
+    const state = renderer();
+    state.renderer.push(frame(0, 0, 20, 20));
+    const decoded = images[0];
+    const previousReleases = revoked.length;
+    flushTimers();
+    assert.equal(state.failures(), 1, 'a decode that never loads cannot freeze frame acknowledgement');
+    assert.equal(decoded.src, '', 'cancel the stuck image request');
+    assert.equal(revoked.length, previousReleases + 1, 'release the outstanding JPEG blob');
+    decoded.complete(20, 20);
+    assert.equal(state.draws.length, 0, 'late decode cannot repaint after recovery');
+});
+test('stopping a desktop stream cancels its JPEG watchdog without starting a reconnect', () => {
+    const state = renderer();
+    state.renderer.push(frame(0, 0, 20, 20));
+    state.renderer.stop();
+    flushTimers();
+    assert.equal(state.failures(), 0);
+});
+test('canvas draw failures recover instead of stranding the frame acknowledgement', () => {
+    const state = renderer(() => { throw new Error('canvas unavailable'); });
+    state.renderer.push(frame(0, 0, 20, 20));
+    assert.doesNotThrow(() => images[0].complete(20, 20));
+    assert.equal(state.failures(), 1);
+    assert.equal(state.rendered(), 0);
 });

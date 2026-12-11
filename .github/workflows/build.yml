@@ -74,7 +74,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends musl-tools binutils
+          sudo apt-get install --yes --no-install-recommends musl-tools binutils openssl xvfb ffmpeg x11-utils libx11-dev
           target='${{ matrix.target }}'
           cargo_target="${target^^}"
           cargo_target="${cargo_target//-/_}"
@@ -154,6 +154,26 @@ jobs:
 
       - name: Verify standalone executable and home configuration
         run: node tests/standalone_smoke.cjs target/${{ matrix.target }}/release/${{ matrix.executable }}
+
+      - name: Verify native HTTPS and outbound relay
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary='target/${{ matrix.target }}/release/winmng'
+          node tests/https_smoke.cjs "$binary"
+          node tests/relay_smoke.cjs "$binary"
+          RELAY_SMOKE_TLS_MANAGER=1 node tests/relay_smoke.cjs "$binary"
+          RELAY_SMOKE_TLS_RELAY=1 node tests/relay_smoke.cjs "$binary"
+
+      - name: Verify isolated X11 desktop directly and through relay
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary='target/${{ matrix.target }}/release/winmng'
+          node tests/native_remote_smoke.cjs "$binary"
+          NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs "$binary"
 
       - name: Upload executable only
         uses: actions/upload-artifact@v4

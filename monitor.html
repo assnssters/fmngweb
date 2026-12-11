@@ -6,12 +6,20 @@
 <script>
 window.WinMNGSettings?.registerTranslations({
     "vi": {
-        "Drag toolbar": "Kéo lôi thanh điều khiển",
+        "Zoom and fit": "Thu phóng và vừa màn hình",
+        "Zoom": "Thu phóng",
+        "Zoom in": "Phóng to",
+        "Zoom out": "Thu nhỏ",
+        "Fit screen": "Vừa màn hình",
+        "Remote controls": "Điều khiển từ xa",
+        "Keyboard": "Bàn phím",
+        "Show shortcut keys": "Hiện hàng phím tắt",
+        "Full screen": "Toàn màn hình",
         "Toggle audio": "Bật/Tắt Âm thanh",
         "Connecting to WebSocket...": "Kết nối WebSocket...",
         "Done": "Xong",
         "Touch controls": "Hướng Dẫn",
-        "Tap with one finger to left-click. Hold to right-click. Hold and drag to move. Use two fingers to scroll.": "Chạm 1 ngón: Chuột trái (Click). Giữ lâu 1 ngón: Chuột phải. Đè & Kéo: Di chuyển. 2 ngón: Cuộn.",
+        "Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the bottom controls to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.": "Kéo 1 ngón để rê chuột; chạm để click trái. Chạm 2 ngón để click phải, kéo 2 ngón lên/xuống để cuộn. Chụm/tách 2 ngón để thu phóng. Chạm hai lần rồi giữ để kéo thả. Dùng thanh dưới để chỉnh zoom hoặc vừa màn hình. Ctrl + lăn chuột cũng thu phóng.",
         "Cancel": "Hủy",
         "Back": "Quay lại",
         "No": "Không",
@@ -22,6 +30,10 @@ window.WinMNGSettings?.registerTranslations({
         "Clipboard Sync": "Đồng bộ bảng nhớ tạm",
         "Client → Server": "Thiết bị → Máy chủ",
         "Server → Client": "Máy chủ → Thiết bị",
+        "Clipboard unavailable for this desktop.": "Bảng nhớ tạm không khả dụng cho màn hình này.",
+        "Clipboard sync needs HTTPS or localhost.": "Đồng bộ bảng nhớ tạm cần HTTPS hoặc localhost.",
+        "Allow browser clipboard access to receive remote text.": "Cho phép trình duyệt truy cập bảng nhớ tạm để nhận văn bản từ xa.",
+        "Connection is slow. Wait before typing again.": "Kết nối chậm. Hãy chờ trước khi nhập tiếp.",
         "Capture backend": "Bộ capture",
         "Allow remote keyboard and mouse": "Cho phép bàn phím và chuột từ xa",
         "New desktop session": "Tạo phiên màn hình mới",
@@ -53,9 +65,14 @@ window.WinMNGSettings?.registerTranslations({
 
 <style>
     .container-full {
-        height: calc(100dvh - 90px) !important;
-        margin: 5px auto !important;
-        max-width: 98% !important;
+        position: fixed;
+        top: 78px;
+        left: 0;
+        width: 100%;
+        height: calc(100dvh - 78px);
+        margin: 0 auto !important;
+        max-width: 100% !important;
+        overflow: hidden;
     }
 
     #monitor-wrapper {
@@ -64,18 +81,24 @@ window.WinMNGSettings?.registerTranslations({
         min-height: 0;
         min-width: 0;
         width: 100%;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
     }
 
     #remote-viewport {
-        position: absolute;
-        inset: 0;
+        position: relative;
+        flex: 1 1 0;
+        min-height: 0;
+        min-width: 0;
         display: flex;
         align-items: center;
         justify-content: center;
-        overflow: auto;
+        overflow: scroll;
+        scrollbar-width: thin;
+        scrollbar-color: #666 transparent;
         overscroll-behavior: contain;
         touch-action: none;
-        -webkit-overflow-scrolling: touch;
         background: #000;
     }
 
@@ -83,6 +106,7 @@ window.WinMNGSettings?.registerTranslations({
         position: fixed !important;
         left: 4px;
         top: 4px;
+        z-index: 1 !important;
     }
 
     #monitor-box {
@@ -93,42 +117,81 @@ window.WinMNGSettings?.registerTranslations({
         flex: 0 0 auto;
         max-width: none;
         max-height: none;
-        min-width: min(320px, 100%);
-        min-height: 180px;
+        min-width: 0;
+        min-height: 0;
         box-shadow: 0 3px 15px rgba(0, 0, 0, 0.4);
     }
 
-    #floating-toolbar {
-        position: absolute;
-        top: 12px;
-        right: 12px;
+    #remote-controls {
+        flex: 0 0 auto;
+        width: 100%;
+        box-sizing: border-box;
         z-index: 101;
-        display: flex;
-        gap: 8px;
-        opacity: 0.6;
-        transition: opacity 0.3s;
-        background: rgba(0, 0, 0, 0.4);
-        padding: 5px 5px 5px 0;
-        border-radius: 35px;
-        backdrop-filter: blur(5px);
-        -webkit-backdrop-filter: blur(5px);
-        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
+        padding: 3px 4px max(3px, env(safe-area-inset-bottom));
+        background: #171720;
+        border-top: 1px solid #444;
     }
 
-    #floating-toolbar:hover,
-    #floating-toolbar:active {
-        opacity: 1;
-    }
-
-    #drag-handle {
-        cursor: grab;
+    #floating-toolbar {
         display: flex;
         align-items: center;
-        padding: 0 8px 0 12px;
-        color: rgba(255, 255, 255, 0.7);
-        font-size: 18px;
-        touch-action: none;
+        gap: 4px;
+        overflow-x: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: none;
     }
+
+    #floating-toolbar button {
+        flex: 0 0 auto;
+        width: 36px;
+        height: 30px;
+        padding: 3px 2px;
+        border: 1px solid rgba(255, 255, 255, .2);
+        border-radius: 5px;
+        background: #30303a;
+        color: #fff;
+        cursor: pointer;
+        font: 600 14px/1 system-ui, sans-serif;
+        touch-action: manipulation;
+    }
+
+    #floating-toolbar button[aria-expanded="true"] { background: #4a6cf7; }
+    #floating-toolbar button:first-child { margin-left: auto; }
+    #floating-toolbar button:last-child { margin-right: auto; }
+    #floating-toolbar button[aria-pressed="true"] { background: #bd3348; border-color: #ff8b9b; }
+    #floating-toolbar button:active, .remote-key:active, .remote-key.pressing {
+        transform: translateY(1px);
+        background: #4a6cf7;
+        box-shadow: inset 0 2px 4px #0008;
+    }
+    #view-controls-btn { font-size: 11px !important; }
+    #remote-view-controls {
+        position: absolute;
+        bottom: calc(var(--remote-controls-height, 76px) + 4px);
+        right: 4px;
+        z-index: 102;
+        box-sizing: border-box;
+        width: min(238px, calc(100% - 8px));
+        max-height: calc(100% - var(--remote-controls-height, 76px) - 8px);
+        overflow: auto;
+        padding: 12px;
+        border: 1px solid #555;
+        border-radius: 12px;
+        background: rgba(25, 25, 35, .97);
+        color: #fff;
+        box-shadow: 0 4px 14px #0006;
+    }
+    #remote-view-controls[hidden] { display: none; }
+    #remote-view-controls label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 13px;
+    }
+    #zoom-slider { display: block; width: 100%; margin: 16px 0; accent-color: #6d8cff; }
+    .remote-zoom-buttons { display: flex; gap: 6px; }
+    .remote-zoom-buttons button { flex: 1; min-height: 36px; touch-action: manipulation; }
 
     #rdp-settings-modal,
     #rdp-log-modal {
@@ -211,37 +274,34 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     #remote-keybar {
-        display: none;
-        position: fixed;
-        left: 50%;
-        bottom: calc(8px + var(--remote-keyboard-inset, 0px));
-        transform: translateX(-50%);
-        z-index: 110;
+        display: flex;
         align-items: center;
-        justify-content: center;
-        flex-wrap: wrap;
-        gap: 5px;
-        max-width: calc(100vw - 12px);
-        padding: 5px;
-        border-radius: 12px;
-        background: rgba(15, 15, 20, .82);
-        backdrop-filter: blur(6px);
-        -webkit-backdrop-filter: blur(6px);
+        gap: 3px;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        scrollbar-width: thin;
+        padding-top: 4px;
+        touch-action: pan-x;
     }
+    #remote-keybar[hidden] { display: none; }
 
     .remote-key {
-        min-width: 38px;
-        min-height: 36px;
-        padding: 5px 9px;
+        flex: 1 0 auto;
+        min-width: 28px;
+        height: 30px;
+        padding: 3px 5px;
         border: 1px solid rgba(255,255,255,.25);
-        border-radius: 8px;
+        border-radius: 5px;
         background: #30303a;
         color: #fff;
-        font: 600 12px/1 system-ui, sans-serif;
-        touch-action: manipulation;
+        font: 600 11px/1 system-ui, sans-serif;
+        touch-action: pan-x;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
     }
 
-    .remote-key.active { background: #bd3348; border-color: #ff8b9b; }
+    .remote-key.active { background: #bd3348; border-color: #ff8b9b; box-shadow: inset 0 2px 4px #0008; }
     .remote-zoom-value { min-width: 42px; padding: 0 2px; color: #fff; text-align: center; font-size: 11px; }
 
     #monitor-wrapper:fullscreen {
@@ -258,37 +318,20 @@ window.WinMNGSettings?.registerTranslations({
         background: #000;
     }
 
-    #monitor-wrapper:fullscreen #remote-viewport {
-        inset: 0;
-    }
-
-    @media (pointer: coarse), (max-width: 768px) {
-        #remote-keybar { display: flex; }
-    }
 </style>
 
 <div id="monitor-wrapper">
+    <div id="remote-view-controls" hidden>
+        <label for="zoom-slider"><span data-i18n="Zoom">Zoom</span><output id="zoom-value" class="remote-zoom-value" for="zoom-slider">Fit</output></label>
+        <input id="zoom-slider" type="range" min="100" max="400" step="1" value="100" aria-label="Zoom" data-i18n-aria-label="Zoom">
+        <div class="remote-zoom-buttons">
+            <button type="button" id="zoom-out-btn" class="rdp-button" title="Zoom out" aria-label="Zoom out" data-i18n-title="Zoom out" data-i18n-aria-label="Zoom out">−</button>
+            <button type="button" id="zoom-reset-btn" class="rdp-button" title="Fit screen" aria-label="Fit screen" data-i18n-title="Fit screen" data-i18n-aria-label="Fit screen">Fit</button>
+            <button type="button" id="zoom-in-btn" class="rdp-button" title="Zoom in" aria-label="Zoom in" data-i18n-title="Zoom in" data-i18n-aria-label="Zoom in">+</button>
+        </div>
+    </div>
     <div id="remote-viewport">
         <div id="monitor-box">
-            <div id="floating-toolbar">
-                <div id="drag-handle" title="Drag toolbar" data-i18n-title="Drag toolbar"><i class="fas fa-grip-vertical"></i></div>
-                <button id="audio-btn" onclick="toggleAudio()" class="theme-btn"
-                    style="padding: 8px 12px; border-radius: 25px; font-size: 15px; background-color: #e83e8c;"
-                    title="Toggle audio" data-i18n-title="Toggle audio"><i class="fas fa-volume-mute"></i></button>
-                <button id="keyboard-btn" class="theme-btn"
-                    style="padding: 8px 12px; border-radius: 25px; font-size: 15px; background-color: #28a745;"><i
-                        class="fas fa-keyboard"></i></button>
-                <button onclick="toggleSettingsModalRDP()" class="theme-btn"
-                    style="padding: 8px 12px; border-radius: 25px; font-size: 15px; background-color: #6c757d;"><i
-                        class="fas fa-cog"></i></button>
-                <button type="button" id="zoom-out-btn" class="theme-btn" title="Zoom out" aria-label="Zoom out" style="padding:8px 10px;border-radius:25px;font-size:14px;">−</button>
-                <span id="zoom-value" class="remote-zoom-value">Fit</span>
-                <button type="button" id="zoom-in-btn" class="theme-btn" title="Zoom in" aria-label="Zoom in" style="padding:8px 10px;border-radius:25px;font-size:14px;">+</button>
-                <button type="button" id="zoom-reset-btn" class="theme-btn" title="Fit screen" aria-label="Fit screen" style="padding:8px 10px;border-radius:25px;font-size:12px;">Fit</button>
-                <button onclick="toggleFullScreen()" id="fs-btn" class="theme-btn"
-                    style="padding: 8px 12px; border-radius: 25px; font-size: 15px;"><i
-                        class="fas fa-expand"></i></button>
-            </div>
             <div id="interaction-layer"
                 style="position:absolute; inset:0; z-index:10; cursor:default; touch-action:none;"></div>
 
@@ -316,6 +359,10 @@ window.WinMNGSettings?.registerTranslations({
                     <label style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; font-size:12px;">
                         <span data-i18n="Allow remote keyboard and mouse">Allow remote keyboard and mouse</span>
                         <input id="setting-allow-input" type="checkbox" onchange="saveRemoteControls().then(() => startWebSocketRDP(getCurrentCfg())).catch(() => {})">
+                    </label>
+                    <label style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; font-size:12px;">
+                        <span data-i18n="Show shortcut keys">Show shortcut keys</span>
+                        <input id="setting-show-keybar" type="checkbox" checked>
                     </label>
                     <p id="rdp-settings-status" role="status" aria-live="polite" style="font-size:12px; overflow-wrap:anywhere;"></p>
                     <div><label
@@ -365,6 +412,7 @@ window.WinMNGSettings?.registerTranslations({
                             <input type="checkbox" id="setting-clip-s2c" onchange="onClipSettingChange()"
                                 style="width:16px; height:16px; cursor:pointer;">
                         </label>
+                        <p id="rdp-clipboard-status" role="status" aria-live="polite" style="font-size:12px; overflow-wrap:anywhere;"></p>
                     </div>
                     <section id="rdp-session-controls" style="margin-top:16px; border-top:1px solid #444; padding-top:12px;">
                         <h4 style="margin:0 0 12px; font-size:14px;" data-i18n="New desktop session">New desktop session</h4>
@@ -398,21 +446,40 @@ window.WinMNGSettings?.registerTranslations({
             </div>
         </div>
     </div>
-    <div id="remote-keybar" aria-label="Remote keyboard shortcuts">
-        <button type="button" class="remote-key" data-remote-key="Escape" aria-label="Escape">Esc</button>
-        <button type="button" class="remote-key" data-remote-key="Tab">Tab</button>
-        <button type="button" class="remote-key" data-remote-modifier="ctrlKey" aria-pressed="false">Ctrl</button>
-        <button type="button" class="remote-key" data-remote-modifier="altKey" aria-pressed="false">Alt</button>
-        <button type="button" class="remote-key" data-remote-modifier="shiftKey" aria-pressed="false">Shift</button>
-        <button type="button" class="remote-key" data-remote-key="Enter">Enter</button>
-        <button type="button" class="remote-key" data-remote-key="Backspace">⌫</button>
+    <div id="remote-controls">
+        <div id="floating-toolbar" role="toolbar" aria-label="Remote controls" data-i18n-aria-label="Remote controls" aria-orientation="horizontal">
+            <button type="button" onclick="toggleSettingsModalRDP()" title="RDP Settings" aria-label="RDP Settings" data-i18n-title="RDP Settings" data-i18n-aria-label="RDP Settings"><i class="fas fa-cog" aria-hidden="true"></i></button>
+            <button type="button" id="audio-btn" onclick="toggleAudio()" title="Toggle audio" aria-label="Toggle audio" data-i18n-title="Toggle audio" data-i18n-aria-label="Toggle audio"><i class="fas fa-volume-mute" aria-hidden="true"></i></button>
+            <button type="button" id="keyboard-btn" aria-pressed="false" title="Keyboard" aria-label="Keyboard" data-i18n-title="Keyboard" data-i18n-aria-label="Keyboard"><i class="fas fa-keyboard" aria-hidden="true"></i></button>
+            <button type="button" id="view-controls-btn" title="Zoom and fit" aria-label="Zoom and fit" data-i18n-title="Zoom and fit" data-i18n-aria-label="Zoom and fit" aria-expanded="false" aria-controls="remote-view-controls"><span aria-hidden="true">⌕</span><br><span id="zoom-badge">Fit</span></button>
+            <button type="button" onclick="toggleFullScreen()" id="fs-btn" title="Full screen" aria-label="Full screen" data-i18n-title="Full screen" data-i18n-aria-label="Full screen"><i class="fas fa-expand" aria-hidden="true"></i></button>
+            <button type="button" onclick="toggleTutorialModal()" title="Touch controls" aria-label="Touch controls" data-i18n-title="Touch controls" data-i18n-aria-label="Touch controls">?</button>
+        </div>
+        <div id="remote-keybar" role="toolbar" aria-label="Remote keyboard shortcuts">
+            <button type="button" class="remote-key" data-remote-key="Escape" aria-label="Escape">Esc</button>
+            <button type="button" class="remote-key" data-remote-modifier="ctrlKey" aria-pressed="false">Ctrl</button>
+            <button type="button" class="remote-key" data-remote-modifier="altKey" aria-pressed="false">Alt</button>
+            <button type="button" class="remote-key" data-remote-key="Delete">Del</button>
+            <button type="button" class="remote-key" data-remote-key="ArrowLeft" aria-label="Left">←</button>
+            <button type="button" class="remote-key" data-remote-key="ArrowDown" aria-label="Down">↓</button>
+            <button type="button" class="remote-key" data-remote-key="ArrowUp" aria-label="Up">↑</button>
+            <button type="button" class="remote-key" data-remote-key="ArrowRight" aria-label="Right">→</button>
+            <button type="button" class="remote-key" data-remote-key="Tab">Tab</button>
+            <button type="button" class="remote-key" data-remote-modifier="shiftKey" aria-pressed="false">Shift</button>
+            <button type="button" class="remote-key" data-remote-key="Enter">↵</button>
+            <button type="button" class="remote-key" data-remote-key="Backspace" aria-label="Backspace">⌫</button>
+            <button type="button" class="remote-key" data-remote-key="Home">Home</button>
+            <button type="button" class="remote-key" data-remote-key="End">End</button>
+            <button type="button" class="remote-key" data-remote-key="PageUp">PgUp</button>
+            <button type="button" class="remote-key" data-remote-key="PageDown">PgDn</button>
+        </div>
     </div>
 </div>
 
 <div id="tutorial-modal" class="modal">
     <div class="modal-content"><span class="close" onclick="toggleTutorialModal()">&times;</span>
         <h2 data-i18n="Touch controls">Touch controls</h2>
-        <p data-i18n="Tap with one finger to left-click. Hold to right-click. Hold and drag to move. Use two fingers to scroll.">Tap with one finger to left-click. Hold to right-click. Hold and drag to move. Use two fingers to scroll.</p>
+        <p data-i18n="Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the bottom controls to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.">Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the bottom controls to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.</p>
     </div>
 </div>
 
@@ -444,17 +511,18 @@ window.WinMNGSettings?.registerTranslations({
         const width = canvas.width, height = canvas.height;
         if (!width || !height) return;
         const box = remoteViewport.getBoundingClientRect();
-        const availableWidth = Math.max(1, box.width - 8);
-        const availableHeight = Math.max(1, box.height - 8);
+        const availableWidth = Math.max(1, remoteViewport.clientWidth - 8);
+        const availableHeight = Math.max(1, remoteViewport.clientHeight - 8);
         fitScale = Math.min(availableWidth / width, availableHeight / height);
         if (!Number.isFinite(fitScale) || fitScale <= 0) return;
-        const previousScale = Number(monitorBox.dataset.displayScale) || fitScale * zoomLevel;
-        const point = preservePoint || { x: box.width / 2, y: box.height / 2 };
-        const contentX = remoteViewport.scrollLeft + point.x;
-        const contentY = remoteViewport.scrollTop + point.y;
+        const previousScale = Number(monitorBox.dataset.displayScale);
+        const previousBox = monitorBox.getBoundingClientRect();
+        const point = preservePoint || { x: remoteViewport.clientWidth / 2, y: remoteViewport.clientHeight / 2 };
+        const contentX = previousScale > 0 ? (box.left + point.x - previousBox.left) / previousScale : width / 2;
+        const contentY = previousScale > 0 ? (box.top + point.y - previousBox.top) / previousScale : height / 2;
         const displayScale = fitScale * zoomLevel;
-        const displayWidth = Math.max(1, Math.round(width * displayScale));
-        const displayHeight = Math.max(1, Math.round(height * displayScale));
+        const displayWidth = Math.max(1, width * displayScale);
+        const displayHeight = Math.max(1, height * displayScale);
         monitorBox.style.width = `${displayWidth}px`;
         monitorBox.style.height = `${displayHeight}px`;
         canvas.style.width = `${displayWidth}px`;
@@ -462,12 +530,21 @@ window.WinMNGSettings?.registerTranslations({
         remoteViewport.style.justifyContent = displayWidth > availableWidth ? 'flex-start' : 'center';
         remoteViewport.style.alignItems = displayHeight > availableHeight ? 'flex-start' : 'center';
         monitorBox.dataset.displayScale = String(displayScale);
-        document.getElementById('zoom-value').textContent = zoomLevel === 1 ? 'Fit' : `${Math.round(zoomLevel * 100)}%`;
-        if (zoomLevel > 1 && previousScale > 0) {
-            requestAnimationFrame(() => {
-                remoteViewport.scrollLeft = Math.max(0, contentX * displayScale / previousScale - point.x);
-                remoteViewport.scrollTop = Math.max(0, contentY * displayScale / previousScale - point.y);
-            });
+        const label = zoomLevel === 1 ? 'Fit' : `${Math.round(zoomLevel * 100)}%`;
+        document.getElementById('zoom-value').textContent = label;
+        document.getElementById('zoom-badge').textContent = label;
+        const slider = document.getElementById('zoom-slider');
+        slider.value = String(zoomLevel * 100);
+        slider.setAttribute('aria-valuetext', zoomLevel === 1 ? remoteText('Fit screen') : label);
+        document.getElementById('zoom-out-btn').disabled = zoomLevel <= 1;
+        document.getElementById('zoom-in-btn').disabled = zoomLevel >= 4;
+        if (zoomLevel > 1) {
+            // Use the actual desktop rectangle: fit mode may letterbox it in
+            // either axis. Apply scroll immediately so successive pinch events
+            // cannot use a stale offset from a pending animation frame.
+            const nextBox = monitorBox.getBoundingClientRect();
+            remoteViewport.scrollLeft += nextBox.left + contentX * displayScale - box.left - point.x;
+            remoteViewport.scrollTop += nextBox.top + contentY * displayScale - box.top - point.y;
         } else {
             remoteViewport.scrollLeft = 0;
             remoteViewport.scrollTop = 0;
@@ -475,42 +552,62 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     function setZoom(value, point) {
-        zoomLevel = Math.max(1, Math.min(4, Math.round(value * 20) / 20));
+        if (!Number.isFinite(value)) return;
+        zoomLevel = Math.max(1, Math.min(4, value));
         fitRemoteViewport(point);
     }
 
     document.getElementById('zoom-in-btn').addEventListener('click', () => setZoom(zoomLevel + 0.25));
     document.getElementById('zoom-out-btn').addEventListener('click', () => setZoom(zoomLevel - 0.25));
     document.getElementById('zoom-reset-btn').addEventListener('click', () => setZoom(1));
-    window.addEventListener('resize', () => requestAnimationFrame(() => fitRemoteViewport()));
-    window.addEventListener('orientationchange', () => setTimeout(() => fitRemoteViewport(), 100));
-    document.addEventListener('fullscreenchange', () => setTimeout(() => fitRemoteViewport(), 50));
-    if (window.visualViewport) {
-        const updateViewport = () => {
-            const viewport = window.visualViewport;
-            const inset = Math.max(0, window.innerHeight - viewport.offsetTop - viewport.height);
-            document.documentElement.style.setProperty('--remote-keyboard-inset', `${inset}px`);
-            hiddenInput.style.left = `${viewport.offsetLeft + 4}px`;
-            hiddenInput.style.top = `${viewport.offsetTop + Math.max(4, viewport.height - 12)}px`;
-            const wrapper = document.getElementById('monitor-wrapper');
-            const full = document.fullscreenElement === wrapper || document.webkitFullscreenElement === wrapper;
-            if (full) {
-                wrapper.style.width = `${viewport.width}px`;
-                wrapper.style.height = `${viewport.height}px`;
-                wrapper.style.maxHeight = `${viewport.height}px`;
-            } else {
-                wrapper.style.width = '';
-                wrapper.style.height = '';
-                const top = Math.max(0, wrapper.getBoundingClientRect().top - viewport.offsetTop);
-                wrapper.style.maxHeight = `${Math.max(120, viewport.height - top - 8)}px`;
-            }
-            requestAnimationFrame(() => fitRemoteViewport());
-        };
-        window.visualViewport.addEventListener('resize', updateViewport);
-        window.visualViewport.addEventListener('scroll', updateViewport);
-        document.addEventListener('fullscreenchange', updateViewport);
-        updateViewport();
+    document.getElementById('zoom-slider').addEventListener('input', event => setZoom(Number(event.target.value) / 100));
+    const viewControlsButton = document.getElementById('view-controls-btn');
+    const viewControls = document.getElementById('remote-view-controls');
+    viewControlsButton.addEventListener('click', () => {
+        viewControls.hidden = !viewControls.hidden;
+        viewControlsButton.setAttribute('aria-expanded', String(!viewControls.hidden));
+    });
+    document.getElementById('floating-toolbar').addEventListener('pointerdown', event => {
+        // Keep the active IME and do not summon it when using control buttons.
+        if (event.target.closest('button')) event.preventDefault();
+    });
+    viewControls.addEventListener('pointerdown', event => {
+        if (event.target.closest('button')) event.preventDefault();
+    });
+    remoteViewport.addEventListener('pointerdown', event => {
+        if (!event.target.closest('#rdp-settings-modal, #rdp-log-modal')) {
+            viewControls.hidden = true;
+            viewControlsButton.setAttribute('aria-expanded', 'false');
+        }
+    });
+    function updateRemoteLayout() {
+        const viewport = window.visualViewport;
+        const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+        const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight;
+        const wrapper = document.getElementById('monitor-wrapper');
+        const full = document.fullscreenElement === wrapper || document.webkitFullscreenElement === wrapper;
+        const headerBottom = document.getElementById('topNav')?.getBoundingClientRect().bottom || 0;
+        const contentTop = full ? top : Math.min(top + height, Math.max(top, headerBottom + 4));
+        const target = full ? wrapper : wrapper.parentElement;
+        if (!full) { wrapper.style.width = ''; wrapper.style.height = ''; wrapper.style.top = ''; wrapper.style.left = ''; }
+        Object.assign(target.style, { left: `${left}px`, top: `${contentTop}px`, width: `${width}px`, height: `${Math.max(0, top + height - contentTop)}px` });
+        hiddenInput.style.left = `${left + 4}px`;
+        hiddenInput.style.top = `${top + Math.max(4, height - 12)}px`;
+        wrapper.style.setProperty('--remote-controls-height', `${document.getElementById('remote-controls').offsetHeight}px`);
+        fitRemoteViewport();
     }
+    let layoutFrame = null;
+    function scheduleRemoteLayout() {
+        if (layoutFrame !== null) return;
+        layoutFrame = requestAnimationFrame(() => { layoutFrame = null; updateRemoteLayout(); });
+    }
+    window.addEventListener('resize', scheduleRemoteLayout);
+    window.addEventListener('orientationchange', scheduleRemoteLayout);
+    document.addEventListener('fullscreenchange', scheduleRemoteLayout);
+    window.visualViewport?.addEventListener('resize', scheduleRemoteLayout);
+    window.visualViewport?.addEventListener('scroll', scheduleRemoteLayout);
+    if (window.ResizeObserver) new ResizeObserver(scheduleRemoteLayout).observe(document.getElementById('remote-controls'));
+    updateRemoteLayout();
     if (window.MutationObserver) {
         new MutationObserver(() => requestAnimationFrame(() => fitRemoteViewport()))
             .observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] });
@@ -793,7 +890,7 @@ window.WinMNGSettings?.registerTranslations({
         }
     }
 
-    let wsConn = null, rdpRunning = false;
+    let wsConn = null, rdpRunning = false, stopDesktopRenderer = null;
     let rdpSwitchToken = 0;
     function buildWsUrl(path) {
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -808,7 +905,10 @@ window.WinMNGSettings?.registerTranslations({
     }
     async function startWebSocketRDP(cfg) {
         const switchToken = ++rdpSwitchToken;
+        if (stopDesktopRenderer) { stopDesktopRenderer(); stopDesktopRenderer = null; }
+        clearDesktopInputSocket(wsConn);
         if (wsConn) { wsConn.onclose = null; wsConn.onerror = null; try { wsConn.close(); } catch (e) { } }
+        startClipS2C();
         if (!document.getElementById('setting-monitor').options.length) {
             rdpRunning = false;
             document.getElementById('loading-txt').textContent = remoteText('No displays available. Create a desktop session in settings.');
@@ -820,37 +920,57 @@ window.WinMNGSettings?.registerTranslations({
         const connection = new WebSocket(buildWsUrl('/ws/rdp'));
         wsConn = connection;
         connection.binaryType = 'arraybuffer';
+        let acknowledgeFrames = false;
+        let recoverFrame = false;
         const renderer = createDesktopFrameRenderer(canvas, ctx,
             () => switchToken === rdpSwitchToken,
-            () => { if (switchToken === rdpSwitchToken) connection.close(1000, 'Request a fresh desktop frame'); });
+            () => { if (switchToken === rdpSwitchToken) { recoverFrame = true; connection.close(1000, 'Request a fresh desktop frame'); } },
+            () => {
+                if (acknowledgeFrames && connection.readyState === 1 && switchToken === rdpSwitchToken)
+                    connection.send(JSON.stringify({ type: 'frame_ack' }));
+            });
+        stopDesktopRenderer = renderer.stop;
 
         connection.onmessage = (ev) => {
             if (switchToken !== rdpSwitchToken) return;
+            if (typeof ev.data === 'string') {
+                let message;
+                try { message = JSON.parse(ev.data); } catch (_) { renderer.push(ev.data); return; }
+                if (message.type === 'capabilities') {
+                    acknowledgeFrames = message.frame_ack === true;
+                    if (message.input_ws === true && message.input_ack === true) configureDesktopInputSocket(connection, cfg);
+                    return;
+                }
+                if (message.type === 'input_ack') { acknowledgeDesktopInput(message); return; }
+            }
             renderer.push(ev.data);
         };
         connection.onopen = () => {
             if (switchToken !== rdpSwitchToken) return;
-            connection.send(JSON.stringify(cfg));
+            connection.send(JSON.stringify({ ...cfg, frame_ack: true }));
             document.getElementById('loading-txt').style.display = 'none';
         };
         connection.onclose = () => {
             renderer.stop();
+            clearDesktopInputSocket(connection);
             if (switchToken !== rdpSwitchToken) return;
             if (rdpRunning) setTimeout(() => {
                 if (switchToken === rdpSwitchToken) startWebSocketRDP(getCurrentCfg());
-            }, 2000);
+            }, recoverFrame ? 150 : 2000);
         };
     }
 
-    function createDesktopFrameRenderer(target, context, isCurrent, onFailure) {
+    function createDesktopFrameRenderer(target, context, isCurrent, onFailure, onRendered = () => {}) {
         let queue = [], queuedBytes = 0, decoding = false, stopped = false, sized = false;
-        let activeImage = null, activeUrl = null;
+        let activeImage = null, activeUrl = null, decodeTimer = null;
+        let wireWidth = 0, wireHeight = 0;
         const validSize = (w, h) => Number.isInteger(w) && Number.isInteger(h)
             && w > 0 && h > 0 && w <= 65535 && h <= 65535 && w * h <= 8388608;
         function stop() {
             stopped = true;
             queue = [];
             queuedBytes = 0;
+            clearTimeout(decodeTimer); decodeTimer = null;
             if (activeImage) { activeImage.onload = null; activeImage.onerror = null; activeImage.src = ''; }
             if (activeUrl) URL.revokeObjectURL(activeUrl);
             activeImage = activeUrl = null;
@@ -880,13 +1000,20 @@ window.WinMNGSettings?.registerTranslations({
                 const image = new Image();
                 const url = URL.createObjectURL(new Blob([new Uint8Array(data, 16)], { type: 'image/jpeg' }));
                 activeImage = image; activeUrl = url; decoding = true;
+                // A stalled browser decoder must request a fresh frame rather
+                // than leave frame acknowledgements blocked until the socket
+                // timeout. Cancel this watchdog with the decode and stream.
+                decodeTimer = setTimeout(fail, 5000);
                 image.onload = () => {
+                    clearTimeout(decodeTimer); decodeTimer = null;
                     URL.revokeObjectURL(url);
                     activeImage = activeUrl = null; decoding = false;
                     queuedBytes -= data.byteLength;
                     if (stopped || !isCurrent()) return;
                     if (image.naturalWidth !== width || image.naturalHeight !== height) { fail(); return; }
-                    context.drawImage(image, x, y);
+                    try { context.drawImage(image, x, y); }
+                    catch (_) { fail(); return; }
+                    onRendered();
                     drain();
                 };
                 image.onerror = fail;
@@ -906,6 +1033,7 @@ window.WinMNGSettings?.registerTranslations({
                 }
                 if (meta.type !== 'desktop_size') return;
                 if (!validSize(meta.width, meta.height)) { fail(); return; }
+                wireWidth = meta.width; wireHeight = meta.height;
                 queue.push({ size: true, width: meta.width, height: meta.height });
             } else {
                 if (!(data instanceof ArrayBuffer) || data.byteLength < 18 || data.byteLength > 25165840) { fail(); return; }
@@ -913,6 +1041,17 @@ window.WinMNGSettings?.registerTranslations({
                 const x = view.getInt32(0, true), y = view.getInt32(4, true);
                 const width = view.getInt32(8, true), height = view.getInt32(12, true);
                 if (x < 0 || y < 0 || !validSize(width, height)) { fail(); return; }
+                if (!wireWidth && !x && !y) { wireWidth = width; wireHeight = height; }
+                // A full frame supersedes every older delta. Legacy peers may
+                // still run ahead of decoding; discard their obsolete backlog
+                // only at this safe boundary, keeping the newest full image.
+                if (queue.length >= 3 && !x && !y && width === wireWidth && height === wireHeight) {
+                    clearTimeout(decodeTimer); decodeTimer = null;
+                    if (activeImage) { activeImage.onload = null; activeImage.onerror = null; activeImage.src = ''; }
+                    if (activeUrl) URL.revokeObjectURL(activeUrl);
+                    activeImage = activeUrl = null; decoding = false;
+                    queue = [{ size: true, width, height }]; queuedBytes = 0;
+                }
                 queuedBytes += data.byteLength;
                 queue.push({ x, y, width, height, data });
             }
@@ -961,29 +1100,161 @@ window.WinMNGSettings?.registerTranslations({
 
     let isMouseDown = false, lastX = 0, lastY = 0, dragDistance = 0, clickTimeout = null, lastMoveTime = 0;
     function getMonitorIdx() { return getCurrentCfg().monitor; }
+    let desktopInputSocket = null, desktopSocketTarget = null, nextDesktopInputId = 0;
+    const desktopInputAcks = new Map();
+    const desktopInputWaiters = [];
+    const desktopInputWindow = 8;
+    let desktopHttpRequest = Promise.resolve();
+    let desktopHttpPending = 0;
+    function desktopActionTarget(config) {
+        return JSON.stringify([config.monitor, config.session_id ?? null, config.desktop_session ?? null]);
+    }
+    function configureDesktopInputSocket(socket, config) {
+        clearDesktopInputSocket(desktopInputSocket);
+        desktopInputSocket = socket;
+        desktopSocketTarget = desktopActionTarget(config);
+    }
+    function clearDesktopInputSocket(socket) {
+        if (socket !== desktopInputSocket) return;
+        desktopInputSocket = desktopSocketTarget = null;
+        for (const pending of desktopInputAcks.values()) {
+            clearTimeout(pending.timer);
+            // A sent event may already have executed. Never replay it through
+            // HTTP when acknowledgement is lost: that duplicates text/clicks.
+        }
+        desktopInputAcks.clear();
+        // These events have not reached the wire. Resume their serialized
+        // queues through the available transport without replaying sent input.
+        for (const waiter of desktopInputWaiters.splice(0))
+            waiter.resolve(sendDesktopAction(waiter.payload));
+    }
+    function acknowledgeDesktopInput(message) {
+        const pending = desktopInputAcks.get(message.id);
+        if (!pending) return;
+        clearTimeout(pending.timer);
+        desktopInputAcks.delete(message.id);
+        if (message.ok === false && message.error && typeof document !== 'undefined')
+            document.getElementById('rdp-settings-status').textContent = message.error;
+        while (desktopInputWaiters.length && desktopInputAcks.size < desktopInputWindow) {
+            const waiter = desktopInputWaiters.shift();
+            waiter.resolve(sendDesktopAction(waiter.payload));
+        }
+    }
+    function sendDesktopAction(payload) {
+        const socket = desktopInputSocket;
+        if (socket?.readyState === 1 && desktopSocketTarget === desktopActionTarget(payload) && desktopHttpPending === 0) {
+            // The server executes socket input in wire order. Keep a small
+            // bounded window in flight so each key need not pay a round trip.
+            // Wait for space instead of dropping keys or a drag's release.
+            // The keyboard and pointer drains each wait here before sending
+            // another event, so this list has at most two pending entries.
+            if (desktopInputAcks.size >= desktopInputWindow)
+                return new Promise(resolve => desktopInputWaiters.push({ payload, resolve }));
+            const id = ++nextDesktopInputId;
+            const timer = setTimeout(() => {
+                clearDesktopInputSocket(socket);
+                socket.close(1000, 'Desktop input acknowledgement timed out');
+            }, 5000);
+            desktopInputAcks.set(id, { timer });
+            try { socket.send(JSON.stringify({ type: 'input', id, data: payload })); }
+            catch (_) { clearDesktopInputSocket(socket); }
+            return Promise.resolve();
+        }
+        const send = () => {
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
+            return fetch('/api/monitor/action', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+                ...(controller ? { signal: controller.signal } : {})
+            }).catch(() => {}).finally(() => { if (timer !== null) clearTimeout(timer); });
+        };
+        // Both producers share HTTP ordering, including unsent events resumed
+        // together after a socket loss. Never run fallback requests in parallel.
+        desktopHttpPending++;
+        desktopHttpRequest = desktopHttpRequest.then(send, send).finally(() => { desktopHttpPending--; });
+        return desktopHttpRequest;
+    }
     let keyboardRequest = Promise.resolve();
+    let keyboardPending = 0, keyboardPendingBytes = 0;
+    const pointerQueue = [];
+    const pointerButtons = new Map();
+    let pointerRequest = false;
+    async function drainPointerActions() {
+        if (pointerRequest) return;
+        pointerRequest = true;
+        try {
+            while (pointerQueue.length) {
+                const item = pointerQueue.shift();
+                await sendDesktopAction(item.body);
+            }
+        } finally { pointerRequest = false; }
+    }
     function sendAction(action, coords, pointerType = 'mouse') {
-        const config = getCurrentCfg();
-        const body = JSON.stringify({ action, type: pointerType, monitor: config.monitor, session_id: config.session_id, desktop_session: config.desktop_session, ...coords });
-        const send = () => fetch('/api/monitor/action', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body
-        }).catch(() => {});
+        let config = getCurrentCfg();
+        const button = coords?.button || 'left';
+        // A release must reach the desktop that received the press, even if
+        // the selected monitor changed while the user was dragging.
+        if (action === 'mouseup') {
+            if (!pointerButtons.has(button)) return;
+            config = pointerButtons.get(button);
+        }
+        const payload = { action, type: pointerType, monitor: config.monitor, session_id: config.session_id, desktop_session: config.desktop_session, ...coords };
         if (action === 'key' || action === 'text') {
+            const bytes = (payload.text?.length || 0) * 2 + 256;
+            // Editing a long composed line can legitimately enqueue thousands
+            // of Backspaces. Bound memory while preserving those replacements
+            // and ordinary large paste batches during a slow connection.
+            if (keyboardPending >= 8192 || keyboardPendingBytes + bytes > 4194304) {
+                if (typeof document !== 'undefined') document.getElementById('rdp-settings-status').textContent = remoteText('Connection is slow. Wait before typing again.');
+                return Promise.resolve();
+            }
+            keyboardPending++; keyboardPendingBytes += bytes;
+            const send = () => sendDesktopAction(payload).finally(() => { keyboardPending--; keyboardPendingBytes -= bytes; });
             keyboardRequest = keyboardRequest.then(send, send);
             return keyboardRequest;
         }
-        return send();
+        const target = JSON.stringify([config.monitor, config.session_id, config.desktop_session, pointerType]);
+        const last = pointerQueue.at(-1);
+        if (last?.target === target && last.body.action === action) {
+            if (action === 'mousemove') { last.body = payload; return; }
+            if (action === 'scroll') {
+                last.body.delta = Math.max(-12000, Math.min(12000, last.body.delta + payload.delta));
+                if (!last.body.delta) pointerQueue.pop();
+                return;
+            }
+        }
+        // Reserve two queue slots for releasing accepted mouse buttons. Move
+        // and scroll traffic coalesces above; click floods remain bounded.
+        if (action !== 'mouseup' && pointerQueue.length >= 30) return;
+        if (action === 'mousedown') {
+            if (pointerButtons.has(button) || pointerButtons.size >= 2) return;
+            pointerButtons.set(button, { monitor: config.monitor, session_id: config.session_id, desktop_session: config.desktop_session });
+        } else if (action === 'mouseup') {
+            pointerButtons.delete(button);
+        }
+        pointerQueue.push({ target, body: payload });
+        return drainPointerActions();
     }
     function getCoords(cX, cY, button = 0) {
         const rect = img.getBoundingClientRect();
-        return { x_percent: Math.max(0, Math.min(1, (cX - rect.left) / rect.width)), y_percent: Math.max(0, Math.min(1, (cY - rect.top) / rect.height)), button: button === 2 ? 'right' : 'left' };
+        return { x_percent: Math.max(0, Math.min(1, (cX - rect.left) / Math.max(1, rect.width))), y_percent: Math.max(0, Math.min(1, (cY - rect.top) / Math.max(1, rect.height))), button: button === 2 ? 'right' : button === 1 ? 'middle' : 'left' };
+    }
+
+    let mouseButton = 0;
+    function nativeCoords(event) {
+        const coords = getCoords(event.clientX, event.clientY, isMouseDown ? mouseButton : event.button);
+        desktopTouch.sync(coords);
+        remoteCursor.style.visibility = 'hidden';
+        return coords;
     }
 
     img.addEventListener('pointerdown', e => {
         if (!e.isPrimary || e.pointerType === 'touch') return;
         e.preventDefault(); img.setPointerCapture(e.pointerId); isMouseDown = true;
+        mouseButton = e.button;
         dragDistance = 0; lastX = e.clientX; lastY = e.clientY;
-        clickTimeout = setTimeout(() => { if (isMouseDown) { sendAction('mousedown', getCoords(lastX, lastY, e.button), e.pointerType); clickTimeout = null; } }, 150);
+        nativeCoords(e);
+        clickTimeout = setTimeout(() => { if (isMouseDown) { sendAction('mousedown', getCoords(lastX, lastY, mouseButton), e.pointerType); clickTimeout = null; } }, 150);
     });
 
     img.addEventListener('pointermove', e => {
@@ -993,7 +1264,7 @@ window.WinMNGSettings?.registerTranslations({
             const now = Date.now();
             if (now - lastMoveTime > 30) {
                 lastMoveTime = now;
-                sendAction('mousemove', getCoords(e.clientX, e.clientY, 0), e.pointerType);
+                sendAction('mousemove', nativeCoords(e), e.pointerType);
             }
             return;
         }
@@ -1001,132 +1272,241 @@ window.WinMNGSettings?.registerTranslations({
         const dx = e.clientX - lastX, dy = e.clientY - lastY;
         dragDistance += Math.sqrt(dx * dx + dy * dy);
         lastX = e.clientX; lastY = e.clientY;
-        if (clickTimeout && dragDistance > 10) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('mousedown', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
-        const now = Date.now(); if (now - lastMoveTime > 24 && clickTimeout === null) { lastMoveTime = now; sendAction('mousemove', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
+        if (clickTimeout && dragDistance > 10) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('mousedown', nativeCoords(e), e.pointerType); }
+        const now = Date.now(); if (now - lastMoveTime > 24 && clickTimeout === null) { lastMoveTime = now; sendAction('mousemove', nativeCoords(e), e.pointerType); }
     });
 
     img.addEventListener('pointerup', e => {
         if (!e.isPrimary || e.pointerType === 'touch' || !isMouseDown) return;
+        const coords = nativeCoords(e);
         isMouseDown = false; img.releasePointerCapture(e.pointerId);
-        if (clickTimeout) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('click', getCoords(e.clientX, e.clientY, e.button), e.pointerType); }
-        else sendAction('mouseup', getCoords(e.clientX, e.clientY, e.button), e.pointerType);
+        if (clickTimeout) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('click', coords, e.pointerType); }
+        else sendAction('mouseup', coords, e.pointerType);
     });
 
-    img.addEventListener('pointercancel', e => {
-        if (e.pointerType === 'touch') return;
+    function releaseNativePointer() {
         if (!isMouseDown) return; isMouseDown = false;
         if (clickTimeout) { clearTimeout(clickTimeout); clickTimeout = null; }
-        else sendAction('mouseup', getCoords(e.clientX, e.clientY, 0), e.pointerType);
+        else sendAction('mouseup', getCoords(lastX, lastY, mouseButton));
+    }
+    img.addEventListener('pointercancel', e => {
+        if (e.pointerType !== 'touch') releaseNativePointer();
+    });
+    img.addEventListener('lostpointercapture', e => {
+        if (e.pointerType !== 'touch') releaseNativePointer();
     });
 
-    const touchPoint = touch => ({ x: touch.clientX, y: touch.clientY });
-    const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
-    const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-    let touchGesture = null;
-    let ignoreRemainingTouch = false;
-    let touchScrollRemainder = 0;
-    function beginTouchGesture(touches) {
-        const points = Array.from(touches, touchPoint);
-        if (points.length >= 2) {
-            const mid = midpoint(points[0], points[1]);
-            const previous = touchGesture;
-            touchGesture = {
-                mode: 'multi', start: mid, last: mid, moved: !!previous?.moved, zoomed: false,
-                startDistance: distance(points[0], points[1]), startZoom: zoomLevel,
-                startedAt: previous?.startedAt || Date.now()
-            };
-            ignoreRemainingTouch = false;
-        } else if (points.length === 1 && !ignoreRemainingTouch) {
-            const point = points[0];
-            touchGesture = { mode: 'single', start: point, last: point, moved: false, startedAt: Date.now() };
+    function createDesktopTouchController(options) {
+        const now = options.now || Date.now;
+        const point = touch => ({ x: touch.clientX, y: touch.clientY });
+        const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+        const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+        const clamp = value => Math.max(0, Math.min(1, value));
+        let cursor = { x: 0.5, y: 0.5 }, gesture = null, blocked = false, lastTap = null, dragging = false;
+        let pendingMove = false, lastMoveAt = -Infinity, scrollRemainder = 0;
+        const coordinates = () => ({ x_percent: cursor.x, y_percent: cursor.y, button: 'left' });
+        function paint(follow = false) {
+            options.paint?.({ ...cursor });
+            if (follow) options.follow?.({ ...cursor });
         }
-    }
-    img.addEventListener('touchstart', event => {
-        event.preventDefault();
-        if (event.touches.length >= 2) {
-            beginTouchGesture(event.touches);
-        } else if (!touchGesture) {
-            beginTouchGesture(event.touches);
+        function flushMove(force = false) {
+            if (pendingMove && (force || now() - lastMoveAt >= 20)) {
+                options.send('mousemove', coordinates());
+                pendingMove = false;
+                lastMoveAt = now();
+            }
         }
-    }, { passive: false });
-    img.addEventListener('touchmove', event => {
-        event.preventDefault();
-        if (!touchGesture) return;
-        const points = Array.from(event.touches, touchPoint);
-        if (points.length >= 2) {
-            if (touchGesture.mode !== 'multi') beginTouchGesture(event.touches);
-            const mid = midpoint(points[0], points[1]);
-            const gap = distance(points[0], points[1]);
-            const pinchDelta = Math.abs(gap - touchGesture.startDistance);
-            if (pinchDelta > 8) {
-                touchGesture.zoomed = true;
-                touchGesture.moved = true;
-                const rect = remoteViewport.getBoundingClientRect();
-                const anchor = { x: mid.x - rect.left, y: mid.y - rect.top };
-                setZoom(touchGesture.startZoom * gap / Math.max(1, touchGesture.startDistance), anchor);
-            } else if (!touchGesture.zoomed) {
-                const dx = mid.x - touchGesture.last.x, dy = mid.y - touchGesture.last.y;
-                if (Math.abs(dx) + Math.abs(dy) > 3) touchGesture.moved = true;
-                if (zoomLevel > 1.01 && touchGesture.moved) {
-                    remoteViewport.scrollLeft -= dx;
-                    remoteViewport.scrollTop -= dy;
-                } else if (Math.abs(dy) >= 5) {
-                    touchScrollRemainder += -dy;
-                    if (Math.abs(touchScrollRemainder) >= 24) {
-                        const delta = Math.trunc(touchScrollRemainder / 24) * 120;
-                        touchScrollRemainder -= Math.trunc(touchScrollRemainder / 24) * 24;
-                        sendAction('scroll', { delta }, 'touch');
-                    }
+        function releaseDrag() {
+            if (!dragging) return;
+            flushMove(true);
+            options.send('mouseup', coordinates());
+            dragging = false;
+        }
+        function cancel(touches = []) {
+            flushMove(true);
+            releaseDrag();
+            gesture = null;
+            blocked = touches.length > 0;
+            scrollRemainder = 0;
+            lastTap = null;
+        }
+        function start(touches) {
+            if (touches.length > 2) { cancel(touches); return; }
+            if (blocked || !touches.length) return;
+            const points = Array.from(touches, point);
+            if (gesture?.mode === 'multi' && gesture.finishing) { cancel(touches); return; }
+            if (points.length === 1 && !gesture) {
+                const dragCandidate = !!lastTap && now() - lastTap.time <= 300 && distance(points[0], lastTap.point) <= 24;
+                gesture = { mode: 'single', last: points[0], travel: 0, moved: false, startedAt: now(), dragCandidate, dragOrigin: coordinates() };
+                lastTap = null;
+                paint(true);
+            } else if (points.length === 2 && gesture?.mode !== 'multi') {
+                flushMove(true);
+                releaseDrag();
+                const previous = gesture, mid = midpoint(...points);
+                gesture = {
+                    mode: 'multi', kind: 'pending', start: mid, last: mid, lastPoints: points,
+                    startGap: Math.max(1, distance(...points)), startZoom: options.getZoom(),
+                    travel: [0, 0], moved: !!previous?.moved,
+                    startedAt: previous?.startedAt ?? now(), finishing: false
+                };
+                scrollRemainder = 0;
+                lastTap = null;
+                paint();
+            }
+        }
+        function move(touches) {
+            if (touches.length > 2) { cancel(touches); return; }
+            if (!gesture || blocked) return;
+            const points = Array.from(touches, point);
+            if (points.length === 2 && gesture.mode !== 'multi') start(touches);
+            if (gesture.mode === 'multi' && gesture.finishing && points.length === 1) {
+                gesture.moved ||= distance(points[0], gesture.finishingPoint) > 8;
+                return;
+            }
+            if (gesture.mode === 'single' && points.length === 1) {
+                const current = points[0], dx = current.x - gesture.last.x, dy = current.y - gesture.last.y;
+                gesture.travel += Math.hypot(dx, dy);
+                gesture.moved ||= gesture.travel > 8;
+                gesture.last = current;
+                if (gesture.moved && gesture.dragCandidate && !dragging) {
+                    options.send('mousedown', gesture.dragOrigin);
+                    dragging = true;
+                    pendingMove = true;
+                }
+                const bounds = options.getBounds();
+                const next = {
+                    x: clamp(cursor.x + dx / Math.max(1, bounds.width)),
+                    y: clamp(cursor.y + dy / Math.max(1, bounds.height))
+                };
+                if (Number.isFinite(next.x) && Number.isFinite(next.y) && (next.x !== cursor.x || next.y !== cursor.y)) {
+                    cursor = next;
+                    pendingMove = true;
+                    paint(true);
+                    flushMove();
+                }
+                return;
+            }
+            if (gesture.mode !== 'multi' || points.length !== 2 || gesture.finishing) return;
+            const mid = midpoint(...points), gap = distance(...points);
+            const translation = distance(mid, gesture.start), pinch = Math.abs(gap - gesture.startGap);
+            for (let i = 0; i < 2; i++) gesture.travel[i] += distance(points[i], gesture.lastPoints[i]);
+            gesture.moved ||= Math.max(...gesture.travel) > 8;
+            scrollRemainder += mid.y - gesture.last.y;
+            if (gesture.kind === 'pending') {
+                if (pinch > Math.max(6, gesture.startGap * 0.04) && pinch > translation * 0.8) gesture.kind = 'pinch';
+                else if (translation > 8 && translation > pinch * 1.1) gesture.kind = 'scroll';
+            }
+            if (gesture.kind === 'pinch') {
+                gesture.moved = true;
+                scrollRemainder = 0;
+                options.zoom(gesture.startZoom * gap / gesture.startGap, mid);
+            } else if (gesture.kind === 'scroll') {
+                gesture.moved = true;
+                const notches = Math.trunc(scrollRemainder / 18);
+                if (notches) {
+                    options.send('scroll', { delta: Math.max(-12000, Math.min(12000, notches * 120)) });
+                    scrollRemainder -= notches * 18;
                 }
             }
-            touchGesture.last = mid;
-            return;
+            gesture.last = mid;
+            gesture.lastPoints = points;
         }
-        if (points.length === 1 && touchGesture.mode === 'single') {
-            const point = points[0];
-            const dx = point.x - touchGesture.last.x, dy = point.y - touchGesture.last.y;
-            if (Math.hypot(point.x - touchGesture.start.x, point.y - touchGesture.start.y) > 8) touchGesture.moved = true;
-            touchGesture.last = point;
-            if (touchGesture.moved && Date.now() - lastMoveTime >= 20) {
-                lastMoveTime = Date.now();
-                sendAction('mousemove', getCoords(point.x, point.y), 'touch');
+        function end(touches) {
+            if (touches.length) {
+                if (gesture?.mode === 'multi' && touches.length === 1) {
+                    gesture.finishing = true;
+                    gesture.finishingPoint = point(touches[0]);
+                }
+                return;
+            }
+            flushMove(true);
+            if (dragging) releaseDrag();
+            else if (gesture && !blocked && !gesture.moved && now() - gesture.startedAt <= 550) {
+                options.send('click', { ...coordinates(), button: gesture.mode === 'multi' ? 'right' : 'left' });
+                if (gesture.mode === 'single') lastTap = { time: now(), point: gesture.last };
+            }
+            gesture = null;
+            blocked = false;
+            scrollRemainder = 0;
+        }
+        function sync(coords) {
+            if (Number.isFinite(coords.x_percent) && Number.isFinite(coords.y_percent)) {
+                cursor = { x: clamp(coords.x_percent), y: clamp(coords.y_percent) };
+                pendingMove = false;
+                paint();
             }
         }
-    }, { passive: false });
-    img.addEventListener('touchend', event => {
+        return { start, move, end, cancel, sync, position: () => ({ ...cursor }) };
+    }
+    const desktopTouch = createDesktopTouchController({
+        send: (action, fields) => sendAction(action, fields, 'mouse'),
+        getBounds: () => img.getBoundingClientRect(),
+        getZoom: () => zoomLevel,
+        zoom: (value, point) => {
+            const rect = remoteViewport.getBoundingClientRect();
+            setZoom(value, { x: point.x - rect.left, y: point.y - rect.top });
+        },
+        paint: point => {
+            remoteCursor.style.left = `${point.x * 100}%`;
+            remoteCursor.style.top = `${point.y * 100}%`;
+            remoteCursor.style.visibility = 'visible';
+        },
+        follow: point => {
+            const rect = monitorBox.getBoundingClientRect(), viewport = remoteViewport.getBoundingClientRect();
+            const x = rect.left + rect.width * point.x, y = rect.top + rect.height * point.y;
+            const margin = Math.min(28, viewport.width / 4, viewport.height / 4);
+            if (x < viewport.left + margin) remoteViewport.scrollLeft += x - viewport.left - margin;
+            else if (x > viewport.right - margin) remoteViewport.scrollLeft += x - viewport.right + margin;
+            if (y < viewport.top + margin) remoteViewport.scrollTop += y - viewport.top - margin;
+            else if (y > viewport.bottom - margin) remoteViewport.scrollTop += y - viewport.bottom + margin;
+        }
+    });
+    const remoteCursor = document.createElement('span');
+    remoteCursor.id = 'remote-cursor';
+    remoteCursor.setAttribute('aria-hidden', 'true');
+    remoteCursor.style.cssText = 'position:absolute;left:50%;top:50%;width:17px;height:23px;z-index:20;pointer-events:none;visibility:hidden;transform:translate(-1px,-1px);filter:drop-shadow(1px 1px 2px #000) drop-shadow(-1px -1px 1px #000);';
+    const cursorArrow = document.createElement('span');
+    cursorArrow.style.cssText = 'display:block;width:100%;height:100%;background:#fff;clip-path:polygon(0 0,0 82%,24% 63%,46% 100%,62% 91%,40% 56%,76% 56%);';
+    remoteCursor.appendChild(cursorArrow);
+    const remoteCursorLayer = document.createElement('span');
+    remoteCursorLayer.id = 'remote-cursor-layer';
+    remoteCursorLayer.style.cssText = 'position:absolute;inset:0;overflow:hidden;z-index:20;pointer-events:none;';
+    remoteCursorLayer.appendChild(remoteCursor);
+    monitorBox.appendChild(remoteCursorLayer);
+    const isRemoteSurface = event => !event.target.closest('button, input, textarea, select, #rdp-settings-modal, #rdp-log-modal');
+    for (const [eventName, method] of [['touchstart', 'start'], ['touchmove', 'move'], ['touchend', 'end'], ['touchcancel', 'cancel']]) {
+        remoteViewport.addEventListener(eventName, event => {
+            if (!isRemoteSurface(event)) return;
+            event.preventDefault();
+            desktopTouch[method](event.touches);
+        }, { passive: false });
+    }
+    for (const eventName of ['blur', 'pagehide']) window.addEventListener(eventName, () => {
+        desktopTouch.cancel();
+        releaseNativePointer();
+    });
+    let wheelRemainder = 0;
+    remoteViewport.addEventListener('wheel', event => {
+        if (!isRemoteSurface(event)) return;
         event.preventDefault();
-        if (!touchGesture) return;
-        if (event.touches.length >= 2) return;
-        if (event.touches.length === 1 && touchGesture.mode === 'multi') {
-            ignoreRemainingTouch = true;
-            return;
-        }
-        const gesture = touchGesture;
-        touchGesture = null;
-        if (gesture.mode === 'multi') {
-            if (!gesture.moved && !gesture.zoomed && Date.now() - gesture.startedAt < 550) {
-                sendAction('click', { ...getCoords(gesture.last.x, gesture.last.y), button: 'left' }, 'touch');
+        const units = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? remoteViewport.clientHeight : 1;
+        const delta = Math.max(-2000, Math.min(2000, event.deltaY * units));
+        if (!Number.isFinite(delta)) return;
+        if (event.ctrlKey) {
+            wheelRemainder = 0;
+            const rect = remoteViewport.getBoundingClientRect();
+            setZoom(zoomLevel * Math.exp(-delta * 0.002), { x: event.clientX - rect.left, y: event.clientY - rect.top });
+        } else {
+            wheelRemainder += delta;
+            const notches = Math.trunc(wheelRemainder / 40);
+            if (notches) {
+                sendAction('scroll', { delta: -notches * 120 });
+                wheelRemainder -= notches * 40;
             }
-        } else if (!gesture.moved && Date.now() - gesture.startedAt < 650) {
-            sendAction('click', { ...getCoords(gesture.last.x, gesture.last.y), button: 'right' }, 'touch');
-        }
-        if (event.touches.length === 0) {
-            ignoreRemainingTouch = false;
-            touchScrollRemainder = 0;
         }
     }, { passive: false });
-    img.addEventListener('touchcancel', () => {
-        touchGesture = null;
-        ignoreRemainingTouch = true;
-        touchScrollRemainder = 0;
-    }, { passive: true });
-    img.addEventListener('wheel', e => {
-        e.preventDefault();
-        if (e.ctrlKey) {
-            setZoom(zoomLevel + (e.deltaY < 0 ? 0.15 : -0.15), { x: e.clientX - remoteViewport.getBoundingClientRect().left, y: e.clientY - remoteViewport.getBoundingClientRect().top });
-        } else sendAction('scroll', { delta: e.deltaY > 0 ? -120 : 120 });
-    }, { passive: false });
-    img.addEventListener('contextmenu', e => e.preventDefault());
+    remoteViewport.addEventListener('contextmenu', event => { if (isRemoteSurface(event)) event.preventDefault(); });
 
     function createDesktopInputBridge(input, send) {
         let composing = false, commitTimer = null, committed = '', skipLineInput = false, skipEmptyDelete = false;
@@ -1151,6 +1531,10 @@ window.WinMNGSettings?.registerTranslations({
             return true;
         }
         function keyName(key) { return keyNames[key] || key; }
+        function shortcutActive() { return Object.values(sticky).some(Boolean); }
+        function sendShortcut(text) {
+            for (const key of Array.from(text.normalize('NFC')).slice(0, 4096)) send('key', { key: keyName(key), ...flags() });
+        }
         function flush() {
             if (composing) return;
             const value = input.value.normalize('NFC');
@@ -1159,6 +1543,11 @@ window.WinMNGSettings?.registerTranslations({
             while (prefix < previous.length && prefix < current.length && previous[prefix] === current[prefix]) prefix++;
             for (let i = prefix; i < previous.length; i++) send('key', { key: 'Backspace' });
             const added = current.slice(prefix).join('');
+            if (shortcutActive()) {
+                if (added) sendShortcut(added);
+                clear();
+                return;
+            }
             if (added) {
                 let chunk = '', bytes = 0;
                 for (const character of added) {
@@ -1209,14 +1598,21 @@ window.WinMNGSettings?.registerTranslations({
             skipLineInput = skipEmptyDelete = false;
         }
         function setSticky(name, enabled) {
-            if (Object.hasOwn(sticky, name)) sticky[name] = !!enabled;
+            if (Object.hasOwn(sticky, name)) {
+                // End the previous text context before changing shortcut mode.
+                if (!composing) { flush(); clear(); }
+                sticky[name] = !!enabled;
+            }
+        }
+        function resetModifiers() {
+            for (const name of Object.keys(sticky)) { sticky[name] = false; held[name] = false; }
         }
         function press(key) {
             if (key === 'Enter') {
                 flush(); send('key', { key: 'Enter', ...flags() }); clear();
                 return;
             }
-            if (key === 'Backspace' && input.value) {
+            if (key === 'Backspace' && input.value && !Object.values(flags()).some(Boolean)) {
                 input.value = Array.from(input.value).slice(0, -1).join('');
                 flush();
                 return;
@@ -1234,6 +1630,11 @@ window.WinMNGSettings?.registerTranslations({
         });
         input.addEventListener('beforeinput', event => {
             if (composing || event.isComposing) return;
+            if (event.inputType === 'insertText' && event.data && shortcutActive() && event.cancelable) {
+                event.preventDefault();
+                flush(); clear(); sendShortcut(event.data);
+                return;
+            }
             if (event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') {
                 if (enterConsumedComposition) {
                     if (event.cancelable) event.preventDefault();
@@ -1246,7 +1647,7 @@ window.WinMNGSettings?.registerTranslations({
             }
             if (event.inputType === 'deleteContentBackward' && !input.value) {
                 if (event.cancelable) event.preventDefault();
-                if (!skipEmptyDelete) send('key', { key: 'Backspace' });
+                if (!skipEmptyDelete) send('key', { key: 'Backspace', ...flags() });
                 skipEmptyDelete = true;
                 setTimeout(() => { skipEmptyDelete = false; }, 0);
             }
@@ -1266,28 +1667,81 @@ window.WinMNGSettings?.registerTranslations({
             flush();
         });
         input.addEventListener('keyup', keyup);
-        return { keydown, keyup, clear, press, setSticky, flags, updateModifier };
+        return { keydown, keyup, clear, press, setSticky, resetModifiers, flags, updateModifier };
     }
     const desktopInput = createDesktopInputBridge(hiddenInput, sendAction);
     const remoteKeybar = document.getElementById('remote-keybar');
+    function resetRemoteModifiers() {
+        desktopInput.resetModifiers();
+        remoteKeybar.querySelectorAll('[data-remote-modifier]').forEach(button => {
+            desktopInput.setSticky(button.dataset.remoteModifier, false);
+            button.setAttribute('aria-pressed', 'false');
+            button.classList.remove('active');
+        });
+    }
     remoteKeybar.querySelectorAll('[data-remote-modifier]').forEach(button => {
         button.addEventListener('pointerdown', event => event.preventDefault());
         button.addEventListener('click', () => {
-            const name = button.dataset.remoteModifier;
             const active = button.getAttribute('aria-pressed') !== 'true';
-            desktopInput.setSticky(name, active);
+            desktopInput.setSticky(button.dataset.remoteModifier, active);
             button.setAttribute('aria-pressed', String(active));
             button.classList.toggle('active', active);
-            if (keyboardOpen) hiddenInput.focus();
         });
     });
+    let stopRemoteKeyRepeat = () => {};
     remoteKeybar.querySelectorAll('[data-remote-key]').forEach(button => {
-        button.addEventListener('pointerdown', event => event.preventDefault());
-        button.addEventListener('click', () => {
-            desktopInput.press(button.dataset.remoteKey);
-            if (keyboardOpen) hiddenInput.focus();
+        let pointer = null, timer = null, repeated = false, origin = null;
+        const key = button.dataset.remoteKey;
+        const repeatable = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Backspace', 'Delete', 'Home', 'End', 'PageUp', 'PageDown'].includes(key);
+        function stop() {
+            if (timer !== null) clearTimeout(timer);
+            timer = pointer = null;
+            button.classList.remove('pressing');
+        }
+        button.addEventListener('pointerdown', event => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            stopRemoteKeyRepeat(); stopRemoteKeyRepeat = stop;
+            pointer = event.pointerId; origin = { x: event.clientX, y: event.clientY }; repeated = false;
+            button.classList.add('pressing');
+            button.setPointerCapture?.(pointer);
+            if (repeatable) timer = setTimeout(function repeat() {
+                repeated = true; desktopInput.press(key); timer = setTimeout(repeat, 70);
+            }, 400);
         });
+        button.addEventListener('pointermove', event => {
+            if (event.pointerId === pointer && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 10) stop();
+        });
+        button.addEventListener('pointerup', event => {
+            if (event.pointerId !== pointer) return;
+            event.preventDefault();
+            if (!repeated) desktopInput.press(key);
+            stop();
+        });
+        button.addEventListener('pointercancel', stop);
+        button.addEventListener('lostpointercapture', stop);
+        button.addEventListener('click', event => {
+            // Assistive technology and hardware activation have no pointer event.
+            if (event.detail === 0) desktopInput.press(key);
+        });
+        button.addEventListener('contextmenu', event => event.preventDefault());
     });
+    window.addEventListener('blur', () => { stopRemoteKeyRepeat(); resetRemoteModifiers(); });
+    window.addEventListener('pagehide', () => { stopRemoteKeyRepeat(); resetRemoteModifiers(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) { stopRemoteKeyRepeat(); resetRemoteModifiers(); } });
+    const showKeybar = document.getElementById('setting-show-keybar');
+    try { showKeybar.checked = localStorage.getItem('rdp_show_keybar') !== 'false'; } catch (_) {}
+    function applyKeybarVisibility() {
+        stopRemoteKeyRepeat();
+        remoteKeybar.hidden = !showKeybar.checked;
+        if (remoteKeybar.hidden) resetRemoteModifiers();
+        scheduleRemoteLayout();
+    }
+    showKeybar.addEventListener('change', () => {
+        try { localStorage.setItem('rdp_show_keybar', String(showKeybar.checked)); } catch (_) {}
+        applyKeybarVisibility();
+    });
+    applyKeybarVisibility();
     document.addEventListener('keydown', event => {
         if (document.getElementById('rdp-log-modal').style.display !== 'none' || document.getElementById('rdp-settings-modal').style.display !== 'none') return;
         if (document.activeElement === hiddenInput) { desktopInput.keydown(event); return; }
@@ -1307,33 +1761,6 @@ window.WinMNGSettings?.registerTranslations({
         sendAction('key', { key: event.key === 'Enter' ? 'Enter' : (event.key === ' ' ? 'space' : event.key), ...modifiers });
     });
     document.addEventListener('keyup', event => desktopInput.keyup(event));
-
-    const toolbar = document.getElementById('floating-toolbar');
-    const dragHandle = document.getElementById('drag-handle');
-    let isDraggingTB = false, dragTBX = 0, dragTBY = 0;
-
-    toolbar.addEventListener('pointerdown', e => e.stopPropagation());
-
-    dragHandle.addEventListener('pointerdown', e => {
-        isDraggingTB = true;
-        dragHandle.setPointerCapture(e.pointerId); e.preventDefault();
-        const tbR = toolbar.getBoundingClientRect(), pR = monitorBox.getBoundingClientRect();
-        toolbar.style.right = 'auto'; toolbar.style.left = (tbR.left - pR.left) + 'px'; toolbar.style.top = (tbR.top - pR.top) + 'px';
-        dragTBX = e.clientX - parseFloat(toolbar.style.left); dragTBY = e.clientY - parseFloat(toolbar.style.top);
-    });
-
-    dragHandle.addEventListener('pointermove', e => {
-        if (!isDraggingTB) return;
-        let nL = e.clientX - dragTBX, nT = e.clientY - dragTBY;
-        const pR = monitorBox.getBoundingClientRect(), tR = toolbar.getBoundingClientRect();
-        nL = Math.max(0, Math.min(nL, pR.width - tR.width)); nT = Math.max(0, Math.min(nT, pR.height - tR.height));
-        toolbar.style.left = `${nL}px`; toolbar.style.top = `${nT}px`;
-    });
-
-    dragHandle.addEventListener('pointerup', e => {
-        isDraggingTB = false;
-        dragHandle.releasePointerCapture(e.pointerId);
-    });
 
     function toggleFullScreen() {
         const doc = window.document;
@@ -1412,116 +1839,203 @@ window.WinMNGSettings?.registerTranslations({
     }
     function toggleTutorialModal() {
         const modal = document.getElementById('tutorial-modal');
+        document.getElementById('monitor-wrapper').appendChild(modal);
         modal.style.display = (modal.style.display === "block") ? "none" : "block";
     }
 
-    const keyboardBtn = document.getElementById('keyboard-btn');
-    let keyboardOpen = false;
-    let lastKBToggleTime = 0;
-
-    let kbOpenedAt = 0; // Timestamp when keyboard was opened
-
-    function openKeyboard() {
-        keyboardOpen = true;
-        kbOpenedAt = Date.now();
-        hiddenInput.removeAttribute('readonly');
-        if (document.fullscreenElement && hiddenInput.parentNode !== document.fullscreenElement) {
-            document.fullscreenElement.appendChild(hiddenInput);
+    function createRemoteKeyboardController(input, button, viewport = window.visualViewport) {
+        let requested = false, visible = false, confirmed = false, openedAt = 0;
+        let baseline = viewport?.height || window.innerHeight;
+        let width = viewport?.width || window.innerWidth, scale = viewport?.scale || 1;
+        const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
+        function paint() { button.setAttribute('aria-pressed', String(requested)); }
+        function close() {
+            requested = visible = confirmed = false;
+            input.setAttribute('readonly', 'readonly');
+            input.blur(); paint();
         }
-        hiddenInput.focus({ preventScroll: true });
-        keyboardBtn.style.backgroundColor = '#dc3545'; // Red = active
-        keyboardBtn.innerHTML = '<i class="fas fa-keyboard"></i>';
-    }
-
-    function closeKeyboard() {
-        keyboardOpen = false;
-        hiddenInput.setAttribute('readonly', 'readonly');
-        hiddenInput.blur();
-        keyboardBtn.style.backgroundColor = '#28a745'; // Green = inactive
-        keyboardBtn.innerHTML = '<i class="fas fa-keyboard"></i>';
-    }
-
-    function toggleKeyboard(e) {
-        e.stopPropagation();
-        e.preventDefault();
-        // Debounce: on mobile, touchend + synthetic click both fire — ignore the second
-        const now = Date.now();
-        if (now - lastKBToggleTime < 300) return;
-        lastKBToggleTime = now;
-
-        if (keyboardOpen) {
-            closeKeyboard();
-        } else {
-            openKeyboard();
-        }
-    }
-
-    keyboardBtn.addEventListener('click', toggleKeyboard);
-    keyboardBtn.addEventListener('touchend', (e) => {
-        e.preventDefault();
-        toggleKeyboard(e);
-    });
-
-    // Detect mobile keyboard dismissal via viewport resize
-    // Grace period: ignore resize events for 1s after opening (keyboard animation causes bounces)
-    if (window.visualViewport) {
-        let lastVPHeight = window.visualViewport.height;
-        window.visualViewport.addEventListener('resize', () => {
-            const newHeight = window.visualViewport.height;
-            // Only detect close if keyboard has been open for at least 1 second
-            if (keyboardOpen && (Date.now() - kbOpenedAt > 1000) && newHeight > lastVPHeight + 50) {
-                closeKeyboard();
+        function sync() {
+            if (!viewport) return;
+            const resized = Math.abs(viewport.width - width) > 40 || Math.abs((viewport.scale || 1) - scale) > 0.05;
+            if (resized) {
+                baseline = Math.max(viewport.height, window.innerHeight / (viewport.scale || 1));
+                visible = false;
             }
-            lastVPHeight = newHeight;
-        });
+            width = viewport.width; scale = viewport.scale || 1;
+            baseline = Math.max(baseline, viewport.height);
+            const overlay = navigator.virtualKeyboard?.boundingRect?.height > 0;
+            const reduced = overlay || (baseline - viewport.height > 100 && viewport.height < baseline * 0.82);
+            // A restored viewport after an observed keyboard means Android Back
+            // dismissed it, even on browsers which keep the textarea focused.
+            if (requested && visible && !reduced && !resized) { close(); return; }
+            visible = requested && reduced;
+            if (visible) confirmed = true;
+        }
+        function open() {
+            // Re-focus synchronously inside the user's gesture. An already
+            // focused textarea may otherwise fail to reopen an OS-dismissed IME.
+            if (document.activeElement === input) input.blur();
+            requested = true; openedAt = Date.now();
+            input.removeAttribute('readonly');
+            input.inputMode = 'text';
+            input.focus({ preventScroll: true });
+            try { navigator.virtualKeyboard?.show(); } catch (_) {}
+            paint(); sync();
+        }
+        function toggle(event) {
+            event?.preventDefault(); event?.stopPropagation();
+            if (requested && document.activeElement === input && !(coarse() && !confirmed && !visible && Date.now() - openedAt > 750)) close();
+            else open();
+        }
+        button.addEventListener('pointerdown', event => event.preventDefault());
+        // One trusted click path works for touch, mouse and accessibility;
+        // a separate touchend handler used to toggle twice or lose activation.
+        button.addEventListener('click', toggle);
+        input.addEventListener('blur', () => { requested = visible = confirmed = false; paint(); });
+        viewport?.addEventListener('resize', sync);
+        navigator.virtualKeyboard?.addEventListener('geometrychange', sync);
+        paint();
+        return { open, close, toggle, sync, isOpen: () => requested };
     }
-
-    img.addEventListener('pointerdown', (e) => {
-        if (!keyboardOpen && e.pointerType === 'touch') {
+    const keyboardBtn = document.getElementById('keyboard-btn');
+    const remoteKeyboard = createRemoteKeyboardController(hiddenInput, keyboardBtn);
+    img.addEventListener('pointerdown', event => {
+        if (!remoteKeyboard.isOpen() && event.pointerType === 'touch') {
             hiddenInput.blur();
-        } else if (e.pointerType !== 'touch' && !window.matchMedia?.('(pointer: coarse)').matches) {
-            // Desktop IMEs need a real editable target. Focusing the hidden
-            // textarea preserves composition and dead keys on hardware input.
+        } else if (event.pointerType !== 'touch' && !window.matchMedia?.('(pointer: coarse)').matches) {
             hiddenInput.removeAttribute('readonly');
             hiddenInput.focus({ preventScroll: true });
         }
     }, true);
 
-
     // ─── Clipboard Sync ──────────────────────────────────────────────────
     let clipC2S = false;
     let clipS2C = false;
-    let clipS2CTimer = null;
-    let lastServerClip = '';
+
+    function createDesktopClipboardSync(options) {
+        let timer = null, active = null, pendingWrite = null, stopped = false;
+        let generation = 0, targetKey = '', unavailable = false, browserBlocked = false;
+        let delay = 1500, lastServerClip = null;
+        const selectedTarget = () => {
+            const config = options.config();
+            return { monitor: config.monitor, session_id: config.session_id ?? null, desktop_session: config.desktop_session ?? null };
+        };
+        const ready = () => !stopped && options.ready();
+        function cancelTimer() { if (timer !== null) clearTimeout(timer); timer = null; }
+        function schedule(wait = delay) {
+            cancelTimer();
+            if (!ready() || unavailable || browserBlocked || !options.receive()) return;
+            if (!options.canWrite()) { options.status('Clipboard sync needs HTTPS or localhost.'); return; }
+            timer = setTimeout(() => { timer = null; run(); }, wait);
+        }
+        function unsupported(message) {
+            unavailable = true; pendingWrite = null;
+            options.status(message || 'Clipboard unavailable for this desktop.');
+        }
+        async function run() {
+            if (active || !ready() || unavailable) return;
+            const write = pendingWrite;
+            if (!write && (!options.receive() || browserBlocked || !options.canWrite())) return;
+            pendingWrite = null;
+            cancelTimer();
+            const currentGeneration = generation, target = write?.target || selectedTarget();
+            const controller = new AbortController();
+            active = controller;
+            const timeout = setTimeout(() => controller.abort(), 5000);
+            try {
+                const query = new URLSearchParams();
+                for (const [key, value] of Object.entries(target)) if (value !== null) query.set(key, String(value));
+                const response = await options.fetch('/api/clipboard' + (write ? '' : '?' + query), {
+                    credentials: 'same-origin', signal: controller.signal,
+                    ...(write ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...target, text: write.text }) } : {})
+                });
+                if (generation !== currentGeneration || stopped) return;
+                if (response.redirected || [401, 403, 404, 501].includes(response.status)) {
+                    unsupported(); return;
+                }
+                const value = await response.json();
+                if (generation !== currentGeneration || stopped) return;
+                if (value.available === false) {
+                    unsupported(value.error); return;
+                }
+                if (!response.ok) throw new Error(value.error || response.statusText);
+                delay = 1500;
+                if (!write && typeof value.text === 'string' && value.text !== lastServerClip) {
+                    try {
+                        await options.writeText(value.text);
+                        if (generation === currentGeneration) lastServerClip = value.text;
+                    } catch (_) {
+                        if (generation === currentGeneration) {
+                            browserBlocked = true;
+                            options.status('Allow browser clipboard access to receive remote text.');
+                        }
+                    }
+                }
+            } catch (_) {
+                if (generation === currentGeneration && !stopped) delay = Math.min(30000, delay * 2);
+            } finally {
+                clearTimeout(timeout);
+                active = null;
+                if (pendingWrite && ready() && !unavailable) run();
+                else schedule();
+            }
+        }
+        function refresh(retry = false) {
+            const key = JSON.stringify(selectedTarget());
+            if (retry || key !== targetKey) {
+                generation++; targetKey = key;
+                unavailable = browserBlocked = false; lastServerClip = null; delay = 1500;
+                pendingWrite = null;
+                options.status('');
+                if (active) active.abort();
+            }
+            if (!ready() && active) { generation++; active.abort(); pendingWrite = null; }
+            schedule();
+        }
+        function write(text) {
+            if (!ready() || !options.send() || unavailable || typeof text !== 'string' || new Blob([text]).size > 4194304) return;
+            // Keep only the most recent local clipboard while one request is
+            // pending. Clipboard changes must never build an unbounded queue.
+            pendingWrite = { text, target: selectedTarget() };
+            run();
+        }
+        function stop() {
+            stopped = true; generation++; pendingWrite = null; cancelTimer();
+            if (active) active.abort();
+        }
+        return { refresh, write, stop };
+    }
+
+    const clipboardSync = createDesktopClipboardSync({
+        config: getCurrentCfg,
+        ready: () => !leavingRemote && document.visibilityState !== 'hidden' && document.hasFocus()
+            && document.getElementById('setting-monitor').options.length > 0,
+        receive: () => clipS2C,
+        send: () => clipC2S,
+        canWrite: () => typeof navigator.clipboard?.writeText === 'function',
+        fetch: (...args) => fetch(...args),
+        writeText: text => navigator.clipboard.writeText(text),
+        status: message => { document.getElementById('rdp-clipboard-status').textContent = message ? remoteText(message) : ''; }
+    });
 
     function onClipSettingChange() {
         clipC2S = document.getElementById('setting-clip-c2s').checked;
         clipS2C = document.getElementById('setting-clip-s2c').checked;
         saveRDPConfig();
-        startClipS2C();
+        startClipS2C(true);
     }
 
-    function startClipS2C() {
-        if (clipS2CTimer) { clearInterval(clipS2CTimer); clipS2CTimer = null; }
-        if (!clipS2C) return;
-        clipS2CTimer = setInterval(async () => {
-            try {
-                const r = await fetch('/api/clipboard');
-                const d = await r.json();
-                if (d.text && d.text !== lastServerClip) {
-                    lastServerClip = d.text;
-                    try { await navigator.clipboard.writeText(d.text); } catch (e) { }
-                }
-            } catch (e) { }
-        }, 1500);
-    }
+    function startClipS2C(retry = false) { clipboardSync.refresh(retry); }
+    document.addEventListener('visibilitychange', () => startClipS2C());
+    window.addEventListener('focus', () => startClipS2C(true));
+    window.addEventListener('blur', () => startClipS2C());
 
     document.addEventListener('paste', (e) => {
         if (document.getElementById('rdp-log-modal').style.display !== 'none' || document.getElementById('rdp-settings-modal').style.display !== 'none') return;
         if (!clipC2S) return;
         const text = e.clipboardData?.getData('text/plain') || '';
         if (!text) return;
-        fetch('/api/clipboard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+        clipboardSync.write(text);
     });
 
     document.addEventListener('copy', () => {
@@ -1530,7 +2044,7 @@ window.WinMNGSettings?.registerTranslations({
         setTimeout(async () => {
             try {
                 const text = await navigator.clipboard.readText();
-                if (text) fetch('/api/clipboard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+                if (text) clipboardSync.write(text);
             } catch (e) { }
         }, 50);
     });
@@ -1547,8 +2061,10 @@ window.WinMNGSettings?.registerTranslations({
         rdpRunning = false;
         rdpSwitchToken++;
         closeStartupLog();
+        if (stopDesktopRenderer) stopDesktopRenderer();
+        clearDesktopInputSocket(wsConn);
         if (wsConn) wsConn.close();
-        if (clipS2CTimer) clearInterval(clipS2CTimer);
+        clipboardSync.stop();
         stopAudio();
     });
     startClipS2C();

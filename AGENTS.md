@@ -40,6 +40,11 @@
 - Yêu cầu mới nhất (2026-12-09): cài công cụ Rust, build và chạy cục bộ sau
   khi sửa. Yêu cầu này thay thế hạn chế không compile/test cục bộ trước đây;
   dùng dữ liệu tạm khi kiểm tra và không đổi dữ liệu thật.
+- Yêu cầu mới nhất (2026-12-11): sửa code hoặc client xong phải tự kiểm tra,
+  build release và chạy ngay bản vừa sửa, không chờ người dùng nhắc hoặc hỏi
+  xác nhận. Nếu server của lượt làm việc đang chạy bản cũ, khởi động lại bằng
+  binary mới với cùng thư mục dữ liệu tạm; xác nhận HTTP hoạt động rồi báo URL.
+  Chỉ coi công việc hoàn tất khi bản mới đã chạy thành công, không chỉ build.
 
 ## Quy trình làm việc
 

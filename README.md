@@ -39,6 +39,11 @@ Khi chạy với thư mục dữ liệu mới, server tự tạo `config.json` n
   "relay_port": 8766,
   "server": null,
   "terminal_home": null,
+  "http": {
+    "protocol": "http",
+    "cert_path": null,
+    "key_path": null
+  },
   "remote_desktop": {
     "backend": "auto",
     "default_xstartup": "xterm",
@@ -62,18 +67,47 @@ thư mục khởi đầu cho PTY; mặc định `~`. Với địa chỉ/port,
 `--server` ưu tiên hơn trường `server`; `relay_port` dùng ở chế độ `--relay`.
 Chỉnh file rồi khởi động lại server để áp dụng.
 
+**Settings → HTTP / HTTPS** chọn giao thức server và đường dẫn certificate,
+private key dạng PEM. Đường dẫn tương đối tính từ thư mục dữ liệu `--root`.
+HTTPS yêu cầu certificate và key khớp nhau; Settings kiểm tra trước khi lưu,
+không gửi nội dung private key ra trình duyệt. Khởi động lại để đổi listener;
+các phiên WebSocket dùng WSS khi mở trang qua HTTPS. Relay cũng đọc mục `http`
+này trong cấu hình riêng của nó. Có thể ghi đè bằng `--protocol http|https`,
+`--tls-cert PATH`, `--tls-key PATH`. Dùng certificate có chuỗi tin cậy phù hợp
+với trình duyệt và máy kết nối tới relay.
+
 `remote_desktop` chọn backend capture (`auto`, `x11`, `wayland`, `gpu`,
 `windows`); bàn phím, chuột và clipboard dùng cùng phiên/backend capture.
 FPS, JPEG quality và scale được giới hạn khi đọc cấu hình. `allow_input`
 mặc định là `false`. Chỉnh capture, input và chất lượng trong hộp bánh răng
 ngay trong tab **Remote desktop**; trang **Settings** chung chỉ đặt lệnh
 `default_xstartup`. Các tùy chọn này được lưu vào `config.json`.
+
+Trên điện thoại, vùng Remote hoạt động như bàn rê chuột: kéo một ngón để rê,
+chạm một ngón để click trái, chạm hai ngón để click phải, kéo hai ngón
+lên/xuống để cuộn. Chụm/tách hai ngón để thu phóng; thanh dưới có thanh chỉnh
+zoom và **Fit**. Trên máy tính, **Ctrl + lăn chuột** thu phóng tại con trỏ.
+Chạm hai lần rồi giữ và kéo để kéo thả bằng chuột trái.
+
+Thanh điều khiển dưới vùng Remote có hai hàng nhỏ: Settings/Audio/Keyboard/
+Zoom/Fullscreen và hàng phím tắt Esc, Ctrl, Alt, Del, điều hướng. Cuộn ngang
+hàng phím để dùng Tab, Shift, Enter, Backspace, Home/End và PgUp/PgDn.
+Ctrl/Alt/Shift giữ trạng thái tới lần bấm tiếp theo để ghép với phím khác;
+phím điều hướng, Delete và Backspace hỗ trợ nhấn giữ. Các nút điều khiển
+không tự mở/đóng bàn phím ảo. Nút Keyboard điều khiển bàn phím; khung Remote
+co lại để giữ cả hai hàng phía trên bàn phím. Trong Settings của Remote,
+**Show shortcut keys** bật/tắt riêng hàng phím dưới và lưu trên trình duyệt.
+
 `relay.token` là token đăng ký tùy chọn dùng chung giữa relay và agent;
 không đưa token thật vào Git.
 
 Trong hộp cài đặt của Remote desktop, chọn **X11** hoặc **Wayland**, nhập
 lệnh startup và bấm **Create session** để tạo màn hình mới. X11 cần `Xvfb`
 và `ffmpeg`; Wayland cần `sway` (backend headless wlroots) và `grim`.
+Chuột, bàn phím và clipboard X11 dùng giao thức X11/XTEST trực tiếp bằng Rust,
+không cần `xdotool` hoặc `xclip`. Server X11 phải bật extension XTEST và cho
+phép tài khoản chạy manager truy cập display/Xauthority. Wayland vẫn tuân theo
+quyền của compositor và các công cụ `wtype`, `wl-copy`/`wl-paste` khi có.
 Lệnh startup phải giữ ứng dụng/desktop chạy, ví dụ `exec xterm` cho X11
 hoặc `exec foot` cho Wayland khi đã cài ứng dụng tương ứng. Phiên tạo thành
 công xuất hiện trong danh sách màn hình. **Open log** mở hộp realtime giữ
@@ -109,7 +143,7 @@ Một binary phục vụ cả manager và relay:
 # Máy chủ public, mặc định port 8766 trong chế độ relay:
 ./target/release/winmng --relay
 # Máy được quản lý:
-./target/release/winmng --port 8081 --server https://relay.example.com
+./target/release/winmng --outbound-only --server https://relay.example.com
 ```
 
 Mở `/` trên relay để xem danh sách; truy cập `/winmng/<id>/web/` để đăng nhập
@@ -118,11 +152,39 @@ là `<thư mục dữ liệu>/svtwinmng/svtwinmng_state.json`; `--state-file` ho
 `SVTWINMNG_STATE` đổi đường dẫn. Dùng `--root /path/to/fmngweb` hoặc
 `--state-file /path/to/old/svtwinmng_state.json` để tiếp tục đọc trạng thái cũ.
 
+Máy được quản lý chỉ cần kết nối ra relay, không cần mở port/router/NAT.
+`--outbound-only` chỉ tạo endpoint loopback riêng để relay chuyển tiếp; web
+relay hiển thị máy ONLINE và nút **Connect**. Bấm Connect, đăng nhập bằng mật
+khẩu của máy đó rồi mở **Remote desktop**. Mỗi máy giữ ID, dữ liệu và cookie
+đăng nhập riêng. Nếu muốn đồng thời truy cập manager trực tiếp trong LAN,
+bỏ `--outbound-only` và đặt host/port như bình thường.
+
+Ví dụ relay HTTPS với certificate đã có (đường dẫn chỉ là ví dụ):
+
+```sh
+./winmng --root /path/to/relay-data --relay --protocol https \
+  --tls-cert /path/to/fullchain.pem --tls-key /path/to/privkey.pem
+./winmng --root /path/to/client-data --setpass 'mat-khau-may-khach'
+./winmng --root /path/to/client-data --outbound-only --server https://relay.example.com:8766
+```
+
+Để dùng HTTP, chạy relay mặc định và dùng URL `http://...` ở `--server`.
+Nếu đặt `relay.token` hoặc `WINMNG_RELAY_TOKEN`, hai máy dùng cùng token đăng
+ký. Token này độc lập với mật khẩu đăng nhập manager.
+Với CA riêng, đặt `WINMNG_RELAY_CA_CERT=/path/to/ca.pem` trên máy khách để
+tin CA của relay; vẫn kiểm tra hostname và chuỗi certificate. Nếu không đặt,
+máy khách dùng bộ CA công khai mặc định. Trình duyệt cũng cần tin CA tương ứng.
+
 Hai đầu Rust truyền HTTP theo từng chunk có giới hạn bộ đệm. Giao thức relay
 cũ vẫn được hỗ trợ với giới hạn 16 MiB mỗi request/response, tối đa hai request
 đồng thời. Cookie đăng nhập được chuyển qua cả HTTP lẫn WebSocket và giới hạn
 theo từng client. WebSocket có xác thực cần dùng relay Rust mới ở cả hai đầu.
 Chuyển tiếp hỗ trợ địa chỉ bind IPv4, IPv6 và LAN cụ thể.
+Hai đầu mới tự thương lượng truyền frame WebSocket nhị phân trực tiếp để
+giảm encode/base64; vẫn nhận giao thức cũ. Desktop gửi input theo thứ tự trên
+WebSocket và xác nhận từng lệnh, HTTP vẫn được hỗ trợ. Xác nhận frame giúp
+stream không tích lũy ảnh cũ khi đường truyền chậm; clipboard ngừng hỏi khi
+không được hỗ trợ, tab ẩn hoặc không có quyền trình duyệt.
 
 ## Bộ nhớ và hiệu năng
 
@@ -164,10 +226,30 @@ tải executable phù hợp theo hệ điều hành/kiến trúc vào thư mục
 với tham số do manifest chỉ định. Không có module mẫu hay nút start/stop chung;
 giao diện hành động do từng manifest quyết định.
 
+Trong **App Modules**, tab **Install package** nhận manifest `.json` hoặc
+gói `.zip` tối đa 128 MiB. ZIP chứa `manifest.json` ở gốc hoặc trong một thư
+mục bao ngoài, cùng HTML/file phụ/binary. Manifest chỉ có HTML hoặc hành động
+không cần `entry`; nếu khai báo `entry` thì file đó phải tồn tại trong gói.
+Mở module để dùng các tab **Overview**, **Files**, **Output**, **Update ZIP**.
+Danh sách module có tìm kiếm và lọc trạng thái; trang Files có phân trang.
+
+Để cập nhật, chọn ZIP trong **Update ZIP** của module có cùng ID. Bản cập
+nhật thay file có trong gói, giữ nguyên `module_config.json`, file hiện có
+trong `data/` và các file cũ không có trong gói mới. Nên đặt dữ liệu lâu dài
+trong `data/`. Module đang chạy cần được dừng bằng hành động do manifest
+cung cấp trước khi cập nhật; hệ thống không tự dừng tiến trình. Gói lỗi
+không thay đổi module đang cài; thao tác đang bận trả lỗi ngay để thử lại.
+Module có symlink/file đặc biệt được từ chối cập nhật và giữ nguyên dữ liệu.
+
 Lỗi khởi động và lỗi nghiêm trọng được in ra terminal và ghi vào
 `~/.winmng/winmng.log`; log cũ được xoá khi khởi động.
 
 ## Giao diện và Settings
+
+Thanh tab bên trên cho phép chuyển nhanh giữa các mục và đánh dấu mục đang
+mở. Các thư viện biểu đồ, icon, terminal và trình soạn thảo được nhúng cùng
+binary; giao diện chính không cần truy cập CDN. File Manager giới hạn 200
+hàng mỗi trang, giữ lựa chọn giữa các trang; upload tối đa ba file đồng thời.
 
 Giao diện mặc định dùng tiếng Anh. Mở **Settings** trong menu chính hoặc biểu
 tượng bánh răng để chọn English/Tiếng Việt, giao diện sáng/tối, cỡ chữ terminal
@@ -236,6 +318,14 @@ node --test tests/*.test.cjs
 node tests/browser_smoke.cjs ./target/release/winmng
 # Kiểm tra binary độc lập, thư mục home mới và dữ liệu giữ qua restart:
 node tests/standalone_smoke.cjs ./target/release/winmng
+# HTTPS và tunnel hai máy bằng dữ liệu tạm (HTTPS smoke cần openssl):
+node tests/https_smoke.cjs ./target/release/winmng
+node tests/relay_smoke.cjs ./target/release/winmng
+RELAY_SMOKE_TLS_RELAY=1 node tests/relay_smoke.cjs ./target/release/winmng
+# Linux: Xvfb/ffmpeg/xmessage, cc và Xlib headers cho fixture kiểm chứng:
+node tests/native_remote_smoke.cjs ./target/release/winmng
+NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs ./target/release/winmng
+CHROMIUM=google-chrome node tests/relay_browser_smoke.cjs ./target/release/winmng
 cargo clean
 ```
 

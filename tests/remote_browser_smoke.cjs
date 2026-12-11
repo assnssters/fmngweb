@@ -1,0 +1,264 @@
+// Native release + real Chromium gestures; all data and input stay isolated.
+// CHROMIUM=google-chrome node tests/remote_browser_smoke.cjs ./winmng
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function until(check, label, timeout = 20000) {
+    const deadline = Date.now() + timeout;
+    let lastError;
+    while (Date.now() < deadline) {
+        try { const result = await check(); if (result) return result; }
+        catch (error) { lastError = error; }
+        await pause(50);
+    }
+    throw new Error(`Timed out: ${label}${lastError ? ` (${lastError.message})` : ''}`);
+}
+async function stop(child) {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    child.kill('SIGTERM');
+    await until(() => child.exitCode !== null || child.signalCode !== null, 'process shutdown', 5000)
+        .catch(() => child.kill('SIGKILL'));
+}
+async function main() {
+    assert.ok(process.argv[2], 'provide a freshly built binary path');
+    const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-remote-browser-'));
+    let server, chrome, socket;
+    try {
+        const home = path.join(temporary, 'home'), isolated = path.join(temporary, 'bin');
+        await fs.mkdir(home);
+        await fs.mkdir(isolated);
+        const binary = path.join(isolated, process.platform === 'win32' ? 'winmng.exe' : 'winmng');
+        await fs.copyFile(path.resolve(process.argv[2]), binary);
+        await fs.chmod(binary, 0o755);
+        const env = { ...process.env, HOME: home, USERPROFILE: home };
+        const setup = spawn(binary, ['--setpass', 'remote-smoke-password'], { cwd: isolated, env, stdio: 'ignore' });
+        assert.equal((await once(setup, 'exit'))[0], 0, 'isolated password setup');
+        let output = '';
+        server = spawn(binary, ['--host', '127.0.0.1', '--port', '0'], { cwd: isolated, env, stdio: 'pipe' });
+        server.stdout.on('data', data => { output += data; });
+        server.stderr.on('data', data => { output += data; });
+        const base = await until(() => output.match(/listening on (http:\/\/[^\s]+)/)?.[1], 'server listen');
+        chrome = spawn(process.env.CHROMIUM || 'google-chrome', [
+            '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
+            '--disable-dev-shm-usage', '--remote-debugging-port=0',
+            `--user-data-dir=${path.join(temporary, 'profile')}`, 'about:blank'
+        ], { stdio: ['ignore', 'ignore', 'pipe'] });
+        let chromeOutput = '';
+        chrome.stderr.on('data', data => { chromeOutput += data; });
+        const browserUrl = await until(() => chromeOutput.match(/DevTools listening on (ws:\/\/[^\s]+)/)?.[1], 'Chromium debugger');
+        const browserHttp = browserUrl.replace(/^ws:/, 'http:').split('/devtools/')[0];
+        const target = await (await fetch(browserHttp + '/json/new?about:blank', { method: 'PUT' })).json();
+        socket = new WebSocket(target.webSocketDebuggerUrl);
+        await once(socket, 'open');
+        let nextId = 0;
+        const pending = new Map(), errors = [];
+        function call(method, params = {}) {
+            const id = ++nextId;
+            return new Promise((resolve, reject) => {
+                const timer = setTimeout(() => { pending.delete(id); reject(new Error('CDP timeout: ' + method)); }, 20000);
+                pending.set(id, {
+                    resolve(value) { clearTimeout(timer); resolve(value); },
+                    reject(error) { clearTimeout(timer); reject(error); }
+                });
+                socket.send(JSON.stringify({ id, method, params }));
+            });
+        }
+        socket.addEventListener('message', event => {
+            const message = JSON.parse(event.data);
+            if (message.id) {
+                const waiter = pending.get(message.id);
+                if (!waiter) return;
+                pending.delete(message.id);
+                if (message.error) waiter.reject(new Error(message.error.message));
+                else waiter.resolve(message.result);
+            } else if (message.method === 'Runtime.exceptionThrown') {
+                errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
+            }
+        });
+        async function evaluate(expression) {
+            const result = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+            if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+            return result.result.value;
+        }
+        async function settle() { await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))'); }
+        async function touches(type, points) {
+            await call('Input.dispatchTouchEvent', { type, touchPoints: points.map(([id, x, y]) => ({ id, x, y })) });
+        }
+        async function tap(selector) {
+            const point = await evaluate(`(() => {const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+            await touches('touchStart', [[1, point.x, point.y]]);
+            await touches('touchEnd', []);
+            await settle();
+        }
+        await call('Runtime.enable');
+        await call('Page.enable');
+        await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+        // Capture input at the HTTP boundary; never inject into the host desktop.
+        // An empty monitor list prevents capturing any host display during smoke.
+        await call('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+            const nativeFetch=window.fetch.bind(window); window.__remoteActions=[];
+            window.fetch=(input,options)=>{
+                const url=new URL(typeof input==='string'?input:input.url,location.href);
+                if(url.pathname==='/api/monitor/list') return Promise.resolve(new Response('[]',{headers:{'content-type':'application/json'}}));
+                if(url.pathname==='/api/monitor/action') {window.__remoteActions.push(JSON.parse(options.body));return Promise.resolve(new Response('{}',{headers:{'content-type':'application/json'}}));}
+                return nativeFetch(input,options);
+            };
+        })();` });
+        await call('Page.navigate', { url: base + '/login' });
+        await until(() => evaluate('!!document.querySelector("input[name=password]")'), 'login form');
+        await evaluate('document.querySelector("input[name=password]").value="remote-smoke-password";document.querySelector("form").requestSubmit();true');
+        await until(() => evaluate('location.pathname==="/"'), 'login');
+        await call('Page.navigate', { url: base + '/monitor' });
+        await until(() => evaluate('typeof createDesktopTouchController==="function" && !!document.getElementById("view-controls-btn")'), 'embedded remote client');
+        // Settings and monitor discovery finish asynchronously after the page
+        // script exists. Wait for the intercepted empty monitor list to reach
+        // its idle state before replacing that overlay with our canvas fixture.
+        await until(() => evaluate('rdpSwitchToken > 0 && !rdpRunning && document.getElementById("loading-txt").textContent === remoteText("No displays available. Create a desktop session in settings.")'), 'isolated monitor discovery settled');
+        await evaluate(`(() => {
+            canvas.width=1600;canvas.height=900;
+            ctx.fillStyle='#182438';ctx.fillRect(0,0,1600,900);
+            ctx.strokeStyle='#344860';ctx.lineWidth=2;
+            for(let x=0;x<1600;x+=100){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,900);ctx.stroke();}
+            for(let y=0;y<900;y+=100){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(1600,y);ctx.stroke();}
+            ctx.fillStyle='#d8e4ef';ctx.font='32px sans-serif';ctx.fillText('Remote gesture smoke · 1600 × 900',60,80);
+            document.getElementById('loading-txt').style.display='none';setZoom(1);
+        })()`);
+        await settle();
+        const read = expression => evaluate(`(() => {${expression}})()`);
+        const layout = () => read(`const v=remoteViewport.getBoundingClientRect(),t=document.getElementById('floating-toolbar').getBoundingClientRect(),c=canvas.getBoundingClientRect();return {v:{x:v.x,y:v.y,width:v.width,height:v.height},t:{x:t.x,y:t.y,width:t.width,height:t.height},c:{x:c.x,y:c.y,width:c.width,height:c.height},pageWidth:document.documentElement.scrollWidth,windowWidth:innerWidth};`);
+        let boxes = await layout();
+        assert.ok(boxes.t.height <= 50, 'compact horizontal controls');
+        assert.ok(boxes.t.y >= boxes.v.y + boxes.v.height - 1, 'control dock stays outside gesture surface');
+        assert.ok(boxes.t.x + boxes.t.width <= 391, 'dock stays on screen');
+        assert.ok(boxes.pageWidth <= boxes.windowWidth + 1, 'no horizontal page overflow');
+        assert.equal(await evaluate('document.getElementById("remote-view-controls").hidden'), true);
+        const x = boxes.v.x + boxes.v.width * 0.4, y = boxes.v.y + boxes.v.height * 0.5;
+        await evaluate('__remoteActions.length=0;true');
+        await touches('touchStart', [[1, x, y]]);
+        await touches('touchMove', [[1, x + 30, y + 10]]);
+        await touches('touchEnd', []);
+        await settle();
+        const moved = await evaluate('__remoteActions.filter(item=>item.action==="mousemove").at(-1)');
+        assert.ok(moved && moved.x_percent > 0.5 && moved.y_percent > 0.5, 'one-finger drag moves relative cursor');
+        await touches('touchStart', [[1, x - 40, y + 30]]);
+        await touches('touchEnd', []);
+        await settle();
+        let actions = await evaluate('__remoteActions');
+        let click = actions.filter(item => item.action === 'click').at(-1);
+        assert.equal(click?.button, 'left');
+        assert.ok(Math.abs(click.x_percent - moved.x_percent) < 0.001, 'tap clicks retained cursor');
+        await evaluate('__remoteActions.length=0;true');
+        await touches('touchStart', [[1, x - 40, y], [2, x + 40, y]]);
+        await touches('touchEnd', []);
+        await settle();
+        actions = await evaluate('__remoteActions');
+        assert.deepEqual(actions.filter(item => item.action === 'click').map(item => item.button), ['right']);
+        await tap('#view-controls-btn');
+        assert.equal(await evaluate('document.getElementById("view-controls-btn").getAttribute("aria-expanded")'), 'true');
+        await evaluate('document.getElementById("zoom-slider").value="173";document.getElementById("zoom-slider").dispatchEvent(new Event("input",{bubbles:true}));true');
+        await settle();
+        assert.ok(Math.abs(await evaluate('zoomLevel') - 1.73) < 0.001, 'range supports one percent zoom steps');
+        if (process.env.REMOTE_SCREENSHOT) {
+            const screenshot = await call('Page.captureScreenshot', { format: 'png' });
+            await fs.writeFile(process.env.REMOTE_SCREENSHOT, Buffer.from(screenshot.data, 'base64'));
+        }
+        await tap('#view-controls-btn');
+        await evaluate('__remoteActions.length=0;true');
+        // Parallel movement continues to scroll the remote at zoom > 1.
+        await touches('touchStart', [[1, x - 40, y + 30], [2, x + 40, y + 30]]);
+        for (let i = 1; i <= 8; i++) await touches('touchMove', [[1, x - 40, y + 30 - i * 6], [2, x + 40, y + 30 - i * 6]]);
+        await touches('touchEnd', []);
+        await settle();
+        actions = await evaluate('__remoteActions');
+        assert.ok(actions.some(item => item.action === 'scroll'), 'two fingers scroll while zoomed');
+        assert.equal(actions.filter(item => item.action === 'click').length, 0);
+        const zoomBefore = await evaluate('zoomLevel');
+        await evaluate('__remoteActions.length=0;true');
+        await touches('touchStart', [[1, x - 30, y], [2, x + 30, y]]);
+        for (let i = 1; i <= 16; i++) await touches('touchMove', [[1, x - 30 - i, y], [2, x + 30 + i, y]]);
+        await touches('touchEnd', []);
+        await settle();
+        assert.ok(await evaluate('zoomLevel') > zoomBefore + 0.2, 'gradual native pinch zooms');
+        assert.equal((await evaluate('__remoteActions')).filter(item => ['scroll', 'click'].includes(item.action)).length, 0);
+        await evaluate('setZoom(1.4);__remoteActions.length=0;true');
+        await settle();
+        await call('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: -3, modifiers: 2 });
+        await settle();
+        const wheelZoom = await evaluate('zoomLevel');
+        assert.ok(wheelZoom > 1.4 && wheelZoom < 1.43, 'Ctrl + fine wheel smoothly adjusts local zoom');
+        assert.equal((await evaluate('__remoteActions')).filter(item => item.action === 'scroll').length, 0, 'zoom wheel never scrolls remote');
+        await call('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: 60, modifiers: 0 });
+        await settle();
+        await call('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: 60, modifiers: 0 });
+        await until(async () => (await evaluate('__remoteActions')).some(item => item.action === 'scroll'), 'ordinary wheel deltas accumulate into remote scroll');
+        // Compare desktop coordinates below an off-center zoom anchor.
+        await evaluate('setZoom(2);true');
+        await settle();
+        const anchored = await read(`const v=remoteViewport.getBoundingClientRect(),r=canvas.getBoundingClientRect(),p={x:v.width*.6,y:v.height*.5};const before=(v.left+p.x-r.left)/r.width;setZoom(2.437,p);return {before,p};`);
+        await settle();
+        const after = await read(`const v=remoteViewport.getBoundingClientRect(),r=canvas.getBoundingClientRect();return (v.left+${anchored.p.x}-r.left)/r.width;`);
+        assert.ok(Math.abs(after - anchored.before) < 0.003, 'zoom preserves off-center content anchor');
+        assert.ok(Math.abs(await evaluate('zoomLevel') - 2.437) < 0.0001, 'pinch scale retains fractional precision');
+        await tap('#view-controls-btn');
+        await tap('#zoom-reset-btn');
+        assert.equal(await evaluate('zoomLevel'), 1, 'Fit resets zoom');
+        await tap('#view-controls-btn');
+        await evaluate('desktopTouch.sync({x_percent:1,y_percent:1});true');
+        await settle();
+        const fitOverflow = await read('return {width:remoteViewport.clientWidth,scrollWidth:remoteViewport.scrollWidth,height:remoteViewport.clientHeight,scrollHeight:remoteViewport.scrollHeight};');
+        assert.ok(fitOverflow.scrollWidth <= fitOverflow.width + 1 && fitOverflow.scrollHeight <= fitOverflow.height + 1, 'cursor at desktop edge cannot create fit overflow');
+        await call('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
+        await pause(150);
+        await settle();
+        boxes = await layout();
+        assert.ok(boxes.t.x + boxes.t.width <= 845, 'dock follows rotation');
+        assert.ok(boxes.c.width <= boxes.v.width + 1 && boxes.c.height <= boxes.v.height + 1, 'Fit respects landscape viewport');
+        assert.ok(boxes.pageWidth <= boxes.windowWidth + 1);
+        const mx = boxes.c.x + boxes.c.width * 0.4, my = boxes.c.y + boxes.c.height * 0.5;
+        assert.equal(await evaluate(`document.elementFromPoint(${mx},${my})?.id`), 'interaction-layer', 'native mouse targets the remote input surface');
+        await evaluate('__remoteActions.length=0;true');
+        await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: mx, y: my, button: 'left', buttons: 1, clickCount: 1 });
+        await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: mx + 25, y: my + 5, button: 'left', buttons: 1 });
+        await settle();
+        assert.ok((await evaluate('__remoteActions')).some(item => item.action === 'mousedown'), 'native mouse drag starts');
+        await evaluate('img.dispatchEvent(new PointerEvent("lostpointercapture",{pointerType:"mouse",pointerId:1,isPrimary:true}));true');
+        await settle();
+        await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: mx + 25, y: my + 5, button: 'left', buttons: 0, clickCount: 1 });
+        actions = await evaluate('__remoteActions');
+        assert.equal(actions.filter(item => item.action === 'mouseup').length, 1, 'lost mouse capture releases button exactly once');
+        // Delay acknowledgements without touching any desktop. Verify the
+        // embedded client pipelines a bounded burst on a high-latency link.
+        const inputPipeline = await evaluate(`(async () => {
+            const sent=[],started=performance.now();let pending=0,peak=0;
+            const mock={readyState:1,bufferedAmount:0,close(){this.readyState=3;},send(packet){
+                const message=JSON.parse(packet);sent.push(message);peak=Math.max(peak,++pending);
+                setTimeout(()=>{pending--;acknowledgeDesktopInput({id:message.id,ok:true});},80);
+            }};
+            configureDesktopInputSocket(mock,getCurrentCfg());
+            await Promise.all(Array.from({length:24},(_,index)=>sendAction('text',{text:String(index)})));
+            while(pending)await new Promise(resolve=>setTimeout(resolve,5));
+            clearDesktopInputSocket(mock);
+            return {peak,elapsed:performance.now()-started,text:sent.map(message=>message.data.text)};
+        })()`);
+        assert.equal(inputPipeline.peak, 8, 'slow-link input fills exactly eight outstanding slots');
+        assert.deepEqual(inputPipeline.text, Array.from({ length: 24 }, (_, index) => String(index)), 'all text reaches the wire in order');
+        if (process.env.REMOTE_SCREENSHOT) {
+            const screenshot = await call('Page.captureScreenshot', { format: 'png' });
+            await fs.writeFile(process.env.REMOTE_SCREENSHOT.replace(/\.png$/i, '') + '-landscape.png', Buffer.from(screenshot.data, 'base64'));
+        }
+        assert.deepEqual(errors, [], errors.join('\n'));
+        console.log(`Remote Chromium smoke passed: compact control dock, relative cursor, tap clicks, zoomed scroll, smooth pinch/wheel, anchor, Fit, rotation and 24 input events at 80 ms RTT in ${Math.round(inputPipeline.elapsed)} ms (eight in flight).`);
+    } finally {
+        socket?.close();
+        await stop(chrome);
+        await stop(server);
+        await fs.rm(temporary, { recursive: true, force: true });
+    }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

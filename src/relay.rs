@@ -16,9 +16,9 @@ use futures_util::{SinkExt, StreamExt, stream};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    io,
+    io::{self, Read},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    path::PathBuf,
+    path::{Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -30,7 +30,7 @@ use tokio::{
 #[cfg(test)]
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::{
-    connect_async_with_config,
+    Connector, connect_async_tls_with_config, connect_async_with_config,
     tungstenite::{Message as ClientMessage, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
@@ -43,7 +43,35 @@ const MAX_TUNNELS: usize = 32;
 const MAX_CLIENTS: usize = 2048;
 const IDLE: Duration = Duration::from_secs(40);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-type Wire = mpsc::Sender<Value>;
+/// The control stream carries JSON commands and negotiated raw WS payloads.
+/// Keeping frames binary avoids a base64 allocation and ~33% wire overhead
+/// for every desktop frame while older peers continue to use JSON.
+#[derive(Clone)]
+struct Wire(mpsc::Sender<Message>);
+impl Wire {
+    fn channel(capacity: usize) -> (Self, mpsc::Receiver<Message>) {
+        let (tx, rx) = mpsc::channel(capacity);
+        (Self(tx), rx)
+    }
+
+    async fn send(&self, value: Value) -> Result<(), String> {
+        self.send_message(Message::Text(value.to_string().into()))
+            .await
+    }
+
+    async fn send_message(&self, message: Message) -> Result<(), String> {
+        tokio::time::timeout(REQUEST_TIMEOUT, self.0.send(message))
+            .await
+            .map_err(|_| "Forwarding queue timeout".to_owned())?
+            .map_err(|_| "Forward client disconnected".to_owned())
+    }
+
+    fn try_send(&self, value: Value) -> Result<(), ()> {
+        self.0
+            .try_send(Message::Text(value.to_string().into()))
+            .map_err(|_| ())
+    }
+}
 type ByteTx = mpsc::Sender<Result<Bytes, io::Error>>;
 type ByteRx = mpsc::Receiver<Result<Bytes, io::Error>>;
 
@@ -82,6 +110,7 @@ struct Live {
     tx: Wire,
     last_seen: Instant,
     streaming: bool,
+    binary_ws: bool,
 }
 struct Pending {
     owner: String,
@@ -252,6 +281,7 @@ fn same_origin(headers: &HeaderMap) -> bool {
 fn state_router(state: Shared) -> Router {
     Router::new()
         .route("/", get(home))
+        .route("/api/clients", get(clients))
         .route("/winmng/ws", get(control_upgrade))
         .route("/winmng/{client_id}/web", any(proxy_http))
         .route("/winmng/{client_id}/web/", any(proxy_http))
@@ -275,6 +305,16 @@ pub async fn serve_with_token(
     state_path: PathBuf,
     token: Option<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    serve_with_token_tls(host, port, state_path, token, None).await
+}
+
+pub async fn serve_with_token_tls(
+    host: &str,
+    port: u16,
+    state_path: PathBuf,
+    token: Option<String>,
+    tls: Option<Arc<tokio_rustls::rustls::ServerConfig>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let records = match tokio::fs::read(&state_path).await {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
             .ok()
@@ -294,7 +334,8 @@ pub async fn serve_with_token(
     });
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
     println!(
-        "svtwinmng listening on http://{host}:{}",
+        "svtwinmng listening on {}://{host}:{}",
+        if tls.is_some() { "https" } else { "http" },
         listener.local_addr()?.port()
     );
     let persist_state = state.clone();
@@ -309,11 +350,10 @@ pub async fn serve_with_token(
     });
     let saver_guard = AbortOnDrop(saver.abort_handle());
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let server =
-        axum::serve(listener, state_router(state.clone())).with_graceful_shutdown(async move {
-            crate::shutdown_signal().await;
-            let _ = shutdown_tx.send(());
-        });
+    let server = crate::transport::serve(listener, state_router(state.clone()), tls, async move {
+        crate::shutdown_signal().await;
+        let _ = shutdown_tx.send(());
+    });
     let mut server = std::pin::pin!(std::future::IntoFuture::into_future(server));
     let result = tokio::select! {
         result=&mut server=>result,
@@ -370,15 +410,12 @@ async fn control_upgrade(State(state): State<Shared>, ws: WebSocketUpgrade) -> R
 }
 async fn control(socket: WebSocket, state: Shared) {
     let (mut sink, mut source) = socket.split();
-    let (tx, mut rx) = mpsc::channel::<Value>(8);
+    let (tx, mut rx) = Wire::channel(8);
     let mut writer = tokio::spawn(async move {
-        while let Some(v) = rx.recv().await {
-            if !tokio::time::timeout(
-                REQUEST_TIMEOUT,
-                sink.send(Message::Text(v.to_string().into())),
-            )
-            .await
-            .is_ok_and(|r| r.is_ok())
+        while let Some(message) = rx.recv().await {
+            if !tokio::time::timeout(REQUEST_TIMEOUT, sink.send(message))
+                .await
+                .is_ok_and(|r| r.is_ok())
             {
                 break;
             }
@@ -395,6 +432,12 @@ async fn control(socket: WebSocket, state: Shared) {
         };
         let message = match received {
             Ok(Some(Ok(Message::Text(t)))) => t,
+            Ok(Some(Ok(Message::Binary(frame)))) => {
+                if !identity.is_empty() {
+                    relay_binary_frame(&state, &identity, &generation, frame, &tx);
+                }
+                continue;
+            }
             Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
             _ => break,
         };
@@ -433,6 +476,7 @@ async fn control(socket: WebSocket, state: Shared) {
                             tx: tx.clone(),
                             last_seen: Instant::now(),
                             streaming: data["stream"].as_bool().unwrap_or(false),
+                            binary_ws: data["binary_ws"].as_bool().unwrap_or(false),
                         },
                     );
                     let record = inner
@@ -451,7 +495,7 @@ async fn control(socket: WebSocket, state: Shared) {
             }
             identity = id;
             if tx
-                .send(json!({"type":"hello_ack","id":identity,"stream":true}))
+                .send(json!({"type":"hello_ack","id":identity,"stream":true,"binary_ws":true,"heartbeat_ack":true}))
                 .await
                 .is_err()
             {
@@ -478,7 +522,9 @@ async fn control(socket: WebSocket, state: Shared) {
             }
         }
         match kind {
-            "hb" => {}
+            "hb" => {
+                let _ = tx.try_send(json!({"type":"hb_ack"}));
+            }
             "http_response" | "http_response_start" => {
                 let id = text_field(&data, "req_id");
                 let target = {
@@ -863,6 +909,9 @@ async fn browser_tunnel(
                 outgoing=rx.recv()=>match outgoing { Some(msg)=>if !tokio::time::timeout(REQUEST_TIMEOUT,socket.send(msg)).await.is_ok_and(|r|r.is_ok()){break;},None=>break },
                 incoming=socket.recv()=>match incoming {
                     Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,
+                    Some(Ok(Message::Binary(bytes))) if live.binary_ws => {
+                        if live.tx.send_message(Message::Binary(encode_binary_frame(&tunnel_id, &bytes))).await.is_err(){break;}
+                    },
                     Some(Ok(msg))=>if let Some(payload)=encode_browser_message(&tunnel_id,msg)&& send_wire(&live.tx,payload).await.is_err(){break;},
                 }
             }
@@ -874,6 +923,57 @@ async fn browser_tunnel(
         .try_send(json!({"type":"ws_close","tunnel_id":tunnel_id}));
     let _ = socket.close().await;
 }
+
+fn encode_binary_frame(id: &str, payload: &[u8]) -> Bytes {
+    debug_assert!(valid_id(id));
+    let mut frame = Vec::with_capacity(5 + id.len() + payload.len());
+    frame.extend_from_slice(b"WMB1");
+    frame.push(id.len() as u8);
+    frame.extend_from_slice(id.as_bytes());
+    frame.extend_from_slice(payload);
+    frame.into()
+}
+
+fn decode_binary_frame(frame: Bytes) -> Option<(String, Bytes)> {
+    if frame.get(..4)? != b"WMB1" {
+        return None;
+    }
+    let id_length = *frame.get(4)? as usize;
+    let end = 5usize.checked_add(id_length)?;
+    let id = std::str::from_utf8(frame.get(5..end)?).ok()?;
+    if !valid_id(id) || frame.len().checked_sub(end)? > V1_LIMIT {
+        return None;
+    }
+    Some((id.to_owned(), frame.slice(end..)))
+}
+
+fn relay_binary_frame(state: &Shared, identity: &str, generation: &str, frame: Bytes, wire: &Wire) {
+    let Some((id, payload)) = decode_binary_frame(frame) else {
+        return;
+    };
+    let target = {
+        let mut inner = state.inner.lock().unwrap();
+        let Some(live) = inner.live.get_mut(identity) else {
+            return;
+        };
+        if live.generation != generation || !live.binary_ws {
+            return;
+        }
+        live.last_seen = Instant::now();
+        inner
+            .tunnels
+            .get(&id)
+            .filter(|tunnel| tunnel.owner == identity && tunnel.generation == generation)
+            .map(|tunnel| tunnel.tx.clone())
+    };
+    if let Some(target) = target
+        && target.try_send(Message::Binary(payload)).is_err()
+    {
+        state.inner.lock().unwrap().tunnels.remove(&id);
+        let _ = wire.try_send(json!({"type":"ws_close","tunnel_id":id}));
+    }
+}
+
 fn encode_browser_message(id: &str, message: Message) -> Option<Value> {
     match message {
         Message::Binary(b) => {
@@ -933,8 +1033,13 @@ fn rewrite_html(id: &str, html: &str) -> String {
         "action=\"",
         "action='",
     ] {
+        // MiniJinja HTML-escapes URL separators emitted by url_for. Decode
+        // slash entities only inside URL attributes: decoding the document
+        // would turn escaped user markup into active HTML.
+        output = normalize_url_slashes(&output, attr, attr.chars().last().unwrap());
         output = rewrite_prefix(&output, &format!("{attr}/"), &format!("{attr}{base}/"));
     }
+    output = normalize_url_slashes(&output, "url(", ')');
     for pattern in ["url(/", "url(\"/", "url('/"] {
         let replacement = format!("{}{base}/", &pattern[..pattern.len() - 1]);
         output = rewrite_prefix(&output, pattern, &replacement);
@@ -949,6 +1054,7 @@ fn rewrite_html(id: &str, html: &str) -> String {
             "monitor",
             "file_manager",
             "shell",
+            "settings",
             "login",
             "logout",
         ] {
@@ -972,6 +1078,46 @@ fn rewrite_html(id: &str, html: &str) -> String {
     }
     output
 }
+
+fn normalize_url_slashes(source: &str, marker: &str, end: char) -> String {
+    let mut result = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some(start) = rest.find(marker) {
+        let after_marker = start + marker.len();
+        result.push_str(&rest[..after_marker]);
+        rest = &rest[after_marker..];
+        let Some(length) = rest.find(end) else {
+            result.push_str(rest);
+            return result;
+        };
+        let mut value = &rest[..length];
+        while let Some(entity) = value.find("&#") {
+            result.push_str(&value[..entity]);
+            value = &value[entity..];
+            let slash = value.find(';').filter(|end| *end <= 12).filter(|end| {
+                let number = &value[2..*end];
+                let parsed = if let Some(hex) = number.strip_prefix(['x', 'X']) {
+                    u32::from_str_radix(hex, 16)
+                } else {
+                    number.parse::<u32>()
+                };
+                parsed == Ok(47)
+            });
+            if let Some(end) = slash {
+                result.push('/');
+                value = &value[end + 1..];
+            } else {
+                result.push_str("&#");
+                value = &value[2..];
+            }
+        }
+        result.push_str(value);
+        rest = &rest[length..];
+    }
+    result.push_str(rest);
+    result
+}
+
 fn rewrite_prefix(source: &str, needle: &str, replacement: &str) -> String {
     let mut result = String::with_capacity(source.len());
     let mut rest = source;
@@ -1003,7 +1149,9 @@ async fn home(
         inner
             .records
             .iter()
-            .filter(|(id, _)| q.is_empty() || id.to_ascii_lowercase().contains(&q))
+            .filter(|(id, _)| {
+                valid_id(id) && (q.is_empty() || id.to_ascii_lowercase().contains(&q))
+            })
             .map(|(id, record)| {
                 (
                     id.clone(),
@@ -1024,10 +1172,42 @@ async fn home(
             .unwrap_or_else(|e| format!("Template error: {e}")),
     )
 }
+
+async fn clients(
+    State(state): State<Shared>,
+    Query(query): Query<HashMap<String, String>>,
+) -> axum::Json<Value> {
+    let q = query
+        .get("q")
+        .map(|q| q.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut clients = {
+        let inner = state.inner.lock().unwrap();
+        inner
+            .records
+            .iter()
+            .filter(|(id, _)| {
+                valid_id(id) && (q.is_empty() || id.to_ascii_lowercase().contains(&q))
+            })
+            .map(|(id, record)| {
+                json!({
+                    "id":id,
+                    "online":inner.live.get(id).is_some_and(|live| live.last_seen.elapsed() < IDLE),
+                    "last_seen":record["last_seen"].as_u64().unwrap_or(0),
+                    "connect_url":format!("/winmng/{id}/web/")
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    clients.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    axum::Json(json!({"clients":clients}))
+}
+
 const HOME_HTML: &str = r#"<html><head><meta charset="utf-8"><title>svtwinmng</title>
 <style>body{font-family:system-ui,Segoe UI,Arial,sans-serif;background:#0f0f0f;color:#eee;margin:20px;}input,button{padding:8px 10px;border-radius:8px;border:1px solid #333;background:#1a1a1a;color:#eee;}a{color:#7aa2ff;text-decoration:none;}table{width:100%;border-collapse:collapse;margin-top:12px;}th,td{padding:10px;border-bottom:1px solid #222;font-size:14px;}.on{color:#28a745;font-weight:700;}.off{color:#888;font-weight:700;}.mono{font-family:ui-monospace,Consolas,monospace;font-size:13px;}</style></head><body>
-<h2>svtwinmng</h2><form method="get" action="/" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input name="q" placeholder="Search id (partial ok)..." value="{{q|escape}}" style="min-width:280px;"><button type="submit">Search</button><a href="/">Clear</a></form>
-<table><thead><tr><th>ID</th><th>Status</th><th>Last seen</th><th>Open</th></tr></thead><tbody>{% for cid,online,last_seen,port in rows %}<tr><td class="mono">{{cid|escape}}</td><td>{% if online %}<span class="on">ONLINE</span>{% else %}<span class="off">OFFLINE</span>{% endif %}</td><td class="mono">{{last_seen}}</td><td><a href="/winmng/{{cid}}/web/">/winmng/{{cid}}/web/</a></td></tr>{% endfor %}</tbody></table></body></html>"#;
+<h2>svtwinmng</h2><p>Connected machines use an outbound tunnel. Choose Connect to open a machine's manager and Remote desktop.</p><form method="get" action="/" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input name="q" placeholder="Search id (partial ok)..." value="{{q|escape}}" style="min-width:280px;"><button type="submit">Search</button><a href="/">Clear</a></form>
+<table><thead><tr><th>ID</th><th>Status</th><th>Last seen</th><th>Open</th></tr></thead><tbody id="relay-clients">{% for cid,online,last_seen,port in rows %}<tr><td class="mono">{{cid|escape}}</td><td>{% if online %}<span class="on">ONLINE</span>{% else %}<span class="off">OFFLINE</span>{% endif %}</td><td class="mono">{{last_seen}}</td><td>{% if online %}<a href="/winmng/{{cid}}/web/">Connect</a>{% else %}<span class="off">Offline</span>{% endif %}</td></tr>{% endfor %}</tbody></table>
+<p id="relay-status" role="status"></p><script>(function(){'use strict';let timer,controller,closed=false;async function refresh(){if(closed)return;if(document.hidden){timer=setTimeout(refresh,5000);return;}controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),8000);try{const response=await fetch('/api/clients'+location.search,{signal:controller.signal,cache:'no-store'});if(!response.ok)throw new Error('Relay unavailable');const data=await response.json();const rows=document.createDocumentFragment();for(const item of data.clients){const row=document.createElement('tr');for(const value of [item.id,item.online?'ONLINE':'OFFLINE',String(item.last_seen)]){const cell=document.createElement('td');cell.textContent=value;row.appendChild(cell);}row.children[0].className='mono';row.children[1].className=item.online?'on':'off';row.children[2].className='mono';const action=document.createElement('td');if(item.online){const link=document.createElement('a');link.href=item.connect_url;link.textContent='Connect';action.appendChild(link);}else{action.textContent='Offline';action.className='off';}row.appendChild(action);rows.appendChild(row);}document.getElementById('relay-clients').replaceChildren(rows);document.getElementById('relay-status').textContent='';}catch(error){if(!closed)document.getElementById('relay-status').textContent='Connection interrupted. Retrying…';}finally{clearTimeout(timeout);controller=null;if(!closed)timer=setTimeout(refresh,5000);}}timer=setTimeout(refresh,3000);addEventListener('pagehide',()=>{closed=true;clearTimeout(timer);controller?.abort();});})();</script></body></html>"#;
 
 // Outbound manager connection -------------------------------------------------
 fn control_url(server: &str) -> String {
@@ -1043,6 +1223,44 @@ fn control_url(server: &str) -> String {
     };
     format!("{s}/winmng/ws")
 }
+
+fn relay_ca_connector(path: &FsPath) -> Result<Connector, String> {
+    use tokio_rustls::rustls::{
+        self, RootCertStore,
+        pki_types::{CertificateDer, pem::PemObject},
+    };
+    const LIMIT: u64 = 1024 * 1024;
+    let file =
+        std::fs::File::open(path).map_err(|_| "Cannot read WINMNG_RELAY_CA_CERT".to_owned())?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Cannot read WINMNG_RELAY_CA_CERT".to_owned())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("WINMNG_RELAY_CA_CERT exceeds 1 MiB".into());
+    }
+    let certificates = CertificateDer::pem_slice_iter(&bytes)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| "Invalid WINMNG_RELAY_CA_CERT PEM".to_owned())?;
+    if certificates.is_empty() {
+        return Err("WINMNG_RELAY_CA_CERT contains no certificates".into());
+    }
+    let mut roots = RootCertStore::empty();
+    for certificate in certificates {
+        roots
+            .add(certificate)
+            .map_err(|_| "Invalid WINMNG_RELAY_CA_CERT certificate".to_owned())?;
+    }
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+        .map_err(|error| error.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Connector::Rustls(Arc::new(config)))
+}
+
 #[allow(dead_code)]
 pub async fn start_client(server: String, local_addr: SocketAddr, root: PathBuf) {
     start_client_with_token(server, local_addr, root, configured_token()).await
@@ -1080,12 +1298,29 @@ pub async fn start_client_with_token(
         }
     };
     let url = control_url(&server);
+    let connector = match std::env::var_os("WINMNG_RELAY_CA_CERT") {
+        Some(path) => match relay_ca_connector(FsPath::new(&path)) {
+            Ok(connector) => Some(connector),
+            Err(error) => {
+                crate::logging::error(error);
+                return;
+            }
+        },
+        None => None,
+    };
     println!("[Forward] server={server} id={id}");
     let mut delay = 3;
     loop {
         let connected_at = Instant::now();
-        match client_connection_with_token(&url, &id, local_addr, http.clone(), relay_token.clone())
-            .await
+        match client_connection_with_token(
+            &url,
+            &id,
+            local_addr,
+            http.clone(),
+            relay_token.clone(),
+            connector.clone(),
+        )
+        .await
         {
             Ok(()) => delay = 3,
             Err(e) => eprintln!("[Forward] reconnect in {delay}s: {e}"),
@@ -1107,7 +1342,7 @@ async fn client_connection(
     local_addr: SocketAddr,
     http: reqwest::Client,
 ) -> Result<(), String> {
-    client_connection_with_token(url, id, local_addr, http, configured_token()).await
+    client_connection_with_token(url, id, local_addr, http, configured_token(), None).await
 }
 
 async fn client_connection_with_token(
@@ -1116,24 +1351,27 @@ async fn client_connection_with_token(
     local_addr: SocketAddr,
     http: reqwest::Client,
     relay_token: Option<String>,
+    connector: Option<Connector>,
 ) -> Result<(), String> {
     let (socket, _) = tokio::time::timeout(
         Duration::from_secs(10),
-        connect_async_with_config(url, Some(websocket_config()), true),
+        connect_async_tls_with_config(url, Some(websocket_config()), true, connector),
     )
     .await
     .map_err(|_| "Relay connection timeout".to_owned())?
     .map_err(|e| e.to_string())?;
     let (mut sink, mut source) = socket.split();
-    let (tx, mut rx) = mpsc::channel::<Value>(8);
+    let (tx, mut rx) = Wire::channel(8);
     let mut writer = tokio::spawn(async move {
         while let Some(value) = rx.recv().await {
-            if !tokio::time::timeout(
-                REQUEST_TIMEOUT,
-                sink.send(ClientMessage::Text(value.to_string().into())),
-            )
-            .await
-            .is_ok_and(|r| r.is_ok())
+            let value = match value {
+                Message::Text(text) => ClientMessage::Text(text.as_str().to_owned().into()),
+                Message::Binary(bytes) => ClientMessage::Binary(bytes),
+                _ => continue,
+            };
+            if !tokio::time::timeout(REQUEST_TIMEOUT, sink.send(value))
+                .await
+                .is_ok_and(|r| r.is_ok())
             {
                 break;
             }
@@ -1141,7 +1379,7 @@ async fn client_connection_with_token(
         let _ = sink.close().await;
     });
     let _writer_guard = AbortOnDrop(writer.abort_handle());
-    let mut hello = json!({"type":"hello","id":id,"port":local_addr.port(),"addr":local_addr.ip().to_string(),"stream":true});
+    let mut hello = json!({"type":"hello","id":id,"port":local_addr.port(),"addr":local_addr.ip().to_string(),"stream":true,"binary_ws":true});
     if let Some(token) = relay_token {
         hello["token"] = Value::String(token);
     }
@@ -1154,18 +1392,38 @@ async fn client_connection_with_token(
     let mut tunnels: HashMap<String, mpsc::Sender<ClientMessage>> = HashMap::new();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
     let mut streaming = false;
+    let mut binary_ws = false;
+    let mut heartbeat_ack = false;
+    let mut relay_seen = Instant::now();
     loop {
         tokio::select! {
             _=&mut writer=>break,
-            _=heartbeat.tick()=>{if tx.send(json!({"type":"hb","id":id})).await.is_err(){break;}},
+            _=heartbeat.tick()=>{
+                if heartbeat_ack && relay_seen.elapsed() > IDLE {break;}
+                if tx.send(json!({"type":"hb","id":id})).await.is_err(){break;}
+            },
             result=jobs.join_next(),if !jobs.is_empty()=>{
                 if let Some(Ok((key,is_tunnel)))=result{if is_tunnel{tunnels.remove(&key);}else{requests.remove(&key);request_jobs.remove(&key);}}
             },
             message=source.next()=>{
-                let message=match message {Some(Ok(ClientMessage::Text(t)))=>t,Some(Ok(ClientMessage::Ping(_)|ClientMessage::Pong(_)))=>continue,_=>break};
+                relay_seen = Instant::now();
+                let message=match message {
+                    Some(Ok(ClientMessage::Text(t)))=>t,
+                    Some(Ok(ClientMessage::Binary(frame)))=>{
+                        if binary_ws && let Some((key,payload))=decode_binary_frame(frame)
+                            && let Some(tunnel)=tunnels.get(&key)
+                            && tunnel.try_send(ClientMessage::Binary(payload)).is_err()
+                        {tunnels.remove(&key);}
+                        continue;
+                    },
+                    Some(Ok(ClientMessage::Ping(_)|ClientMessage::Pong(_)))=>continue,_=>break};
                 let Ok(data)=serde_json::from_str::<Value>(&message)else{continue};
                 match text_field(&data,"type") {
-                    "hello_ack"=>streaming=data["stream"].as_bool().unwrap_or(false),
+                    "hello_ack"=>{
+                        streaming=data["stream"].as_bool().unwrap_or(false);
+                        binary_ws=data["binary_ws"].as_bool().unwrap_or(false);
+                        heartbeat_ack=data["heartbeat_ack"].as_bool().unwrap_or(false);
+                    },
                     "http_request"=>{
                         let key=text_field(&data,"req_id").to_owned();
                         if !valid_id(&key)||request_jobs.contains_key(&key){continue;}
@@ -1200,7 +1458,7 @@ async fn client_connection_with_token(
                         if tunnels.len()>=MAX_TUNNELS {let _=tx.send(json!({"type":"ws_open_ack","tunnel_id":key,"ok":false,"error":"Too many tunnels"})).await;continue;}
                         let (input,receiver)=mpsc::channel(8);tunnels.insert(key.clone(),input);
                         let out=tx.clone();
-                        jobs.spawn(async move {forward_websocket(local_addr,data,receiver,out).await;(key,true)});
+                        jobs.spawn(async move {forward_websocket(local_addr,data,receiver,out,binary_ws).await;(key,true)});
                     },
                     "ws_data"=>{
                         let key=text_field(&data,"tunnel_id");
@@ -1290,6 +1548,7 @@ async fn forward_websocket(
     data: Value,
     mut input: mpsc::Receiver<ClientMessage>,
     out: Wire,
+    binary_ws: bool,
 ) {
     let key = text_field(&data, "tunnel_id");
     let result=async {
@@ -1310,7 +1569,13 @@ async fn forward_websocket(
                 message=input.recv()=>match message{Some(message)=>socket.send(message).await.map_err(|e|e.to_string())?,None=>break},
                 message=socket.next()=>match message{
                     Some(Ok(ClientMessage::Text(t)))=>out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"text","text":t.as_str()})).await.map_err(|e|e.to_string())?,
-                    Some(Ok(ClientMessage::Binary(b)))=>out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"binary","body_b64":B64.encode(b)})).await.map_err(|e|e.to_string())?,
+                    Some(Ok(ClientMessage::Binary(b)))=>{
+                        if binary_ws {
+                            out.send_message(Message::Binary(encode_binary_frame(key,&b))).await?;
+                        } else {
+                            out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"binary","body_b64":B64.encode(b)})).await?;
+                        }
+                    },
                     Some(Ok(ClientMessage::Ping(_)|ClientMessage::Pong(_)))=>{},
                     _=>break,
                 }
@@ -1420,6 +1685,68 @@ mod tests {
             Some(Message::Text(text.into()))
         );
     }
+    #[test]
+    fn raw_binary_tunnels_preserve_bytes_and_reject_malformed_headers() {
+        let payload = Bytes::from_static(&[0, 255, 128, 1, 0, 42]);
+        let encoded = encode_binary_frame("session_42", &payload);
+        assert_eq!(encoded.len(), 5 + "session_42".len() + payload.len());
+        assert_eq!(
+            decode_binary_frame(encoded),
+            Some(("session_42".into(), payload))
+        );
+        for bytes in [
+            &b""[..],
+            &b"WMB1"[..],
+            &b"WMB1\x05a"[..],
+            &b"WMB1\x03../"[..],
+            &b"WMB1\x00"[..],
+            &b"WMB0\x01a"[..],
+        ] {
+            assert!(decode_binary_frame(Bytes::copy_from_slice(bytes)).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn raw_binary_tunnels_enforce_owner_and_connection_generation() {
+        let (wire, _) = Wire::channel(1);
+        let (output, mut input) = mpsc::channel(1);
+        let state = Arc::new(Relay {
+            inner: Mutex::new(Inner::default()),
+            state_path: PathBuf::new(),
+            token: None,
+        });
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner.live.insert(
+                "owner".into(),
+                Live {
+                    generation: "current".into(),
+                    tx: wire.clone(),
+                    last_seen: Instant::now(),
+                    streaming: true,
+                    binary_ws: true,
+                },
+            );
+            inner.tunnels.insert(
+                "tunnel".into(),
+                Tunnel {
+                    owner: "owner".into(),
+                    generation: "current".into(),
+                    open: None,
+                    tx: output,
+                },
+            );
+        }
+        let frame = encode_binary_frame("tunnel", b"desktop frame");
+        relay_binary_frame(&state, "other", "current", frame.clone(), &wire);
+        relay_binary_frame(&state, "owner", "stale", frame.clone(), &wire);
+        assert!(input.try_recv().is_err());
+        relay_binary_frame(&state, "owner", "current", frame, &wire);
+        assert_eq!(
+            input.recv().await,
+            Some(Message::Binary(Bytes::from_static(b"desktop frame")))
+        );
+    }
     #[tokio::test]
     async fn full_body_queue_preserves_terminal_stream_error() {
         let state = Arc::new(Relay {
@@ -1427,7 +1754,7 @@ mod tests {
             state_path: PathBuf::new(),
             token: None,
         });
-        let (wire, _) = mpsc::channel(1);
+        let (wire, _) = Wire::channel(1);
         let guard = PendingGuard {
             state,
             id: "test".to_owned(),
@@ -1465,6 +1792,28 @@ mod tests {
         assert_eq!(html.matches("const base='/winmng/abc/web'").count(), 1);
     }
     #[test]
+    fn forwarding_rewrites_escaped_template_urls_without_unescaping_user_html() {
+        let source = r#"<head><script src="&#x2f;static&#x2f;settings.js"></script><link href='&#47;static&#X2F;style.css'><link href="&#x002f;&#47;cdn.example/style.css"><style>.x{background:url('&#x2f;static&#47;image.png')}</style></head><form action="&#47;login"></form><p>&lt;img src=x onerror=alert(1)&gt; &#x2f; &amp;#47;</p>"#;
+        let rewritten = rewrite_html("abc", source);
+        assert!(rewritten.contains("src=\"/winmng/abc/web/static/settings.js\""));
+        assert!(rewritten.contains("href='/winmng/abc/web/static/style.css'"));
+        assert!(rewritten.contains("href=\"//cdn.example/style.css\""));
+        assert!(rewritten.contains("url('/winmng/abc/web/static/image.png')"));
+        assert!(rewritten.contains("action=\"/winmng/abc/web/login\""));
+        assert!(rewritten.contains("<p>&lt;img src=x onerror=alert(1)&gt; &#x2f; &amp;#47;</p>"));
+
+        let templates = crate::templates().unwrap();
+        let rendered = templates
+            .get_template("base.html")
+            .unwrap()
+            .render(minijinja::context! {})
+            .unwrap();
+        assert!(rendered.contains("&#x2f;static&#x2f;settings.js"));
+        let rewritten = rewrite_html("abc", &rendered);
+        assert!(rewritten.contains("src=\"/winmng/abc/web/static/settings.js\""));
+        assert!(rewritten.contains("href=\"/winmng/abc/web/static/style.css\""));
+    }
+    #[test]
     fn cookie_scope_covers_both_web_and_ws() {
         assert_eq!(
             rewrite_cookie("abc", "session=secret; Path=/; HttpOnly; SameSite=Lax"),
@@ -1500,6 +1849,16 @@ mod tests {
         assert!(token_matches(Some("relay-secret"), "relay-secret"));
         assert!(!token_matches(Some("relay-secret"), "relay-secreX"));
         assert!(!token_matches(Some("relay-secret"), ""));
+    }
+    #[test]
+    fn custom_relay_ca_rejects_invalid_and_oversized_files() {
+        let path = std::env::temp_dir().join(format!("winmng-relay-ca-{}", crate::random_id()));
+        std::fs::write(&path, b"not a certificate").unwrap();
+        assert!(relay_ca_connector(&path).is_err());
+        std::fs::write(&path, vec![b'x'; 1024 * 1024 + 1]).unwrap();
+        assert!(relay_ca_connector(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+        assert!(relay_ca_connector(&path).is_err());
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_peers_stream_http_forward_cookies_and_authenticate_ws() {

@@ -62,6 +62,7 @@ pub struct RemoteState {
     selected: Mutex<HashMap<String, (CaptureConfig, Instant)>>,
     tokens: Mutex<HashMap<u32, String>>,
     captures: Arc<Semaphore>,
+    desktop_operations: Arc<Semaphore>,
     audio_streams: Arc<Semaphore>,
     client: reqwest::Client,
     stream_client: reqwest::Client,
@@ -86,6 +87,7 @@ impl RemoteState {
             selected: Mutex::new(HashMap::new()),
             tokens: Mutex::new(HashMap::new()),
             captures: Arc::new(Semaphore::new(2)),
+            desktop_operations: Arc::new(Semaphore::new(8)),
             audio_streams: Arc::new(Semaphore::new(2)),
             client: reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(3))
@@ -169,6 +171,7 @@ struct CaptureConfig {
     #[cfg(not(windows))]
     environment: remote_linux::DesktopEnvironment,
     allow_input: bool,
+    frame_ack: bool,
 }
 impl Default for CaptureConfig {
     fn default() -> Self {
@@ -183,6 +186,7 @@ impl Default for CaptureConfig {
             #[cfg(not(windows))]
             environment: remote_linux::DesktopEnvironment::default(),
             allow_input: false,
+            frame_ack: false,
         }
     }
 }
@@ -192,6 +196,9 @@ fn number(v: &Value) -> Option<f64> {
 }
 impl CaptureConfig {
     fn update(&mut self, v: &Value) {
+        if let Some(ack) = v.get("frame_ack").and_then(Value::as_bool) {
+            self.frame_ack = ack;
+        }
         if let Some(n) = v.get("fps").and_then(number).filter(|n| n.is_finite()) {
             self.fps = n.clamp(1., 60.) as u32
         }
@@ -220,7 +227,7 @@ impl CaptureConfig {
         }
     }
     fn json(&self) -> Value {
-        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"backend":self.backend,"desktop_session":self.desktop_session,"allow_input":self.allow_input})
+        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"backend":self.backend,"session_id":self.session_id,"desktop_session":self.desktop_session,"allow_input":self.allow_input,"frame_ack":self.frame_ack})
     }
 }
 fn capture_config(state: &RemoteState) -> CaptureConfig {
@@ -241,6 +248,7 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         #[cfg(not(windows))]
         environment: remote_linux::DesktopEnvironment::default(),
         allow_input: c.allow_input,
+        frame_ack: false,
     }
 }
 fn remember(state: &RemoteState, key: &str, cfg: &CaptureConfig) {
@@ -276,6 +284,89 @@ fn selection(state: &RemoteState, headers: &HeaderMap) -> CaptureConfig {
             })
         })
         .unwrap_or_else(|| capture_config(state))
+}
+fn request_selection(
+    state: &RemoteState,
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> CaptureConfig {
+    let mut cfg = selection(state, headers);
+    let mut fields = serde_json::Map::new();
+    for name in ["monitor", "session_id", "desktop_session"] {
+        if let Some(value) = query.get(name) {
+            fields.insert(
+                name.into(),
+                if value.is_empty() || value == "null" {
+                    Value::Null
+                } else if name == "desktop_session" {
+                    json!(value)
+                } else {
+                    value.parse::<u64>().map(Value::from).unwrap_or(Value::Null)
+                },
+            );
+        }
+    }
+    cfg.update(&Value::Object(fields));
+    cfg
+}
+
+fn input_ack(id: u64, result: Result<(), ApiError>) -> Value {
+    match result {
+        Ok(()) => json!({"type":"input_ack","id":id,"ok":true}),
+        Err(ApiError(status, error)) => {
+            json!({"type":"input_ack","id":id,"ok":false,"status":status.as_u16(),"error":error})
+        }
+    }
+}
+
+fn update_held_buttons(
+    held: &mut HashMap<String, (CaptureConfig, Value)>,
+    action: &str,
+    button: &str,
+    succeeded: bool,
+    press: Option<(CaptureConfig, Value)>,
+) {
+    if !succeeded {
+        return;
+    }
+    match action {
+        "mousedown" => {
+            if let Some(press) = press {
+                held.insert(button.to_owned(), press);
+            }
+        }
+        "mouseup" => {
+            held.remove(button);
+        }
+        _ => {}
+    }
+}
+
+fn socket_input(value: &Value, cfg: &CaptureConfig) -> Result<(u64, Value), ApiError> {
+    let id = value["id"]
+        .as_u64()
+        .filter(|id| (1..=9_007_199_254_740_991).contains(id))
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Input request id is invalid"))?;
+    let data = value["data"].clone();
+    validate_action(&data)?;
+    let mut target = cfg.clone();
+    target.update(&data);
+    if target.monitor != cfg.monitor
+        || target.session_id != cfg.session_id
+        || target.desktop_session != cfg.desktop_session
+    {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Input destination differs from this desktop connection",
+        ));
+    }
+    Ok((id, data))
+}
+
+struct SocketInput {
+    id: u64,
+    data: Value,
+    cfg: CaptureConfig,
 }
 async fn agent(state: &RemoteState, sid: u32) -> Result<(u16, String), ApiError> {
     let token = {
@@ -358,6 +449,10 @@ async fn monitor_list(
         .get("backend")
         .cloned()
         .unwrap_or_else(|| capture_config(&remote).backend);
+    #[cfg(not(windows))]
+    let headless = matches!(backend.as_str(), "auto" | "x11" | "wayland")
+        && std::env::var_os("DISPLAY").is_none()
+        && std::env::var_os("WAYLAND_DISPLAY").is_none();
     let items = tokio::task::spawn_blocking(move || {
         let mut items = crate::windows_agent::sessions();
         #[cfg(not(windows))]
@@ -386,7 +481,9 @@ async fn monitor_list(
         };
         #[cfg(not(windows))]
         items.extend(remote.sessions.monitors());
-        if items.is_empty() && let Some(error) = error {
+        #[cfg(windows)]
+        let headless = false;
+        if items.is_empty() && !headless && let Some(error) = error {
             return Err(error);
         }
         Ok::<_, String>(items)
@@ -436,7 +533,11 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
         tokio::time::timeout(Duration::from_secs(3), socket.recv()).await
         && let Ok(v) = serde_json::from_str::<Value>(&t)
     {
-        cfg.update(&v)
+        cfg.update(&v);
+        // Agent sockets already require the manager's private launch token.
+        if local_only {
+            cfg.allow_input = v["allow_input"].as_bool().unwrap_or(false);
+        }
     }
     cfg = match resolve_desktop(&state, cfg) {
         Ok(cfg) => cfg,
@@ -470,29 +571,102 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
         proxy_socket(socket, state, key, sid, cfg).await;
         return;
     }
+    let frame_ack = cfg.frame_ack;
+    if send_socket(
+        &mut socket,
+        Message::Text(
+            json!({"type":"capabilities","input_ws":true,"input_ack":true,"frame_ack":frame_ack})
+                .to_string()
+                .into(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return;
+    }
     let (config_tx, config_rx) = watch::channel(cfg);
     let (frames_tx, mut frames_rx) = mpsc::channel::<Result<DesktopFrame, String>>(1);
+    let capture_ready = Arc::new(AtomicBool::new(true));
+    let producer_ready = capture_ready.clone();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        capture_loop(config_rx, frames_tx);
+        capture_loop(config_rx, frames_tx, producer_ready);
     });
+    // One sequential worker keeps keys and button transitions in order while
+    // the socket remains free to receive acknowledgements and configuration.
+    let (input_tx, mut input_rx) = mpsc::channel::<SocketInput>(32);
+    let (ack_tx, mut ack_rx) = mpsc::channel::<Value>(32);
+    let input_state = state.clone();
+    tokio::spawn(async move {
+        let mut held = HashMap::<String, (CaptureConfig, Value)>::new();
+        while let Some(input) = input_rx.recv().await {
+            let action = input.data["action"].as_str().unwrap_or("").to_owned();
+            let button = input.data["button"].as_str().unwrap_or("left").to_owned();
+            let held_press =
+                (action == "mousedown").then(|| (input.cfg.clone(), input.data.clone()));
+            let result =
+                execute_desktop_input(input_state.clone(), input.cfg, input.data, local_only).await;
+            update_held_buttons(&mut held, &action, &button, result.is_ok(), held_press);
+            if ack_tx.send(input_ack(input.id, result)).await.is_err() {
+                break;
+            }
+        }
+        for (_, (mut cfg, mut release)) in held {
+            cfg.allow_input = true;
+            release["action"] = json!("mouseup");
+            let _ = execute_desktop_input(input_state.clone(), cfg, release, true).await;
+        }
+    });
+    let mut awaiting_frame: Option<Instant> = None;
     loop {
+        let deadline = awaiting_frame.unwrap_or_else(Instant::now) + Duration::from_secs(10);
         tokio::select! {
-            frame=frames_rx.recv()=>match frame {
+            frame=frames_rx.recv(), if awaiting_frame.is_none()=>match frame {
                 Some(Ok(frame))=>{
                     if let Some((width,height))=frame.size
                         && send_socket(&mut socket,Message::Text(json!({"type":"desktop_size","width":width,"height":height}).to_string().into())).await.is_err(){break}
                     if send_socket(&mut socket,Message::Binary(frame.packet.into())).await.is_err(){break}
+                    if frame_ack { awaiting_frame=Some(Instant::now()); }
+                    else { capture_ready.store(true,Ordering::Release); }
                 },
                 Some(Err(e))=>{let _=send_socket(&mut socket,Message::Text(json!({"error":e}).to_string().into())).await;break},None=>break},
+            ack=ack_rx.recv()=>if let Some(ack)=ack
+                && send_socket(&mut socket,Message::Text(ack.to_string().into())).await.is_err(){break},
+            _=tokio::time::sleep_until(deadline.into()), if awaiting_frame.is_some()=>break,
             input=socket.recv()=>match input {
-                Some(Ok(Message::Text(t)))=>if let Ok(v)=serde_json::from_str::<Value>(&t){let mut cfg=config_tx.borrow().clone();let old_session=(cfg.session_id,cfg.desktop_session.clone());cfg.update(&v);if (cfg.session_id,cfg.desktop_session.clone())!=old_session{break}remember(&state,&key,&cfg);config_tx.send_replace(cfg);},
+                Some(Ok(Message::Text(t)))=>if let Ok(v)=serde_json::from_str::<Value>(&t){
+                    match v["type"].as_str() {
+                        Some("frame_ack")=>if awaiting_frame.take().is_some(){capture_ready.store(true,Ordering::Release);},
+                        Some("input")=>{
+                            let cfg=config_tx.borrow().clone();
+                            let id=v["id"].as_u64().unwrap_or(0);
+                            let result=socket_input(&v,&cfg).and_then(|(id,data)|{
+                                input_tx.try_send(SocketInput{id,data,cfg}).map_err(|_|err(StatusCode::TOO_MANY_REQUESTS,"Desktop input queue is full"))
+                            });
+                            if let Err(error)=result
+                                && send_socket(&mut socket,Message::Text(input_ack(id,Err(error)).to_string().into())).await.is_err(){break}
+                        },
+                        _=>{
+                            let mut cfg=config_tx.borrow().clone();
+                            let old_session=(cfg.session_id,cfg.desktop_session.clone());
+                            cfg.update(&v);
+                            if (cfg.session_id,cfg.desktop_session.clone())!=old_session{break}
+                            remember(&state,&key,&cfg);config_tx.send_replace(cfg);
+                        }
+                    }
+                },
                 Some(Ok(Message::Ping(p)))=>if send_socket(&mut socket,Message::Pong(p)).await.is_err(){break},
                 Some(Ok(Message::Close(_)))|Some(Err(_))|None=>break,_=>{}
             }
         }
     }
+    // Closing acknowledgements stops the worker after its current native call;
+    // queued input is discarded and accepted button presses are released.
+    drop(ack_rx);
+    drop(input_tx);
 }
+
 async fn proxy_socket(
     mut socket: WebSocket,
     state: Arc<RemoteState>,
@@ -544,16 +718,43 @@ async fn proxy_socket(
     let mut current = cfg;
     loop {
         tokio::select! {
-                    incoming=socket.recv()=>match incoming {Some(Ok(Message::Text(t)))=>{if let Ok(v)=serde_json::from_str::<Value>(&t){current.update(&v);if current.session_id!=Some(sid){break}remember(&state,&key,&current);}
-        if upstream.send(T::Text(t.as_str().into())).await.is_err(){break}},Some(Ok(Message::Binary(b)))=>if upstream.send(T::Binary(b)).await.is_err(){break},Some(Ok(Message::Ping(p)))=>{let _=socket.send(Message::Pong(p)).await;},Some(Ok(Message::Close(_)))|Some(Err(_))|None=>break,_=>{}},
-                    incoming=upstream.next()=>match incoming {Some(Ok(T::Binary(b)))=>if send_socket(&mut socket,Message::Binary(b)).await.is_err(){break},Some(Ok(T::Text(t)))=>if send_socket(&mut socket,Message::Text(t.as_str().into())).await.is_err(){break},Some(Ok(T::Ping(p)))=>{let _=upstream.send(T::Pong(p)).await;},Some(Ok(T::Close(_)))|Some(Err(_))|None=>break,_=>{}}
-                }
+            incoming=socket.recv()=>match incoming {
+                Some(Ok(Message::Text(t)))=>{
+                    if let Ok(v)=serde_json::from_str::<Value>(&t){
+                        if v["type"].as_str()==Some("input") {
+                            let result=socket_input(&v,&current).and_then(|_|{
+                                if capture_config(&state).allow_input { Ok(()) }
+                                else { Err(err(StatusCode::FORBIDDEN,"Remote input is disabled in remote_desktop.allow_input")) }
+                            });
+                            if let Err(error)=result {
+                                if send_socket(&mut socket,Message::Text(input_ack(v["id"].as_u64().unwrap_or(0),Err(error)).to_string().into())).await.is_err(){break}
+                                continue;
+                            }
+                        } else {
+                            current.update(&v);
+                            if current.session_id!=Some(sid){break}
+                            remember(&state,&key,&current);
+                        }
+                    }
+                    if !matches!(tokio::time::timeout(Duration::from_secs(5),upstream.send(T::Text(t.as_str().into()))).await,Ok(Ok(()))){break}
+                },
+                Some(Ok(Message::Ping(p)))=>{if send_socket(&mut socket,Message::Pong(p)).await.is_err(){break}},
+                Some(Ok(Message::Close(_)))|Some(Err(_))|None=>break,_=>{}
+            },
+            incoming=upstream.next()=>match incoming {
+                Some(Ok(T::Binary(b)))=>if send_socket(&mut socket,Message::Binary(b)).await.is_err(){break},
+                Some(Ok(T::Text(t)))=>if send_socket(&mut socket,Message::Text(t.as_str().into())).await.is_err(){break},
+                Some(Ok(T::Ping(p)))=>{if !matches!(tokio::time::timeout(Duration::from_secs(5),upstream.send(T::Pong(p))).await,Ok(Ok(()))){break}},
+                Some(Ok(T::Close(_)))|Some(Err(_))|None=>break,_=>{}
+            }
+        }
     }
     let _ = tokio::time::timeout(Duration::from_secs(2), upstream.close(None)).await;
 }
 fn capture_loop(
     mut config: watch::Receiver<CaptureConfig>,
     tx: mpsc::Sender<Result<DesktopFrame, String>>,
+    capture_ready: Arc<AtomicBool>,
 ) {
     let mut capturer = None;
     let mut current = (0usize, 0u64, 0u32);
@@ -599,11 +800,11 @@ fn capture_loop(
                 break;
             }
         };
-        if tx.capacity() == 0 {
-            // A network write already owns the previous frame. Discard this
-            // capture rather than blocking the capture source behind it. A
-            // full next frame restores all JPEG damage rectangles safely.
-            previous.clear();
+        if !capture_ready.load(Ordering::Acquire) {
+            // Keep draining the native source, but only encode after the last
+            // frame was delivered/decoded. Prefetching here would leave an old
+            // frame queued throughout a slow round trip. Keep the last sent
+            // pixels so the next delta includes every intervening change.
             if let Some(wait) =
                 Duration::from_secs_f64(1. / cfg.fps as f64).checked_sub(tick.elapsed())
             {
@@ -618,6 +819,7 @@ fn capture_loop(
             match packet {
                 Ok(packet) => {
                     let size = (last_size != (width, height)).then_some((width, height));
+                    capture_ready.store(false, Ordering::Release);
                     match tx.try_send(Ok(DesktopFrame { packet, size })) {
                         Ok(()) => {
                             last_size = (width, height);
@@ -627,7 +829,10 @@ fn capture_loop(
                                 last_full = Instant::now();
                             }
                         }
-                        Err(mpsc::error::TrySendError::Full(_)) => previous.clear(),
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            capture_ready.store(true, Ordering::Release);
+                            previous.clear();
+                        }
                         Err(mpsc::error::TrySendError::Closed(_)) => break,
                     }
                 }
@@ -1029,26 +1234,54 @@ async fn action(
         )
         .await;
     }
-    #[cfg(not(windows))]
-    {
-        let cfg = resolve_desktop(&state.remote, cfg)?;
-        data["input_backend"] = json!(cfg.backend);
-        tokio::task::spawn_blocking(move || remote_linux::action_in(&data, &cfg.environment))
-            .await
-            .map_err(|e| desktop_error(e.to_string()))?
-            .map_err(desktop_error)?;
-        Ok(Json(json!({"status":"ok"})).into_response())
-    }
-    #[cfg(windows)]
-    local_action(data).await
-}
-async fn local_action(data: Value) -> Result<Response, ApiError> {
-    validate_action(&data)?;
-    tokio::task::spawn_blocking(move || platform::action(&data))
-        .await
-        .map_err(|e| desktop_error(e.to_string()))?
-        .map_err(desktop_error)?;
+    let cfg = resolve_desktop(&state.remote, cfg)?;
+    execute_desktop_input(state.remote, cfg, data, false).await?;
     Ok(Json(json!({"status":"ok"})).into_response())
+}
+async fn execute_desktop_input(
+    state: Arc<RemoteState>,
+    cfg: CaptureConfig,
+    mut data: Value,
+    trusted_agent: bool,
+) -> Result<(), ApiError> {
+    validate_action(&data)?;
+    let allow_input = if trusted_agent {
+        cfg.allow_input
+    } else {
+        state
+            .desktop_config
+            .lock()
+            .map(|c| c.allow_input)
+            .unwrap_or(false)
+    };
+    if !allow_input {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Remote input is disabled in remote_desktop.allow_input",
+        ));
+    }
+    let permit = state
+        .desktop_operations
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Desktop input and clipboard are busy",
+            )
+        })?;
+    data["monitor"] = json!(cfg.monitor);
+    data["input_backend"] = json!(cfg.backend);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        #[cfg(not(windows))]
+        return remote_linux::action_in(&data, &cfg.environment);
+        #[cfg(windows)]
+        platform::action(&data)
+    })
+    .await
+    .map_err(|e| desktop_error(e.to_string()))?
+    .map_err(desktop_error)
 }
 
 async fn rdp_settings(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
@@ -1123,7 +1356,13 @@ async fn update_rdp_settings(
     cfg.remote_desktop
         .validate()
         .map_err(|e| err(StatusCode::BAD_REQUEST, e.to_string()))?;
-    config::save(&state.root, &cfg).map_err(ApiError::from)?;
+    // The server settings API writes the same JSON file. Merge only this
+    // section under the shared config lock so neither update loses the other.
+    config::update(&state.root, |persisted| {
+        persisted.remote_desktop = cfg.remote_desktop.clone();
+        Ok(())
+    })
+    .map_err(ApiError::from)?;
     {
         let mut current = state.remote.desktop_config.lock().map_err(|_| {
             err(
@@ -1272,12 +1511,22 @@ async fn stop_desktop_session(
         ))
     }
 }
-async fn rdp_capabilities() -> Result<Json<Value>, ApiError> {
+async fn rdp_capabilities(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let cfg = resolve_desktop(
+        &state.remote,
+        request_selection(&state.remote, &headers, &query),
+    )?;
     #[cfg(not(windows))]
     {
-        let value = tokio::task::spawn_blocking(|| {
-            let mut value = remote_linux::capabilities();
+        let value = tokio::task::spawn_blocking(move || {
+            let mut value = remote_linux::capabilities_in(&cfg.environment);
             value["sessions"] = remote_session::capabilities();
+            value["input_ws"] = json!(true);
+            value["frame_ack"] = json!(true);
             value
         })
         .await
@@ -1286,47 +1535,78 @@ async fn rdp_capabilities() -> Result<Json<Value>, ApiError> {
     }
     #[cfg(windows)]
     {
+        let _ = cfg;
         Ok(Json(
-            json!({"platform":"windows","capture":{"windows":true,"gpu":false},"input":{"windows":true}}),
+            json!({"platform":"windows","capture":{"windows":true,"gpu":false},"input":{"windows":true},"clipboard":{"windows":true},"input_ws":true,"frame_ack":true}),
         ))
+    }
+}
+fn desktop_operation(state: &RemoteState) -> Result<OwnedSemaphorePermit, ApiError> {
+    state
+        .desktop_operations
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Desktop input and clipboard are busy",
+            )
+        })
+}
+fn clipboard_response(result: Result<String, String>) -> Response {
+    // Clipboard support may disappear when a compositor/session stops. Report
+    // this as a capability so clients stop polling instead of logging 501s.
+    match result {
+        Ok(text) => Json(json!({"text":text,"available":true})).into_response(),
+        Err(error) => Json(json!({"text":"","available":false,"error":error})).into_response(),
     }
 }
 async fn clipboard_get(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
-    let cfg = resolve_desktop(&state.remote, selection(&state.remote, &headers))?;
+    let cfg = resolve_desktop(
+        &state.remote,
+        request_selection(&state.remote, &headers, &query),
+    )?;
     if let Some(sid) = cfg
         .session_id
         .filter(|s| *s != crate::windows_agent::own_session_id())
     {
         return proxy_json(&state.remote, sid, reqwest::Method::GET, "/clipboard", None).await;
     }
+    let permit = desktop_operation(&state.remote)?;
     #[cfg(not(windows))]
     {
-        let text =
-            tokio::task::spawn_blocking(move || remote_linux::clipboard_get_in(&cfg.environment))
-                .await
-                .map_err(|e| desktop_error(e.to_string()))?
-                .map_err(desktop_error)?;
-        Ok(Json(json!({"text":text})).into_response())
+        let result = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            remote_linux::clipboard_get_in(&cfg.environment)
+        })
+        .await
+        .map_err(|e| desktop_error(e.to_string()))?;
+        Ok(clipboard_response(result))
     }
     #[cfg(windows)]
-    local_clipboard_get().await
+    local_clipboard_get(permit).await
 }
-async fn local_clipboard_get() -> Result<Response, ApiError> {
-    let text = tokio::task::spawn_blocking(platform::clipboard_get)
-        .await
-        .map_err(|e| desktop_error(e.to_string()))?
-        .map_err(desktop_error)?;
-    Ok(Json(json!({"text":text})).into_response())
+async fn local_clipboard_get(permit: OwnedSemaphorePermit) -> Result<Response, ApiError> {
+    let result = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        platform::clipboard_get()
+    })
+    .await
+    .map_err(|e| desktop_error(e.to_string()))?;
+    Ok(clipboard_response(result))
 }
 async fn clipboard_set(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(data): Json<Value>,
 ) -> Result<Response, ApiError> {
-    let cfg = resolve_desktop(&state.remote, selection(&state.remote, &headers))?;
+    let mut cfg = selection(&state.remote, &headers);
+    cfg.update(&data);
+    let cfg = resolve_desktop(&state.remote, cfg)?;
     if let Some(sid) = cfg
         .session_id
         .filter(|s| *s != crate::windows_agent::own_session_id())
@@ -1340,10 +1620,12 @@ async fn clipboard_set(
         )
         .await;
     }
+    let permit = desktop_operation(&state.remote)?;
     #[cfg(not(windows))]
     {
         let text = clipboard_text(&data)?;
         tokio::task::spawn_blocking(move || {
+            let _permit = permit;
             remote_linux::clipboard_set_in(&text, &cfg.environment)
         })
         .await
@@ -1352,7 +1634,7 @@ async fn clipboard_set(
         Ok(Json(json!({"status":"ok"})).into_response())
     }
     #[cfg(windows)]
-    local_clipboard_set(data).await
+    local_clipboard_set(data, permit).await
 }
 fn clipboard_text(data: &Value) -> Result<String, ApiError> {
     let text = data["text"]
@@ -1366,12 +1648,18 @@ fn clipboard_text(data: &Value) -> Result<String, ApiError> {
     }
     Ok(text.to_owned())
 }
-async fn local_clipboard_set(data: Value) -> Result<Response, ApiError> {
+async fn local_clipboard_set(
+    data: Value,
+    permit: OwnedSemaphorePermit,
+) -> Result<Response, ApiError> {
     let text = clipboard_text(&data)?;
-    tokio::task::spawn_blocking(move || platform::clipboard_set(&text))
-        .await
-        .map_err(|e| desktop_error(e.to_string()))?
-        .map_err(desktop_error)?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        platform::clipboard_set(&text)
+    })
+    .await
+    .map_err(|e| desktop_error(e.to_string()))?
+    .map_err(desktop_error)?;
     Ok(Json(json!({"status":"ok"})).into_response())
 }
 async fn audio(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
@@ -1543,7 +1831,10 @@ async fn agent_screenshot(
     })?;
     local_screenshot(cfg, Some(permit)).await
 }
-async fn agent_action(Json(data): Json<Value>) -> Result<Response, ApiError> {
+async fn agent_action(
+    State(state): State<Arc<RemoteState>>,
+    Json(data): Json<Value>,
+) -> Result<Response, ApiError> {
     if !data
         .get("allow_input")
         .and_then(Value::as_bool)
@@ -1551,7 +1842,11 @@ async fn agent_action(Json(data): Json<Value>) -> Result<Response, ApiError> {
     {
         return Err(err(StatusCode::FORBIDDEN, "Remote input is disabled"));
     }
-    local_action(data).await
+    let mut cfg = capture_config(&state);
+    cfg.update(&data);
+    cfg.allow_input = true;
+    execute_desktop_input(state, cfg, data, true).await?;
+    Ok(Json(json!({"status":"ok"})).into_response())
 }
 async fn agent_audio(State(state): State<Arc<RemoteState>>) -> Result<Response, ApiError> {
     local_audio(Some(
@@ -1568,11 +1863,14 @@ async fn agent_audio(State(state): State<Arc<RemoteState>>) -> Result<Response, 
     ))
     .await
 }
-async fn agent_clipboard_get() -> Result<Response, ApiError> {
-    local_clipboard_get().await
+async fn agent_clipboard_get(State(state): State<Arc<RemoteState>>) -> Result<Response, ApiError> {
+    local_clipboard_get(desktop_operation(&state)?).await
 }
-async fn agent_clipboard_set(Json(data): Json<Value>) -> Result<Response, ApiError> {
-    local_clipboard_set(data).await
+async fn agent_clipboard_set(
+    State(state): State<Arc<RemoteState>>,
+    Json(data): Json<Value>,
+) -> Result<Response, ApiError> {
+    local_clipboard_set(data, desktop_operation(&state)?).await
 }
 
 #[derive(Clone, Copy)]
@@ -1585,9 +1883,6 @@ struct Monitor {
 #[cfg(not(windows))]
 mod platform {
     use super::*;
-    pub fn action(value: &Value) -> Result<(), String> {
-        remote_linux::action(value)
-    }
     pub fn clipboard_get() -> Result<String, String> {
         remote_linux::clipboard_get()
     }
@@ -2540,6 +2835,135 @@ mod tests {
         assert_eq!(c.session_id, None);
     }
     #[test]
+    fn socket_actions_keep_the_connection_destination_and_pointer_type() {
+        let cfg = CaptureConfig {
+            monitor: 3,
+            desktop_session: Some("created123".into()),
+            ..Default::default()
+        };
+        let input = json!({"type":"input","id":1,"data":{
+            "action":"mousedown","type":"touch","button":"left",
+            "monitor":3,"session_id":null,"desktop_session":"created123"
+        }});
+        let (id, data) = socket_input(&input, &cfg).unwrap();
+        assert_eq!(id, 1);
+        assert_eq!(data["type"], "touch");
+        for field in ["monitor", "desktop_session"] {
+            let mut wrong = input.clone();
+            wrong["data"][field] = if field == "monitor" {
+                json!(4)
+            } else {
+                json!("other")
+            };
+            assert!(matches!(
+                socket_input(&wrong, &cfg),
+                Err(ApiError(StatusCode::CONFLICT, _))
+            ));
+        }
+        for id in [0u64, 9_007_199_254_740_992] {
+            let mut invalid = input.clone();
+            invalid["id"] = json!(id);
+            assert!(socket_input(&invalid, &cfg).is_err());
+        }
+    }
+    #[test]
+    fn disconnect_cleanup_tracks_only_successful_mouse_presses() {
+        let mut held = HashMap::new();
+        let cfg = CaptureConfig {
+            allow_input: false,
+            ..Default::default()
+        };
+        let press = || {
+            (
+                cfg.clone(),
+                json!({
+                    "action":"mousedown",
+                    "button":"left",
+                    "x_percent":0.5,
+                    "y_percent":0.5
+                }),
+            )
+        };
+        update_held_buttons(&mut held, "mousedown", "left", false, Some(press()));
+        assert!(
+            held.is_empty(),
+            "a denied press is not released during disconnect cleanup"
+        );
+        update_held_buttons(&mut held, "mousedown", "left", true, Some(press()));
+        assert_eq!(held.len(), 1);
+        update_held_buttons(&mut held, "mouseup", "left", false, None);
+        assert_eq!(held.len(), 1, "failed release remains eligible for cleanup");
+        update_held_buttons(&mut held, "mouseup", "left", true, None);
+        assert!(held.is_empty());
+    }
+    #[test]
+    fn clipboard_query_can_clear_an_old_created_session() {
+        let state = RemoteState::with_config(config::RemoteDesktopConfig::default());
+        let headers = HeaderMap::new();
+        remember(
+            &state,
+            &browser_key(&headers),
+            &CaptureConfig {
+                monitor: 2,
+                desktop_session: Some("old123".into()),
+                session_id: Some(42),
+                ..Default::default()
+            },
+        );
+        let cfg = request_selection(
+            &state,
+            &headers,
+            &HashMap::from([
+                ("monitor".into(), "1".into()),
+                ("desktop_session".into(), "".into()),
+                ("session_id".into(), "null".into()),
+            ]),
+        );
+        assert_eq!(cfg.monitor, 1);
+        assert_eq!(cfg.desktop_session, None);
+        assert_eq!(cfg.session_id, None);
+    }
+    #[tokio::test]
+    async fn disabled_socket_input_cannot_override_permission_and_operations_are_bounded() {
+        let state = Arc::new(RemoteState::with_config(
+            config::RemoteDesktopConfig::default(),
+        ));
+        let cfg = CaptureConfig {
+            allow_input: true,
+            ..Default::default()
+        };
+        let result = execute_desktop_input(
+            state.clone(),
+            cfg,
+            json!({"action":"click","allow_input":true}),
+            false,
+        )
+        .await;
+        assert!(matches!(result, Err(ApiError(StatusCode::FORBIDDEN, _))));
+        let held: Vec<_> = (0..8).map(|_| desktop_operation(&state).unwrap()).collect();
+        assert!(matches!(
+            desktop_operation(&state),
+            Err(ApiError(StatusCode::TOO_MANY_REQUESTS, _))
+        ));
+        drop(held);
+        assert_eq!(state.desktop_operations.available_permits(), 8);
+    }
+    #[tokio::test]
+    async fn unavailable_clipboard_is_a_capability_response() {
+        let response = clipboard_response(Err("No desktop session".into()));
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["available"], false);
+        assert_eq!(value["text"], "");
+        assert_eq!(
+            input_ack(7, Err(err(StatusCode::CONFLICT, "other desktop")))["status"],
+            409
+        );
+    }
+    #[test]
     fn cookie_selection_ignores_other_cookies() {
         let mut a = HeaderMap::new();
         a.insert("cookie", "theme=dark; winmng_session=abc".parse().unwrap());
@@ -2659,9 +3083,16 @@ mod tests {
     }
     #[cfg(not(windows))]
     #[tokio::test]
-    async fn unsupported_is_explicit() {
+    async fn unsupported_backend_is_explicit() {
+        // Use an explicitly unsupported input backend. A desktop may be
+        // available on the test host; never inject input into its session.
+        let environment = remote_linux::DesktopEnvironment {
+            backend: "gpu".into(),
+            ..Default::default()
+        };
         assert!(matches!(
-            local_action(json!({"action":"click"})).await,
+            remote_linux::action_in(&json!({"action":"click"}), &environment)
+                .map_err(desktop_error),
             Err(ApiError(StatusCode::NOT_IMPLEMENTED, _))
         ));
         assert!(matches!(

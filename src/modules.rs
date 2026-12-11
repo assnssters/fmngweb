@@ -8,7 +8,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io::Read,
     path::{Component, Path as FsPath, PathBuf},
     sync::{
@@ -21,7 +21,7 @@ use tokio::{
     fs,
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
     process::{Child, Command},
-    sync::{Mutex, RwLock},
+    sync::{Mutex, OwnedMutexGuard, OwnedSemaphorePermit, RwLock, Semaphore},
     task::JoinHandle,
 };
 
@@ -32,6 +32,8 @@ const MAX_LOG_LINE: usize = 8_000;
 const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_EDIT_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_MODULES: usize = 64;
+const MAX_PACKAGE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_PRESERVED_FILES: usize = 100_000;
 
 #[derive(Default)]
 struct LogBuffer {
@@ -83,7 +85,8 @@ impl Drop for ModuleProcess {
 
 pub struct ModulesState {
     root: PathBuf,
-    operations: Mutex<()>,
+    operations: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    installation: Arc<Semaphore>,
     processes: Mutex<HashMap<String, ModuleProcess>>,
     logs: RwLock<HashMap<String, SharedLog>>,
     shutting_down: AtomicBool,
@@ -94,7 +97,8 @@ impl ModulesState {
     pub fn new(root: &FsPath) -> Self {
         Self {
             root: root.join("modules"),
-            operations: Mutex::new(()),
+            operations: std::sync::Mutex::new(HashMap::new()),
+            installation: Arc::new(Semaphore::new(1)),
             processes: Mutex::new(HashMap::new()),
             logs: RwLock::new(HashMap::new()),
             shutting_down: AtomicBool::new(false),
@@ -105,6 +109,32 @@ impl ModulesState {
                 .build()
                 .unwrap_or_default(),
         }
+    }
+    /// Fail promptly instead of queuing clicks behind a long action/download.
+    /// Separate module locks keep unrelated modules responsive.
+    fn operation(&self, id: &str) -> Result<OwnedMutexGuard<()>> {
+        validate_id(id)?;
+        let key = module_key(id, cfg!(windows));
+        let mut operations = self
+            .operations
+            .lock()
+            .map_err(|_| bad("module operation lock is unavailable"))?;
+        operations.retain(|_, operation| Arc::strong_count(operation) > 1);
+        if operations.len() >= MAX_MODULES && !operations.contains_key(&key) {
+            return Err(conflict("Too many module operations; retry shortly"));
+        }
+        operations
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| conflict("Module is busy; wait for its current action to finish"))
+    }
+    fn package_slot(&self) -> Result<OwnedSemaphorePermit> {
+        self.installation
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| conflict("Another module install or update is in progress"))
     }
     fn dir(&self, id: &str) -> Result<PathBuf> {
         validate_id(id)?;
@@ -173,15 +203,37 @@ impl ModulesState {
         fs::write(&tmp, serialized).await?;
         replace_file(&tmp, &resolve(&dir, "module_config.json")?).await
     }
+    async fn action_log(&self, id: &str) -> Result<SharedLog> {
+        let key = module_key(id, cfg!(windows));
+        // Keep the same process -> logs lock order as process startup. A log
+        // still held by a foreground action/reader belongs to that active run.
+        let processes = self.processes.lock().await;
+        let mut logs = self.logs.write().await;
+        if let Some(log) = logs.get(&key) {
+            return Ok(log.clone());
+        }
+        if logs.len() >= 128 {
+            let stale = logs
+                .iter()
+                .find(|(id, log)| !processes.contains_key(*id) && Arc::strong_count(log) == 1)
+                .map(|(id, _)| id.clone())
+                .ok_or_else(|| conflict("Too many active module output streams"))?;
+            logs.remove(&stale);
+        }
+        let log = Arc::new(RwLock::new(LogBuffer::default()));
+        logs.insert(key, log.clone());
+        Ok(log)
+    }
     async fn is_running(&self, id: &str) -> bool {
+        let key = module_key(id, cfg!(windows));
         let finished = {
             let mut processes = self.processes.lock().await;
-            if let Some(process) = processes.get_mut(id)
+            if let Some(process) = processes.get_mut(&key)
                 && matches!(process.child.try_wait(), Ok(None))
             {
                 return true;
             }
-            processes.remove(id)
+            processes.remove(&key)
         };
         if let Some(process) = finished {
             finish_process(process).await;
@@ -213,6 +265,7 @@ impl ModulesState {
         mut command: Command,
         dir: PathBuf,
     ) -> Result<Value> {
+        let key = module_key(id, cfg!(windows));
         command
             .current_dir(dir)
             .stdin(std::process::Stdio::null())
@@ -227,11 +280,22 @@ impl ModulesState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(bad("module manager is shutting down"));
         }
-        if children.contains_key(id) {
+        if children.contains_key(&key) {
             return Ok(json!({"status":"ok","message":"already running"}));
         }
         if children.len() >= MAX_MODULES {
             return Err(bad("too many running modules"));
+        }
+        let mut logs = self.logs.write().await;
+        if logs.len() >= 128 && !logs.contains_key(&key) {
+            let stale = logs
+                .iter()
+                .find(|(module_id, log)| {
+                    !children.contains_key(*module_id) && Arc::strong_count(log) == 1
+                })
+                .map(|(module_id, _)| module_id.clone())
+                .ok_or_else(|| conflict("Too many active module output streams"))?;
+            logs.remove(&stale);
         }
         let mut child = command.spawn()?;
         let pid = child.id();
@@ -243,21 +307,10 @@ impl ModulesState {
         if let Some(err) = child.stderr.take() {
             readers.push(tokio::spawn(capture_logs(output.clone(), err, true)));
         }
-        {
-            let mut logs = self.logs.write().await;
-            if logs.len() >= 128
-                && !logs.contains_key(id)
-                && let Some(stale) = logs
-                    .keys()
-                    .find(|module_id| !children.contains_key(*module_id))
-                    .cloned()
-            {
-                logs.remove(&stale);
-            }
-            logs.insert(id.to_owned(), output);
-        }
+        logs.insert(key.clone(), output);
+        drop(logs);
         children.insert(
-            id.to_owned(),
+            key.clone(),
             ModuleProcess {
                 child,
                 pid,
@@ -267,7 +320,7 @@ impl ModulesState {
         // A task holds only a Weak reference between ticks: dropping a manager
         // must release its children, readers and log buffers without shutdown().
         let state = Arc::downgrade(self);
-        let module_id = id.to_owned();
+        let module_id = key;
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
@@ -327,7 +380,7 @@ impl ModulesState {
             return Err(bad("too many running modules"));
         }
         processes.insert(
-            id.to_owned(),
+            module_key(id, cfg!(windows)),
             ModuleProcess {
                 child,
                 pid,
@@ -339,7 +392,12 @@ impl ModulesState {
     async fn stop(&self, id: &str) -> Result<()> {
         validate_id(id)?;
         // Never hold the shared map lock while waiting on OS processes or pipes.
-        let process = { self.processes.lock().await.remove(id) };
+        let process = {
+            self.processes
+                .lock()
+                .await
+                .remove(&module_key(id, cfg!(windows)))
+        };
         if let Some(process) = process {
             finish_process(process).await;
         }
@@ -401,6 +459,9 @@ async fn finish_process(mut process: ModuleProcess) {
 fn bad(message: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, message.into())
 }
+fn conflict(message: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::CONFLICT, message.into())
+}
 fn notfound(message: impl Into<String>) -> ApiError {
     ApiError(StatusCode::NOT_FOUND, message.into())
 }
@@ -418,6 +479,7 @@ fn validate_id(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 120
         || id.starts_with('.')
+        || (cfg!(windows) && !portable_component(id))
         || !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
@@ -425,6 +487,35 @@ fn validate_id(id: &str) -> Result<()> {
         return Err(bad("invalid module id"));
     }
     Ok(())
+}
+fn module_key(id: &str, windows: bool) -> String {
+    if windows {
+        id.to_ascii_lowercase()
+    } else {
+        id.to_owned()
+    }
+}
+fn protected_root_name(name: &std::ffi::OsStr, windows: bool) -> bool {
+    let name = name.to_string_lossy();
+    let name = module_key(&name, windows);
+    matches!(name.as_str(), "module_config.json" | "data")
+}
+fn portable_component(name: &str) -> bool {
+    if name.is_empty()
+        || name.ends_with(['.', ' '])
+        || name
+            .chars()
+            .any(|c| c.is_control() || ":*?\"<>|\\".contains(c))
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) && !(stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 fn filename(name: &str) -> Result<String> {
     let name = if cfg!(windows) {
@@ -975,6 +1066,10 @@ pub fn router() -> Router<AppState> {
             "/api/modules/import",
             post(import_zip).layer(DefaultBodyLimit::disable()),
         )
+        .route(
+            "/api/modules/update",
+            post(update_zip).layer(DefaultBodyLimit::disable()),
+        )
         .route("/api/modules/run", post(run))
         .route("/api/modules/stop", post(stop))
         .route("/api/modules/restart", post(restart))
@@ -1037,28 +1132,36 @@ async fn detail(
 }
 async fn run(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
     let id = id(&v)?;
-    let _op = s.modules.operations.lock().await;
+    let _op = s.modules.operation(id)?;
     Ok(Json(s.modules.start(id).await?))
 }
 async fn stop(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
     let id = id(&v)?;
-    let _op = s.modules.operations.lock().await;
+    let _op = s.modules.operation(id)?;
     s.modules.stop(id).await?;
     Ok(Json(json!({"status":"ok"})))
 }
 async fn restart(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
     let id = id(&v)?;
-    let _op = s.modules.operations.lock().await;
+    let _op = s.modules.operation(id)?;
     s.modules.stop(id).await?;
     Ok(Json(s.modules.start(id).await?))
 }
 async fn delete_module(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
     let id = id(&v)?;
-    let _op = s.modules.operations.lock().await;
+    let operation = s.modules.operation(id)?;
     s.modules.stop(id).await?;
     let dir = s.modules.dir(id)?;
-    fs::remove_dir_all(dir).await?;
-    s.modules.logs.write().await.remove(id);
+    let modules = s.modules.clone();
+    let key = module_key(id, cfg!(windows));
+    tokio::task::spawn_blocking(move || {
+        let _operation = operation;
+        std::fs::remove_dir_all(dir)?;
+        modules.logs.blocking_write().remove(&key);
+        Ok::<_, std::io::Error>(())
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))??;
     Ok(Json(json!({"status":"ok"})))
 }
 async fn logs(
@@ -1067,7 +1170,13 @@ async fn logs(
 ) -> Result<Json<Value>> {
     let id = query_id(&q)?;
     s.modules.manifest(id).await?;
-    let output = s.modules.logs.read().await.get(id).cloned();
+    let output = s
+        .modules
+        .logs
+        .read()
+        .await
+        .get(&module_key(id, cfg!(windows)))
+        .cloned();
     let lines: Vec<_> = if let Some(output) = output {
         let output = output.read().await;
         output
@@ -1090,7 +1199,13 @@ async fn shell_exec(State(s): State<AppState>, Json(v): Json<Value>) -> Result<J
     if !s.modules.is_running(id).await {
         return Err(bad("module is stopped"));
     }
-    let output = s.modules.logs.read().await.get(id).cloned();
+    let output = s
+        .modules
+        .logs
+        .read()
+        .await
+        .get(&module_key(id, cfg!(windows)))
+        .cloned();
     let mut out =
         crate::shell::execute_command(cmd, &s.modules.dir(id)?, Duration::from_secs(30)).await?;
     // This buffer belongs to the run that accepted the command. A concurrent
@@ -1111,12 +1226,12 @@ async fn shell_exec(State(s): State<AppState>, Json(v): Json<Value>) -> Result<J
 }
 async fn config_set(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
     let id = id(&v)?;
+    let _op = s.modules.operation(id)?;
     s.modules.manifest(id).await?;
     let values = v["values"]
         .as_object()
         .or_else(|| v["config"].as_object())
         .ok_or_else(|| bad("values must be object"))?;
-    let _op = s.modules.operations.lock().await;
     let mut config = s.modules.config(id).await?;
     config
         .as_object_mut()
@@ -1127,13 +1242,13 @@ async fn config_set(State(s): State<AppState>, Json(v): Json<Value>) -> Result<J
 }
 async fn action(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
     let id = id(&v)?;
+    let _op = s.modules.operation(id)?;
     let action_id = v["action_id"].as_str().unwrap_or("");
     let m = s.modules.manifest(id).await?;
     let action = m["ui"]["actions"]
         .as_array()
         .and_then(|a| a.iter().find(|x| x["id"].as_str() == Some(action_id)))
         .ok_or_else(|| notfound("action not found"))?;
-    let _op = s.modules.operations.lock().await;
     let mut config = s.modules.config(id).await?;
     if let Some(values) = v["values"].as_object().or_else(|| v["config"].as_object()) {
         config
@@ -1159,14 +1274,7 @@ async fn action(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<
         return Err(bad("action program is required"));
     }
     let command = action_command(action, &m, &config, &dir)?;
-    let log = s
-        .modules
-        .logs
-        .read()
-        .await
-        .get(id)
-        .cloned()
-        .unwrap_or_else(|| Arc::new(RwLock::new(LogBuffer::default())));
+    let log = s.modules.action_log(id).await?;
     if action["background"].as_bool().unwrap_or(false) {
         s.modules
             .spawn_background_action(id, command, dir, log)
@@ -1198,11 +1306,17 @@ async fn read_upload(root: &FsPath, mut multipart: Multipart, limit: u64) -> Res
         tempfile: temp,
     };
     let mut seen = false;
+    let mut field_count = 0;
+    let mut field_bytes = 0;
     while let Some(mut f) = multipart
         .next_field()
         .await
         .map_err(|e| bad(e.to_string()))?
     {
+        field_count += 1;
+        if field_count > 16 {
+            return Err(bad("too many multipart fields"));
+        }
         let name = f.name().unwrap_or("").to_owned();
         if name == "file" {
             if seen {
@@ -1226,6 +1340,10 @@ async fn read_upload(root: &FsPath, mut multipart: Multipart, limit: u64) -> Res
                 if bytes.len() + chunk.len() > 16 * 1024 {
                     return Err(bad("multipart field too large"));
                 }
+                field_bytes += chunk.len();
+                if field_bytes > 64 * 1024 {
+                    return Err(bad("multipart fields are too large"));
+                }
                 bytes.extend_from_slice(&chunk);
             }
             let text = String::from_utf8(bytes).map_err(|_| bad("invalid form field"))?;
@@ -1248,7 +1366,7 @@ async fn upload_data(State(s): State<AppState>, mp: Multipart) -> Result<Json<Va
         return Err(bad("field is required"));
     }
     s.modules.manifest(&upload.id).await?;
-    let _op = s.modules.operations.lock().await;
+    let _op = s.modules.operation(&upload.id)?;
     let dir = s.modules.dir(&upload.id)?;
     let destination = resolve(&dir, &format!("data/{}", upload.filename))?;
     fs::create_dir_all(destination.parent().unwrap()).await?;
@@ -1267,7 +1385,14 @@ struct StagedModule {
 }
 impl Drop for StagedModule {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.directory);
+        let directory = self.directory.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(move || {
+                let _ = std::fs::remove_dir_all(directory);
+            });
+        } else {
+            let _ = std::fs::remove_dir_all(directory);
+        }
     }
 }
 fn stage_module(root: &FsPath, archive: &FsPath) -> Result<StagedModule> {
@@ -1276,7 +1401,8 @@ fn stage_module(root: &FsPath, archive: &FsPath) -> Result<StagedModule> {
     if zip.len() > 10_000 {
         return Err(bad("too many archive entries"));
     }
-    let mut candidate = None;
+    let mut candidates = Vec::new();
+    let mut archive_paths = HashSet::new();
     let mut total = 0u64;
     for i in 0..zip.len() {
         let entry = zip.by_index(i).map_err(|e| bad(e.to_string()))?;
@@ -1287,6 +1413,28 @@ fn stage_module(root: &FsPath, archive: &FsPath) -> Result<StagedModule> {
         let path = entry
             .enclosed_name()
             .ok_or_else(|| bad("invalid archive path"))?;
+        // Reject parent components before stripping a wrapper directory: an
+        // otherwise enclosed `wrapper/../outside` would escape the stage.
+        if path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        {
+            return Err(bad("invalid archive path"));
+        }
+        let portable_path = path
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy().to_lowercase())
+            .collect::<Vec<_>>()
+            .join("/");
+        if path
+            .components()
+            .any(|component| !portable_component(&component.as_os_str().to_string_lossy()))
+        {
+            return Err(bad("archive contains a non-portable filename"));
+        }
+        if !archive_paths.insert(portable_path) {
+            return Err(bad("duplicate or case-conflicting archive paths"));
+        }
         if entry.name().contains('\\') || (cfg!(windows) && entry.name().contains(':')) {
             return Err(bad("invalid archive path"));
         }
@@ -1296,17 +1444,19 @@ fn stage_module(root: &FsPath, archive: &FsPath) -> Result<StagedModule> {
         if path.file_name() == Some(std::ffi::OsStr::new("manifest.json"))
             && path.components().count() <= 2
         {
-            if candidate
-                .as_ref()
-                .is_some_and(|x: &PathBuf| x.components().count() <= path.components().count())
-            {
-                continue;
-            }
-            candidate = Some(path.to_owned());
+            candidates.push(path.to_owned());
         }
     }
-    let manifest_path =
-        candidate.ok_or_else(|| bad("manifest.json is required at root or first level"))?;
+    candidates.sort_by_key(|path| path.components().count());
+    let manifest_path = candidates
+        .first()
+        .ok_or_else(|| bad("manifest.json is required at root or first level"))?;
+    if candidates
+        .get(1)
+        .is_some_and(|path| path.components().count() == manifest_path.components().count())
+    {
+        return Err(bad("archive contains multiple module roots"));
+    }
     let prefix = manifest_path.parent().unwrap_or(FsPath::new(""));
     let m: Value = {
         let mut entry = zip
@@ -1374,17 +1524,221 @@ fn stage_module(root: &FsPath, archive: &FsPath) -> Result<StagedModule> {
             std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode & 0o777))?;
         }
     }
-    let entry = m["entry"]
-        .as_str()
-        .ok_or_else(|| bad("manifest entry is required"))?;
-    let entry = resolve(&stage.directory, entry)?;
-    if !entry.is_file() {
-        return Err(bad("entry file not found"));
+    if let Some(entry) = m.get("entry") {
+        let entry = entry
+            .as_str()
+            .ok_or_else(|| bad("manifest entry must be a string"))?;
+        let entry = resolve(&stage.directory, entry)?;
+        if !entry.is_file() {
+            return Err(bad("entry file not found"));
+        }
     }
     Ok(stage)
 }
+/// Merge old files into a validated package without changing the live module.
+/// Hard links avoid duplicating large user files; package-owned files replace
+/// matching old files except for configuration and the persistent data tree.
+fn preserve_installed(existing: &FsPath, staged: &FsPath) -> Result<()> {
+    let mut pending = vec![(existing.to_owned(), staged.to_owned(), false, 0usize)];
+    let mut directory_permissions = vec![(
+        staged.to_owned(),
+        std::fs::metadata(existing)?.permissions(),
+    )];
+    let mut entries = 0usize;
+    let mut copied = 0u64;
+    while let Some((source, destination, protected, depth)) = pending.pop() {
+        if depth > 128 {
+            return Err(bad("installed module directory nesting is too deep"));
+        }
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            entries += 1;
+            if entries > MAX_PRESERVED_FILES {
+                return Err(bad("installed module has too many files to update safely"));
+            }
+            let name = entry.file_name();
+            let source = entry.path();
+            let destination = destination.join(&name);
+            let metadata = std::fs::symlink_metadata(&source)?;
+            if metadata.file_type().is_symlink() || !(metadata.is_file() || metadata.is_dir()) {
+                return Err(bad(
+                    "installed module contains a link or special file; update cancelled",
+                ));
+            }
+            let protected = protected || (depth == 0 && protected_root_name(&name, cfg!(windows)));
+            let target = match std::fs::symlink_metadata(&destination) {
+                Ok(metadata) => Some(metadata),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            if target
+                .as_ref()
+                .is_some_and(|target| target.is_dir() != metadata.is_dir())
+            {
+                return Err(conflict(
+                    "package file conflicts with an installed directory; update cancelled",
+                ));
+            }
+            if metadata.is_dir() {
+                if target.is_none() {
+                    std::fs::create_dir(&destination)?;
+                }
+                directory_permissions.push((destination.clone(), metadata.permissions()));
+                pending.push((source, destination, protected, depth + 1));
+            } else if target.is_none() || protected {
+                if target.is_some() {
+                    std::fs::remove_file(&destination)?;
+                }
+                if std::fs::hard_link(&source, &destination).is_err() {
+                    copied = copied.saturating_add(metadata.len());
+                    if copied > MAX_ARCHIVE_BYTES {
+                        return Err(bad(
+                            "preserving module data would require copying more than 1 GiB",
+                        ));
+                    }
+                    std::fs::copy(&source, &destination)?;
+                }
+            }
+        }
+    }
+    // Apply restrictive modes only after merging, so private data directories
+    // retain their access permissions without preventing staging writes.
+    for (directory, permissions) in directory_permissions.into_iter().rev() {
+        std::fs::set_permissions(directory, permissions)?;
+    }
+    Ok(())
+}
+
+fn ensure_module_capacity(root: &FsPath) -> Result<()> {
+    let mut count = 0;
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if validate_id(&entry.file_name().to_string_lossy()).is_ok() && entry.file_type()?.is_dir()
+        {
+            count += 1;
+            if count >= MAX_MODULES {
+                return Err(conflict("Maximum of 64 installed modules reached"));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn swap_staged(
+    staged: &FsPath,
+    destination: &FsPath,
+    backup: &FsPath,
+    existed: bool,
+) -> Result<()> {
+    if existed {
+        std::fs::rename(destination, backup)?;
+    }
+    if let Err(error) = std::fs::rename(staged, destination) {
+        if existed && let Err(restore) = std::fs::rename(backup, destination) {
+            // Keep the backup for recovery if the filesystem refuses rollback.
+            return Err(ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!(
+                    "Update failed ({error}); rollback failed ({restore}); previous module retained at {}",
+                    backup.display()
+                ),
+            ));
+        }
+        return Err(error.into());
+    }
+    if existed {
+        let _ = std::fs::remove_dir_all(backup);
+    }
+    Ok(())
+}
+
+fn install_staged(root: &FsPath, stage: &StagedModule, expected: Option<&str>) -> Result<bool> {
+    if let Some(expected) = expected {
+        validate_id(expected)?;
+        if stage.id != expected {
+            return Err(bad("ZIP manifest id must match the module being updated"));
+        }
+    }
+    let destination = root.join(&stage.id);
+    let existed = match std::fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => true,
+        Ok(_) => return Err(bad("module destination must be a directory, not a link")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if expected.is_some() && !existed {
+        return Err(notfound("module to update is not installed"));
+    }
+    if existed {
+        preserve_installed(&destination, &stage.directory)?;
+    } else {
+        ensure_module_capacity(root)?;
+    }
+    let backup = root.join(format!(".previous-{}", crate::random_id()));
+    swap_staged(&stage.directory, &destination, &backup, existed)?;
+    Ok(existed)
+}
+
+async fn package_upload(s: &AppState, mp: Multipart) -> Result<Uploaded> {
+    tokio::time::timeout(
+        Duration::from_secs(600),
+        read_upload(&s.root, mp, MAX_PACKAGE_BYTES),
+    )
+    .await
+    .map_err(|_| bad("module upload timed out"))?
+}
+
+async fn apply_zip(
+    s: &AppState,
+    upload: Uploaded,
+    expected: Option<String>,
+    slot: OwnedSemaphorePermit,
+) -> Result<Json<Value>> {
+    fs::create_dir_all(&s.modules.root).await?;
+    let root = s.modules.root.clone();
+    // The task owns the upload and permit even if its HTTP request disconnects.
+    let (stage, upload, slot) = tokio::task::spawn_blocking(move || {
+        let stage = stage_module(&root, &upload.tempfile.0)?;
+        Ok::<_, ApiError>((stage, upload, slot))
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))??;
+    if expected
+        .as_ref()
+        .is_some_and(|expected| *expected != stage.id)
+    {
+        return Err(bad("ZIP manifest id must match the module being updated"));
+    }
+    let operation = s.modules.operation(&stage.id)?;
+    if s.modules.is_running(&stage.id).await {
+        return Err(conflict("Module is running; stop it before updating"));
+    }
+    let root = s.modules.root.clone();
+    let value = tokio::task::spawn_blocking(move || {
+        // Hold locks through commit and rollback, including cancelled requests.
+        let (_operation, _slot, _upload) = (operation, slot, upload);
+        let updated = install_staged(&root, &stage, expected.as_deref())?;
+        Ok::<_, ApiError>(json!({"status":"ok","module_id":stage.id,"updated":updated}))
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))??;
+    Ok(Json(value))
+}
+
+async fn update_zip(State(s): State<AppState>, mp: Multipart) -> Result<Json<Value>> {
+    let slot = s.modules.package_slot()?;
+    let upload = package_upload(&s, mp).await?;
+    validate_id(&upload.id)?;
+    if !upload.filename.to_ascii_lowercase().ends_with(".zip") {
+        return Err(bad("Module updates require a .zip file"));
+    }
+    let expected = upload.id.clone();
+    apply_zip(&s, upload, Some(expected), slot).await
+}
+
 async fn import_zip(State(s): State<AppState>, mp: Multipart) -> Result<Json<Value>> {
-    let upload = read_upload(&s.root, mp, 128 * 1024 * 1024).await?;
+    let slot = s.modules.package_slot()?;
+    let upload = package_upload(&s, mp).await?;
     let filename = upload.filename.to_ascii_lowercase();
     if filename.ends_with(".json") {
         let bytes = read_limited(&upload.tempfile.0, 1024 * 1024, "manifest").await?;
@@ -1401,14 +1755,23 @@ async fn import_zip(State(s): State<AppState>, mp: Multipart) -> Result<Json<Val
             .replace(' ', "_");
         validate_id(&id)?;
         fs::create_dir_all(&s.modules.root).await?;
-        let _op = s.modules.operations.lock().await;
+        let _op = s.modules.operation(&id)?;
+        if s.modules.is_running(&id).await {
+            return Err(conflict("Module is running; stop it before updating"));
+        }
         let destination = s.modules.root.join(&id);
+        let mut updated = true;
         match fs::symlink_metadata(&destination).await {
             Ok(_) => {
                 s.modules.dir(&id)?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let root = s.modules.root.clone();
+                tokio::task::spawn_blocking(move || ensure_module_capacity(&root))
+                    .await
+                    .map_err(|e| bad(e.to_string()))??;
                 fs::create_dir(&destination).await?;
+                updated = false;
             }
             Err(error) => return Err(error.into()),
         }
@@ -1417,44 +1780,14 @@ async fn import_zip(State(s): State<AppState>, mp: Multipart) -> Result<Json<Val
         let _guard = TempFile(temporary.clone());
         fs::write(&temporary, bytes).await?;
         replace_file(&temporary, &resolve(&directory, "manifest.json")?).await?;
-        return Ok(Json(json!({"status":"ok","module_id":id})));
+        return Ok(Json(
+            json!({"status":"ok","module_id":id,"updated":updated}),
+        ));
     }
     if !filename.ends_with(".zip") {
         return Err(bad("Only .json or .zip supported"));
     }
-    fs::create_dir_all(&s.modules.root).await?;
-    let root = s.modules.root.clone();
-    let path = upload.tempfile.0.clone();
-    let stage = tokio::task::spawn_blocking(move || stage_module(&root, &path))
-        .await
-        .map_err(|e| bad(e.to_string()))??;
-    let _op = s.modules.operations.lock().await;
-    s.modules.stop(&stage.id).await?;
-    let dest = s.modules.root.join(&stage.id);
-    if let Ok(md) = fs::symlink_metadata(&dest).await
-        && md.file_type().is_symlink()
-    {
-        return Err(bad("module destination cannot be a link"));
-    }
-    let backup = s
-        .modules
-        .root
-        .join(format!(".previous-{}", crate::random_id()));
-    let existed = fs::try_exists(&dest).await?;
-    if existed {
-        fs::rename(&dest, &backup).await?;
-    }
-    if let Err(e) = fs::rename(&stage.directory, &dest).await {
-        if existed {
-            let _ = fs::rename(&backup, &dest).await;
-        }
-        return Err(e.into());
-    }
-    if existed {
-        let _ = fs::remove_dir_all(backup).await;
-    }
-    s.modules.logs.write().await.remove(&stage.id);
-    Ok(Json(json!({"status":"ok","module_id":stage.id})))
+    apply_zip(&s, upload, None, slot).await
 }
 
 async fn file_list(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
@@ -1496,6 +1829,7 @@ async fn file_read(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Js
     Ok(Json(json!({"content":String::from_utf8_lossy(&bytes)})))
 }
 async fn file_write(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let _op = s.modules.operation(id(&v)?)?;
     let dir = s.modules.dir(id(&v)?)?;
     let path = resolve(&dir, v["path"].as_str().unwrap_or(""))?;
     non_root(&dir, &path)?;
@@ -1516,6 +1850,7 @@ async fn file_write(State(s): State<AppState>, Json(v): Json<Value>) -> Result<J
     Ok(Json(json!({"status":"ok"})))
 }
 async fn file_mkdir(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let _op = s.modules.operation(id(&v)?)?;
     let dir = s.modules.dir(id(&v)?)?;
     let base = resolve(&dir, v["path"].as_str().unwrap_or(""))?;
     let n = v["name"].as_str().unwrap_or("");
@@ -1526,6 +1861,7 @@ async fn file_mkdir(State(s): State<AppState>, Json(v): Json<Value>) -> Result<J
     Ok(Json(json!({"status":"ok"})))
 }
 async fn file_delete(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let operation = s.modules.operation(id(&v)?)?;
     let dir = s.modules.dir(id(&v)?)?;
     let paths = v["paths"]
         .as_array()
@@ -1539,20 +1875,28 @@ async fn file_delete(State(s): State<AppState>, Json(v): Json<Value>) -> Result<
         non_root(&dir, &path)?;
         checked.push(path);
     }
-    for path in checked {
-        let md = fs::symlink_metadata(&path).await?;
-        if md.is_dir() {
-            fs::remove_dir_all(path).await?;
-        } else {
-            fs::remove_file(path).await?;
+    tokio::task::spawn_blocking(move || {
+        let _operation = operation;
+        for path in checked {
+            let md = std::fs::symlink_metadata(&path)?;
+            if md.is_dir() {
+                std::fs::remove_dir_all(path)?;
+            } else {
+                std::fs::remove_file(path)?;
+            }
         }
-    }
+        Ok::<_, ApiError>(())
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))??;
     Ok(Json(json!({"status":"ok"})))
 }
 async fn file_copy(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let operation = s.modules.operation(id(&v)?)?;
     let dir = s.modules.dir(id(&v)?)?;
     let dest = resolve(&dir, v["dest"].as_str().unwrap_or(""))?;
     fs::create_dir_all(&dest).await?;
+    let mut copies = Vec::new();
     for rel in v["sources"]
         .as_array()
         .ok_or_else(|| bad("sources must be array"))?
@@ -1570,14 +1914,21 @@ async fn file_copy(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Js
                 .unwrap()
                 .to_string_lossy(),
         )?;
-        let src2 = src.clone();
-        tokio::task::spawn_blocking(move || crate::files::copy_path(&src2, &out))
-            .await
-            .map_err(|e| bad(e.to_string()))??;
+        copies.push((src, out));
     }
+    tokio::task::spawn_blocking(move || {
+        let _operation = operation;
+        for (source, destination) in copies {
+            crate::files::copy_path(&source, &destination)?;
+        }
+        Ok::<_, ApiError>(())
+    })
+    .await
+    .map_err(|e| bad(e.to_string()))??;
     Ok(Json(json!({"status":"ok"})))
 }
 async fn file_rename(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let _op = s.modules.operation(id(&v)?)?;
     let dir = s.modules.dir(id(&v)?)?;
     let path = resolve(&dir, v["path"].as_str().unwrap_or(""))?;
     non_root(&dir, &path)?;
@@ -1596,6 +1947,7 @@ async fn file_rename(State(s): State<AppState>, Json(v): Json<Value>) -> Result<
 }
 async fn file_upload(State(s): State<AppState>, mp: Multipart) -> Result<Json<Value>> {
     let upload = read_upload(&s.root, mp, MAX_ARCHIVE_BYTES).await?;
+    let _op = s.modules.operation(&upload.id)?;
     let dir = s.modules.dir(&upload.id)?;
     let base = resolve(&dir, &upload.path)?;
     fs::create_dir_all(&base).await?;
@@ -1693,6 +2045,316 @@ mod tests {
         let p = std::env::temp_dir().join(format!("winmng-modules-test-{}", crate::random_id()));
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+    fn package(root: &FsPath, manifest: Value, files: &[(&str, &[u8])]) -> StagedModule {
+        let archive = root.join(format!("{}.zip", crate::random_id()));
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("manifest.json", options).unwrap();
+        zip.write_all(manifest.to_string().as_bytes()).unwrap();
+        for (name, bytes) in files {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        let stage = stage_module(root, &archive).unwrap();
+        std::fs::remove_file(archive).unwrap();
+        stage
+    }
+    #[test]
+    fn zip_updates_replace_code_and_keep_config_data_and_unmentioned_files() {
+        let root = test_root();
+        let old = package(
+            &root,
+            json!({"id":"demo","version":"1","html":"<p>old</p>"}),
+            &[("app.js", b"old"), ("retained.txt", b"keep me")],
+        );
+        assert!(!install_staged(&root, &old, None).unwrap());
+        let dir = root.join("demo");
+        let config = b"{\n  \"token\": \"local-test-only\"\n}\n";
+        std::fs::write(dir.join("module_config.json"), config).unwrap();
+        std::fs::create_dir_all(dir.join("data/nested")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&dir, &dir.join("data")] {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+        }
+        std::fs::write(dir.join("data/nested/user.txt"), b"user data").unwrap();
+        let new = package(
+            &root,
+            json!({"id":"demo","version":"2","html":"<p>new</p>"}),
+            &[
+                ("app.js", b"new"),
+                ("module_config.json", b"{}"),
+                ("data/nested/user.txt", b"replace forbidden"),
+                ("data/default.txt", b"new default"),
+            ],
+        );
+        assert!(install_staged(&root, &new, Some("demo")).unwrap());
+        assert_eq!(std::fs::read(dir.join("app.js")).unwrap(), b"new");
+        assert_eq!(std::fs::read(dir.join("retained.txt")).unwrap(), b"keep me");
+        assert_eq!(
+            std::fs::read(dir.join("module_config.json")).unwrap(),
+            config
+        );
+        assert_eq!(
+            std::fs::read(dir.join("data/nested/user.txt")).unwrap(),
+            b"user data"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("data/default.txt")).unwrap(),
+            b"new default"
+        );
+        let manifest: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+        assert_eq!(manifest["version"], "2");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&dir, &dir.join("data")] {
+                assert_eq!(
+                    std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o700
+                );
+            }
+        }
+        drop((old, new));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn invalid_update_ids_and_file_directory_conflicts_leave_live_module_intact() {
+        let root = test_root();
+        let old = package(&root, json!({"id":"demo"}), &[("local/file.txt", b"user")]);
+        install_staged(&root, &old, None).unwrap();
+        let mismatch = package(&root, json!({"id":"another"}), &[]);
+        assert!(install_staged(&root, &mismatch, Some("demo")).is_err());
+        assert!(!root.join("another").exists());
+        let conflict = package(
+            &root,
+            json!({"id":"demo","version":"2"}),
+            &[("local", b"file")],
+        );
+        assert_eq!(
+            install_staged(&root, &conflict, Some("demo"))
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            std::fs::read(root.join("demo/local/file.txt")).unwrap(),
+            b"user"
+        );
+        let missing = package(&root, json!({"id":"missing"}), &[]);
+        assert_eq!(
+            install_staged(&root, &missing, Some("missing"))
+                .unwrap_err()
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert!(!root.join("missing").exists());
+        drop((old, mismatch, conflict, missing));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn failed_directory_swap_restores_previous_module() {
+        let root = test_root();
+        let destination = root.join("demo");
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::write(destination.join("important.txt"), b"preserved").unwrap();
+        let backup = root.join(".previous-test");
+        assert!(swap_staged(&root.join("missing-stage"), &destination, &backup, true).is_err());
+        assert_eq!(
+            std::fs::read(destination.join("important.txt")).unwrap(),
+            b"preserved"
+        );
+        assert!(!backup.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn package_slots_and_module_locks_release_and_do_not_block_other_modules() {
+        let root = test_root();
+        let state = ModulesState::new(&root);
+        let first = state.operation("first").unwrap();
+        assert_eq!(
+            state.operation("first").unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        let second = state.operation("second").unwrap();
+        drop(first);
+        state.operation("first").unwrap();
+        drop(second);
+        for n in 0..200 {
+            state.operation(&format!("temporary-{n}")).unwrap();
+        }
+        assert!(state.operations.lock().unwrap().len() <= 1);
+        let slot = state.package_slot().unwrap();
+        assert_eq!(state.package_slot().unwrap_err().0, StatusCode::CONFLICT);
+        drop(slot);
+        drop(state.package_slot().unwrap());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn windows_module_aliases_share_identity_and_protected_paths() {
+        assert_eq!(module_key("DEMO", true), module_key("demo", true));
+        assert_ne!(module_key("DEMO", false), module_key("demo", false));
+        for name in ["MODULE_CONFIG.JSON", "Data", "DATA"] {
+            assert!(protected_root_name(std::ffi::OsStr::new(name), true));
+            assert!(!protected_root_name(std::ffi::OsStr::new(name), false));
+        }
+        for name in [
+            "demo.",
+            "demo ",
+            "CON",
+            "aux.txt",
+            "LPT9",
+            "COM1.exe",
+            "NUL",
+            "x:y",
+            "bad\nname",
+        ] {
+            assert!(!portable_component(name), "{name:?}");
+        }
+        for name in ["demo", "com10", "Tiếng Việt 😀.txt", "run.sh"] {
+            assert!(portable_component(name), "{name:?}");
+        }
+    }
+    #[tokio::test]
+    async fn action_logs_remain_visible_and_evict_only_inactive_buffers() {
+        let root = test_root();
+        let state = ModulesState::new(&root);
+        let active = state.action_log("active").await.unwrap();
+        active.write().await.push("foreground output");
+        assert!(Arc::ptr_eq(
+            &active,
+            &state.action_log("active").await.unwrap()
+        ));
+        for n in 0..200 {
+            let log = state.action_log(&format!("module-{n}")).await.unwrap();
+            log.write().await.push("completed action");
+        }
+        let logs = state.logs.read().await;
+        assert_eq!(logs.len(), 128);
+        assert_eq!(
+            logs["active"].read().await.lines.back().unwrap(),
+            "foreground output"
+        );
+        drop(logs);
+        let completed = state.action_log("completed").await.unwrap();
+        completed.write().await.push("retained after completion");
+        drop(completed);
+        assert_eq!(
+            state.logs.read().await["completed"]
+                .read()
+                .await
+                .lines
+                .back()
+                .unwrap(),
+            "retained after completion"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn foreground_and_background_actions_publish_output_in_the_module_log() {
+        let root = test_root();
+        let state = ModulesState::new(&root);
+        let mut foreground = Command::new("sh");
+        foreground.args(["-c", "printf foreground-visible"]);
+        let result = run_foreground(
+            foreground,
+            root.clone(),
+            state.action_log("foreground").await.unwrap(),
+            5,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["stdout"], "foreground-visible");
+        assert_eq!(
+            state.logs.read().await["foreground"]
+                .read()
+                .await
+                .lines
+                .back()
+                .unwrap(),
+            "foreground-visible"
+        );
+        let mut background = Command::new("sh");
+        background.args(["-c", "printf 'background-visible\\n'; sleep 20"]);
+        state
+            .spawn_background_action(
+                "background",
+                background,
+                root.clone(),
+                state.action_log("background").await.unwrap(),
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let log = state.logs.read().await["background"].clone();
+                if log
+                    .read()
+                    .await
+                    .lines
+                    .iter()
+                    .any(|line| line == "background-visible")
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        state.stop("background").await.unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn module_capacity_ignores_internal_staging_and_updates_work_at_limit() {
+        let root = test_root();
+        for n in 0..MAX_MODULES {
+            std::fs::create_dir(root.join(format!(".import-{n}"))).unwrap();
+        }
+        ensure_module_capacity(&root).unwrap();
+        for n in 0..MAX_MODULES {
+            std::fs::create_dir(root.join(format!("module-{n}"))).unwrap();
+        }
+        assert_eq!(
+            ensure_module_capacity(&root).unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        let stage = package(&root, json!({"id":"module-0","html":"updated"}), &[]);
+        assert!(install_staged(&root, &stage, Some("module-0")).unwrap());
+        let extra = package(&root, json!({"id":"extra"}), &[]);
+        assert_eq!(
+            install_staged(&root, &extra, None).unwrap_err().0,
+            StatusCode::CONFLICT
+        );
+        assert!(!root.join("extra").exists());
+        drop((stage, extra));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    #[cfg(unix)]
+    fn updates_reject_installed_symlinks_without_changing_link_targets() {
+        let root = test_root();
+        let dir = root.join("demo");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(root.join("outside.txt"), b"outside").unwrap();
+        std::os::unix::fs::symlink(root.join("outside.txt"), dir.join("link")).unwrap();
+        let stage = package(&root, json!({"id":"demo"}), &[("link", b"changed")]);
+        assert!(install_staged(&root, &stage, Some("demo")).is_err());
+        assert!(
+            std::fs::symlink_metadata(dir.join("link"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read(root.join("outside.txt")).unwrap(), b"outside");
+        drop(stage);
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
     async fn html_gui_sources_work_without_kind_and_preserve_legacy_manifests() {
@@ -1939,6 +2601,28 @@ mod tests {
         }
         assert!(stage_module(&root, &archive).is_err());
         assert!(!root.parent().unwrap().join("escape").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn zip_rejects_wrapper_parent_paths_case_collisions_and_ambiguous_roots() {
+        let root = test_root();
+        let archive = root.join("bad.zip");
+        for paths in [
+            vec!["wrapped/manifest.json", "wrapped/../escape.txt"],
+            vec!["manifest.json", "main.txt", "MAIN.TXT"],
+            vec!["first/manifest.json", "second/manifest.json"],
+        ] {
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&archive).unwrap());
+            for path in paths {
+                zip.start_file(path, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(br#"{"id":"demo","html":"<p>demo</p>"}"#)
+                    .unwrap();
+            }
+            zip.finish().unwrap();
+            assert!(stage_module(&root, &archive).is_err());
+            assert!(!root.join("escape.txt").exists());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]

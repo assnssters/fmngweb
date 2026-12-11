@@ -1,0 +1,281 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const test = require('node:test');
+
+const html = fs.readFileSync(path.join(__dirname, '..', 'monitor.html'), 'utf8');
+const start = html.indexOf('    function getMonitorIdx()');
+const end = html.indexOf('    function getCoords(', start);
+assert.ok(start >= 0 && end > start);
+const tick = async () => { for (let i = 0; i < 128; i++) await Promise.resolve(); };
+function queue() {
+    const sent = [], requests = [], socketSent = [];
+    const timers = new Map(); let nextTimer = 0;
+    const socket = { readyState: 1, bufferedAmount: 0, send(packet) { socketSent.push(JSON.parse(packet)); }, close() { this.readyState = 3; } };
+    let active = 0, peak = 0;
+    let config = { monitor: 1, session_id: 7, desktop_session: 'temporary-desktop' };
+    const sandbox = vm.createContext({
+        AbortController,
+        setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; },
+        clearTimeout(id) { timers.delete(id); },
+        getCurrentCfg: () => ({ ...config }),
+        fetch(url, options) {
+            assert.equal(url, '/api/monitor/action');
+            sent.push(JSON.parse(options.body));
+            active++;
+            peak = Math.max(peak, active);
+            return new Promise((resolve, reject) => requests.push({
+                resolve() { active--; resolve({ ok: true }); },
+                reject() { active--; reject(new Error('simulated network failure')); }
+            }));
+        }
+    });
+    vm.runInContext(html.slice(start, end), sandbox);
+    return {
+        sent,
+        socketSent,
+        connect() { sandbox.configureDesktopInputSocket(socket, config); },
+        disconnect() { socket.readyState = 3; sandbox.clearDesktopInputSocket(socket); },
+        congest() { socket.bufferedAmount = 262144; },
+        async timeout() { const [id, fn] = timers.entries().next().value; timers.delete(id); fn(); await tick(); },
+        async ack(index, ok = true) { sandbox.acknowledgeDesktopInput({ id: socketSent[index].id, ok }); await tick(); },
+        send: (...args) => sandbox.sendAction(...args),
+        setConfig(next) { config = next; },
+        peak: () => peak,
+        async next(reject = false) {
+            await tick();
+            assert.ok(requests.length, 'an HTTP request is in flight');
+            requests.shift()[reject ? 'reject' : 'resolve']();
+            await tick();
+        },
+        async drain() {
+            await tick();
+            let count = 0;
+            while (requests.length) {
+                assert.ok(++count <= 100, 'bounded queue drains');
+                requests.shift().resolve();
+                await tick();
+            }
+        }
+    };
+}
+const point = x => ({ x_percent: x, y_percent: 0.5, button: 'left' });
+
+test('pointer HTTP is serialized and adjacent moves collapse to the newest cursor', async () => {
+    const q = queue();
+    q.send('mousemove', point(0.1));
+    await tick();
+    for (let i = 2; i <= 9; i++) q.send('mousemove', point(i / 10));
+    await tick();
+    assert.equal(q.sent.length, 1, 'only one pointer request can be in flight');
+    await q.drain();
+    assert.equal(q.peak(), 1);
+    assert.equal(q.sent.at(-1).x_percent, 0.9, 'final cursor is preserved');
+    assert.ok(q.sent.length <= 2, 'queued adjacent moves are coalesced');
+});
+
+test('click is an ordering barrier between coalesced move batches', async () => {
+    const q = queue();
+    q.send('mousemove', point(0.1));
+    await tick();
+    q.send('mousemove', point(0.2));
+    q.send('mousemove', point(0.3));
+    q.send('click', point(0.3));
+    q.send('mousemove', point(0.4));
+    q.send('mousemove', point(0.5));
+    await q.drain();
+    assert.deepEqual(q.sent.map(item => [item.action, item.x_percent]), [
+        ['mousemove', 0.1], ['mousemove', 0.3], ['click', 0.3], ['mousemove', 0.5]
+    ]);
+});
+
+test('adjacent wheel packets retain total scroll without crossing click barriers', async () => {
+    const q = queue();
+    q.send('mousemove', point(0.1));
+    await tick();
+    q.send('scroll', { delta: 120 });
+    q.send('scroll', { delta: 120 });
+    q.send('scroll', { delta: 120 });
+    q.send('click', point(0.4));
+    q.send('scroll', { delta: -120 });
+    await q.drain();
+    assert.deepEqual(q.sent.map(item => item.action), ['mousemove', 'scroll', 'click', 'scroll']);
+    assert.equal(q.sent[1].delta, 360);
+    assert.equal(q.sent[3].delta, -120);
+});
+
+test('queued packets preserve destination metadata captured at enqueue', async () => {
+    const q = queue();
+    q.send('mousemove', point(0.1));
+    await tick();
+    q.send('click', point(0.2));
+    q.setConfig({ monitor: 2, session_id: 8, desktop_session: 'other-temporary-desktop' });
+    q.send('mousemove', point(0.3));
+    await q.drain();
+    assert.equal(q.sent[1].monitor, 1);
+    assert.equal(q.sent[1].session_id, 7);
+    assert.equal(q.sent[1].desktop_session, 'temporary-desktop');
+    assert.equal(q.sent[2].monitor, 2);
+    assert.equal(q.sent[2].session_id, 8);
+});
+
+test('drag release returns to the desktop that received its press after switching monitors', async () => {
+    const q = queue();
+    q.send('mousedown', point(0.2));
+    await tick();
+    q.setConfig({ monitor: 2, session_id: 8, desktop_session: 'other-temporary-desktop' });
+    q.send('mouseup', point(0.8));
+    await q.drain();
+    assert.deepEqual(q.sent.map(item => item.action), ['mousedown', 'mouseup']);
+    assert.equal(q.sent[1].monitor, 1);
+    assert.equal(q.sent[1].session_id, 7);
+    assert.equal(q.sent[1].desktop_session, 'temporary-desktop');
+    assert.equal(q.sent[1].x_percent, 0.8);
+});
+
+test('saturated queue stays bounded and retains release after a drag', async () => {
+    const q = queue();
+    q.send('mousedown', point(0.1));
+    await tick();
+    for (let i = 0; i < 1000; i++) q.send('click', point(0.5));
+    q.send('mousemove', point(0.9));
+    q.send('mouseup', point(0.9));
+    await q.drain();
+    assert.ok(q.sent.length <= 34, 'HTTP work stays bounded despite excess client events');
+    assert.equal(q.peak(), 1);
+    const last = q.sent.at(-1);
+    assert.equal(last.action, 'mouseup', 'remote button cannot be stranded by saturation');
+    assert.equal(last.x_percent, 0.9);
+});
+
+test('failed pointer HTTP does not strand later release packets', async () => {
+    const q = queue();
+    q.send('mousedown', point(0.2));
+    q.send('mouseup', point(0.2));
+    await q.next(true);
+    await q.drain();
+    assert.deepEqual(q.sent.map(item => item.action), ['mousedown', 'mouseup']);
+    assert.equal(q.peak(), 1);
+});
+
+test('advertised desktop socket pipelines ordered actions without waiting one round trip per pointer', async () => {
+    const q = queue(); q.connect();
+    q.send('mousemove', point(0.1)); await tick();
+    q.send('mousemove', point(0.2)); q.send('mousemove', point(0.9)); q.send('click', point(0.9)); await tick();
+    assert.equal(q.socketSent.length, 4, 'small pointer burst reaches the server before any acknowledgement');
+    assert.equal(q.sent.length, 0);
+    assert.deepEqual(q.socketSent.map(item => [item.data.action, item.data.x_percent]), [
+        ['mousemove', 0.1], ['mousemove', 0.2], ['mousemove', 0.9], ['click', 0.9]
+    ]);
+    assert.equal(q.socketSent[3].type, 'input');
+    assert.equal(q.socketSent[3].data.type, 'mouse', 'pointer metadata stays inside the envelope');
+    for (let i = 0; i < 4; i++) await q.ack(i);
+    q.disconnect();
+});
+
+test('desktop socket preserves Unicode text and Enter ordering across acknowledgements', async () => {
+    const q = queue(); q.connect();
+    q.send('text', { text: 'Tiếng Việt 🎉' });
+    q.send('key', { key: 'Enter' }); await tick();
+    assert.equal(q.socketSent.length, 2, 'text and Enter share the same network round trip');
+    assert.equal(q.socketSent[0].data.text, 'Tiếng Việt 🎉');
+    assert.equal(q.socketSent[1].data.key, 'Enter');
+    assert.equal(q.sent.length, 0);
+    await q.ack(0); await q.ack(1); q.disconnect();
+});
+
+test('slow-link keyboard throughput uses eight ordered events per round trip with bounded memory', async () => {
+    const q = queue(); q.connect();
+    for (let i = 0; i < 24; i++) q.send('text', { text: String(i) });
+    await tick();
+    assert.equal(q.socketSent.length, 8, 'only eight events can be unacknowledged');
+    for (let round = 0; round < 3; round++) {
+        const end = q.socketSent.length;
+        for (let i = round * 8; i < end; i++) await q.ack(i);
+        assert.equal(q.socketSent.length, Math.min(24, (round + 2) * 8));
+    }
+    assert.deepEqual(q.socketSent.map(item => item.data.text), Array.from({ length: 24 }, (_, i) => String(i)));
+    assert.equal(q.sent.length, 0);
+    q.disconnect();
+});
+
+test('a full socket input window retains the drag release and latest movement', async () => {
+    const q = queue(); q.connect(); q.congest();
+    for (let i = 0; i < 8; i++) q.send('key', { key: 'ArrowLeft' });
+    await tick();
+    q.send('mousedown', point(0.2));
+    for (let i = 0; i < 1000; i++) q.send('mousemove', point(i / 1000));
+    q.send('mouseup', point(0.999));
+    await tick();
+    assert.equal(q.socketSent.length, 8, 'release waits instead of being silently dropped');
+    for (let i = 0; i < q.socketSent.length; i++) await q.ack(i);
+    assert.deepEqual(q.socketSent.slice(8).map(item => item.data.action), ['mousedown', 'mousemove', 'mouseup']);
+    assert.equal(q.socketSent.at(-1).data.x_percent, 0.999);
+    q.disconnect();
+});
+
+test('lost acknowledgements close the stalled socket and serialize only unsent keys through HTTP', async () => {
+    const q = queue(); q.connect();
+    for (let i = 0; i < 20; i++) q.send('text', { text: String(i) });
+    await tick();
+    assert.equal(q.socketSent.length, 8);
+    await q.timeout();
+    await q.drain();
+    assert.deepEqual(q.sent.map(item => item.text), Array.from({ length: 12 }, (_, i) => String(i + 8)));
+    assert.equal(q.peak(), 1, 'HTTP fallback keeps keyboard requests serialized');
+    assert.equal(q.socketSent.length, 8, 'uncertain events are never replayed');
+    q.disconnect();
+});
+
+test('socket loss keeps unsent keyboard and pointer fallback on one ordered HTTP stream', async () => {
+    const q = queue(); q.connect();
+    for (let i = 0; i < 9; i++) q.send('text', { text: String(i) });
+    await tick();
+    q.send('mousedown', point(0.3));
+    q.send('mouseup', point(0.3));
+    await tick();
+    assert.equal(q.socketSent.length, 8);
+    q.disconnect(); await tick();
+    assert.equal(q.sent.length, 1, 'only the oldest unsent event starts HTTP fallback');
+    await q.drain();
+    assert.deepEqual(q.sent.map(item => item.action), ['text', 'mousedown', 'mouseup']);
+    assert.equal(q.sent[0].text, '8');
+    assert.equal(q.peak(), 1, 'mixed keyboard/pointer fallback never overlaps requests');
+});
+
+test('replacing a long composed line retains every required Backspace on a slow link', async () => {
+    const q = queue(); q.connect();
+    q.send('text', { text: 'initial line' });
+    for (let i = 0; i < 300; i++) q.send('key', { key: 'Backspace' });
+    q.send('text', { text: 'dòng mới 🎉' }); await tick();
+    for (let i = 0; i < 302; i++) {
+        assert.ok(q.socketSent[i], 'all accepted replacement events eventually reach the remote');
+        await q.ack(i);
+    }
+    assert.equal(q.socketSent.filter(item => item.data.key === 'Backspace').length, 300);
+    assert.equal(q.socketSent.at(-1).data.text, 'dòng mới 🎉');
+    q.disconnect();
+});
+
+test('socket reconnect never replays uncertain text or clicks through HTTP', async () => {
+    const q = queue(); q.connect();
+    q.send('text', { text: 'may have executed' }); await tick();
+    assert.equal(q.socketSent.length, 1);
+    q.disconnect(); await tick();
+    assert.equal(q.sent.length, 0, 'sent event is never retried with another transport');
+    q.send('key', { key: 'Enter' }); await tick();
+    assert.equal(q.sent[0].key, 'Enter', 'new events use compatible HTTP fallback');
+    await q.drain();
+});
+
+test('release after a desktop switch uses HTTP for the original destination', async () => {
+    const q = queue(); q.connect();
+    q.send('mousedown', point(0.2)); await tick(); await q.ack(0);
+    q.setConfig({ monitor: 2, session_id: 8, desktop_session: 'new-desktop' });
+    q.connect(); q.send('mouseup', point(0.8)); await tick();
+    assert.equal(q.sent[0].action, 'mouseup');
+    assert.equal(q.sent[0].desktop_session, 'temporary-desktop');
+    assert.equal(q.socketSent.length, 1, 'new desktop socket cannot receive the old release');
+    await q.drain(); q.disconnect();
+});

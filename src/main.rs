@@ -8,13 +8,14 @@ mod relay;
 mod remote;
 mod shell;
 mod system;
+mod transport;
 mod windows_agent;
 
 use axum::{
-    Router,
+    Json, Router,
     body::Body,
     extract::{DefaultBodyLimit, Path, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware,
     response::{Html, IntoResponse, Response},
     routing::get,
@@ -128,6 +129,38 @@ pub fn render(
 async fn index(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
     render(&s, "index.html", context! {})
 }
+
+async fn server_settings(State(s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
+    let config = tokio::task::spawn_blocking(move || config::load(&s.root))
+        .await
+        .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
+    Ok(Json(json!({"http":config.http,"restart_required":true})))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ServerSettingsPatch {
+    http: config::HttpConfig,
+}
+
+async fn save_server_settings(
+    State(s): State<AppState>,
+    Json(patch): Json<ServerSettingsPatch>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let config = tokio::task::spawn_blocking(move || {
+        // Validate now so an invalid key/certificate cannot break the next
+        // launch after a successful settings save. Never return key contents.
+        transport::load_tls(&s.root, &patch.http)?;
+        config::update(&s.root, |config| {
+            config.http = patch.http;
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
+    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
+    Ok(Json(json!({"http":config.http,"restart_required":true})))
+}
 async fn file_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
     render(&s, "file_manager.html", context! {})
 }
@@ -153,7 +186,9 @@ async fn module_page(
 async fn static_file(
     State(_s): State<AppState>,
     Path(path): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    use sha2::{Digest, Sha256};
     let path = path.trim_start_matches('/');
     let Some((mime, body)) = assets::static_asset(path) else {
         return Err(ApiError(
@@ -161,11 +196,33 @@ async fn static_file(
             "Static asset not found".into(),
         ));
     };
-    Ok(Response::builder()
+    // Revalidate by content so navigating between pages reuses the embedded
+    // libraries, and a rebuilt executable never leaves an old client cached.
+    let etag = format!("\"{:x}\"", Sha256::digest(body));
+    let cached = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|tag| {
+                let tag = tag.trim();
+                tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag
+            })
+        });
+    let response = Response::builder()
         .header(header::CONTENT_TYPE, mime)
-        .header(header::CONTENT_LENGTH, body.len())
-        .body(Body::from(body))
-        .unwrap())
+        .header(header::ETAG, etag)
+        .header(header::CACHE_CONTROL, "private, max-age=0, must-revalidate");
+    if cached {
+        Ok(response
+            .status(StatusCode::NOT_MODIFIED)
+            .body(Body::empty())
+            .unwrap())
+    } else {
+        Ok(response
+            .header(header::CONTENT_LENGTH, body.len())
+            .body(Body::from(body))
+            .unwrap())
+    }
 }
 
 fn router(s: AppState) -> Router {
@@ -178,6 +235,10 @@ fn router(s: AppState) -> Router {
         .route("/shell", get(shell_page))
         .route("/monitor", get(monitor_page))
         .route("/settings", get(settings_page))
+        .route(
+            "/api/server/settings",
+            get(server_settings).put(save_server_settings),
+        )
         .route("/app_modules", get(modules_page))
         .route("/app_modules/{id}", get(module_page))
         .merge(files::router())
@@ -197,6 +258,10 @@ struct Options {
     root: Option<PathBuf>,
     server: Option<String>,
     relay: bool,
+    outbound_only: bool,
+    protocol: Option<String>,
+    tls_cert: Option<String>,
+    tls_key: Option<String>,
     reset_id: bool,
     setpass: Option<String>,
     password_file: Option<PathBuf>,
@@ -218,6 +283,22 @@ fn options() -> Result<Options, String> {
         match arg.as_str() {
             "--help" | "-h" => opts.help = true,
             "--relay" => opts.relay = true,
+            "--outbound-only" => opts.outbound_only = true,
+            "--protocol" => {
+                opts.protocol = Some(args.next().ok_or("--protocol requires http or https")?)
+            }
+            "--tls-cert" => {
+                opts.tls_cert = Some(
+                    args.next()
+                        .ok_or("--tls-cert requires a PEM certificate path")?,
+                )
+            }
+            "--tls-key" => {
+                opts.tls_key = Some(
+                    args.next()
+                        .ok_or("--tls-key requires a PEM private key path")?,
+                )
+            }
             "--reset-id" => opts.reset_id = true,
             "--admin" => opts.admin = true,
             "--host" => opts.host = Some(args.next().ok_or("--host requires an address")?),
@@ -335,7 +416,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let opts = options().map_err(std::io::Error::other)?;
     if opts.help {
         println!(
-            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\n\n--admin requests Windows administrator privileges.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
+            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--admin requests Windows administrator privileges.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
         );
         return Ok(());
     }
@@ -346,6 +427,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::create_dir_all(&root)?;
     logging::initialize(&root)?;
     let mut config = config::load(&root)?;
+    if let Some(value) = opts.protocol {
+        config.http.protocol = value;
+    }
+    if let Some(value) = opts.tls_cert {
+        config.http.cert_path = Some(value);
+    }
+    if let Some(value) = opts.tls_key {
+        config.http.key_path = Some(value);
+    }
     if let Some(value) = opts.remote_backend {
         config.remote_desktop.backend = value;
     }
@@ -365,7 +455,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let host = opts
         .host
         .or_else(|| std::env::var("HOST").ok())
-        .unwrap_or(config.host);
+        .unwrap_or_else(|| config.host.clone());
     let port = opts
         .port
         .or_else(|| std::env::var("PORT").ok().and_then(|s| s.parse().ok()))
@@ -375,6 +465,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             config.port
         });
     if opts.relay {
+        if opts.outbound_only {
+            return Err("--outbound-only cannot be combined with --relay".into());
+        }
         let path = opts
             .state_file
             .or_else(|| std::env::var_os("SVTWINMNG_STATE").map(PathBuf::from))
@@ -384,7 +477,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .token
             .clone()
             .or_else(|| std::env::var("WINMNG_RELAY_TOKEN").ok());
-        return relay::serve_with_token(&host, port, path, relay_token).await;
+        let tls = transport::load_tls(&root, &config.http)?;
+        return relay::serve_with_token_tls(&host, port, path, relay_token, tls).await;
     }
     if opts.reset_id {
         let id = random_id();
@@ -403,6 +497,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         println!("Password updated.");
         return Ok(());
     }
+    let server_url = opts
+        .server
+        .or(config.server.clone())
+        .filter(|s| !s.is_empty());
+    if opts.outbound_only && server_url.is_none() {
+        return Err(
+            "--outbound-only requires --server URL or a server value in config.json".into(),
+        );
+    }
+    let tls = if opts.outbound_only {
+        None
+    } else {
+        transport::load_tls(&root, &config.http)?
+    };
     if opts.admin {
         windows_agent::elevate()?;
     }
@@ -427,16 +535,40 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         templates: Arc::new(templates()?),
         root: root.clone(),
     };
-    let listener = tokio::net::TcpListener::bind((host.as_str(), port))
+    let bind_host = if opts.outbound_only {
+        "127.0.0.1"
+    } else {
+        host.as_str()
+    };
+    let bind_port = if opts.outbound_only { 0 } else { port };
+    let listener = tokio::net::TcpListener::bind((bind_host, bind_port))
         .await
         .map_err(|error| {
             std::io::Error::new(
                 error.kind(),
-                format!("Cannot listen on {host}:{port}: {error}"),
+                format!("Cannot listen on {bind_host}:{bind_port}: {error}"),
             )
         })?;
     remote::start_agents(&s.remote);
-    if let Some(server) = opts.server.or(config.server).filter(|s| !s.is_empty()) {
+    let app = router(s.clone());
+    // Relay traffic reaches a private HTTP bridge when the public listener is
+    // TLS, avoiding certificate trust exceptions and public inbound access.
+    let mut bridge = None;
+    if let Some(server) = server_url {
+        let local_addr = if tls.is_some() {
+            let local = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+            let address = local.local_addr()?;
+            let local_app = app.clone();
+            bridge = Some(tokio::spawn(transport::serve(
+                local,
+                local_app,
+                None,
+                std::future::pending(),
+            )));
+            address
+        } else {
+            listener.local_addr()?
+        };
         let relay_token = config
             .relay
             .token
@@ -444,23 +576,27 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .or_else(|| std::env::var("WINMNG_RELAY_TOKEN").ok());
         tokio::spawn(relay::start_client_with_token(
             server,
-            listener.local_addr()?,
+            local_addr,
             root,
             relay_token,
         ));
     }
-    println!(
-        "WinMNG listening on http://{} (Rust)",
-        listener.local_addr()?
-    );
+    if opts.outbound_only {
+        println!(
+            "WinMNG outbound-only: private relay endpoint http://{} (Rust)",
+            listener.local_addr()?
+        );
+    } else {
+        println!(
+            "WinMNG listening on {}://{} (Rust)",
+            if tls.is_some() { "https" } else { "http" },
+            listener.local_addr()?
+        );
+    }
     let shell = s.shell.clone();
     let modules = s.modules.clone();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let server = axum::serve(
-        listener,
-        router(s).into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .with_graceful_shutdown(async move {
+    let server = transport::serve(listener, app, tls, async move {
         shutdown_signal().await;
         shell.shutdown();
         remote::stop_agents();
@@ -476,6 +612,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     remote::stop_agents();
+    if let Some(bridge) = bridge {
+        bridge.abort();
+        let _ = bridge.await;
+    }
     result?;
     Ok(())
 }
@@ -577,7 +717,7 @@ mod integration_tests {
             .split_once("const moduleId = ")
             .unwrap()
             .1
-            .split_once("; let detail")
+            .split_once(";\n")
             .unwrap()
             .0;
         assert!(!module_id_json.contains('<'));
