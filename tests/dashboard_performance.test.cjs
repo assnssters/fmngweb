@@ -1,9 +1,10 @@
+require('./source_paths.cjs').withSourceTemplates(['index.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const vm = require('node:vm');
 const { test } = require('node:test');
-const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('index.html'), 'utf8');
 function between(start, end) {
     const from = html.indexOf(start);
     const to = html.indexOf(end, from);
@@ -18,6 +19,17 @@ function element() {
         remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); }
     };
 }
+
+test('system uptime preserves days and rolls hours, minutes and seconds correctly', () => {
+    const context = vm.createContext({});
+    vm.runInContext(between('    function formatUptime(', '    let uiSmooth'), context);
+    for (const [seconds, expected] of [
+        [0, '0:00:00:00'], [59.9, '0:00:00:59'], [60, '0:00:01:00'],
+        [3600, '0:01:00:00'], [86400, '1:00:00:00'], [93784, '1:02:03:04'],
+        [864000000, '10000:00:00:00'], [undefined, '—'], [null, '—'],
+        [-1, '—'], [Infinity, '—'], ['93784', '—'], ['<img>', '—']
+    ]) assert.equal(context.formatUptime(seconds), expected);
+});
 
 test('per-core rendering bounds large hosts, reuses nodes, and pages every core', () => {
     const elements = new Map();
@@ -120,4 +132,6 @@ test('first websocket sample stops HTTP fallback and old sockets cannot restart 
     Socket.instances[1].onclose();
     assert.equal(fallback, 1);
     assert.equal(timeouts.length, 1);
+});
+
 });

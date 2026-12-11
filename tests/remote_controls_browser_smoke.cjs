@@ -6,7 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const project = path.resolve(__dirname, '..');
+const { sourceFixtures, publicAssetPath } = require('./ui_source_fixtures.cjs');
+const { sourceAvailable } = require('./source_paths.cjs');
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check, label, timeout = 12000) {
     const deadline = Date.now() + timeout;
@@ -19,20 +20,20 @@ async function until(check, label, timeout = 12000) {
     throw new Error(`Timed out: ${label}${lastError ? ` (${lastError.message})` : ''}`);
 }
 async function main() {
+    if (!sourceAvailable('monitor.html')) {
+        console.log('Remote controls source smoke skipped: monitor section not installed.');
+        return;
+    }
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-controls-source-'));
-    let chrome, socket, server;
+    let chrome, socket, server, fixtures;
     try {
-        const [base, monitor] = await Promise.all(['base.html', 'monitor.html'].map(file => fs.readFile(path.join(project, file), 'utf8')));
-        const content = monitor.slice(monitor.indexOf('{% block content %}') + '{% block content %}'.length, monitor.lastIndexOf('{% endblock %}'));
-        const html = base.replace(/{% block title %}[\s\S]*?{% endblock %}/, 'Remote controls source smoke')
-            .replace(/{% block container_class %}[\s\S]*?{% endblock %}/, 'container-full')
-            .replace(/{% block content %}[\s\S]*?{% endblock %}/, () => content)
-            .replace(/{{\s*url_for\('static',\s*filename='([^']+)'\)\s*}}/g, '/static/$1');
+        fixtures = await sourceFixtures();
+        const html = await fs.readFile(path.join(fixtures.directory, 'monitor.html'), 'utf8');
         server = http.createServer(async (request, response) => {
             const pathname = new URL(request.url, 'http://localhost').pathname;
             if (pathname.startsWith('/static/')) {
-                const file = path.join(project, pathname);
-                if (!file.startsWith(path.join(project, 'static') + path.sep)) { response.writeHead(404).end(); return; }
+                const file = publicAssetPath(pathname);
+                if (!file) { response.writeHead(404).end(); return; }
                 try {
                     const bytes = await fs.readFile(file);
                     const type = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'font/woff2';
@@ -40,7 +41,7 @@ async function main() {
                 } catch (_) { response.writeHead(404).end(); }
             } else if (pathname.startsWith('/api/')) {
                 const value = pathname === '/api/monitor/list' || pathname === '/api/rdp/sessions' ? []
-                    : pathname === '/api/rdp/settings' ? { backend: 'auto', allow_input: true, default_xstartup: 'xterm', fps: 25, quality: 70, scale: 0.7 }
+                    : pathname === '/api/rdp/settings' ? { backend: 'auto', allow_input: true, default_xstartup: 'foot', fps: 25, quality: 70, scale: 0.7 }
                         : pathname === '/api/rdp/capabilities' ? { platform: 'test' } : {};
                 response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
             } else { response.writeHead(200, { 'content-type': 'text/html' }).end(html); }
@@ -110,11 +111,23 @@ async function main() {
         await settle();
         const geometry = () => evaluate(`(() => {
             const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom,right:r.right};};
-            return {viewport:rect('remote-viewport'),dock:rect('remote-controls'),toolbar:rect('floating-toolbar'),keys:rect('remote-keybar'),pageWidth:document.documentElement.scrollWidth,focus:document.activeElement.id};
+            const keyRect=key=>{const r=document.querySelector('[data-remote-key="'+key+'"]').getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
+            const keyRows=[...new Set([...document.querySelectorAll('.remote-key')].map(key=>key.getBoundingClientRect().y))];
+            const tool=document.querySelector('#floating-toolbar button').getBoundingClientRect();
+            return {viewport:rect('remote-viewport'),dock:rect('remote-controls'),toolbar:rect('floating-toolbar'),keys:rect('remote-keybar'),up:keyRect('ArrowUp'),down:keyRect('ArrowDown'),keyRows,tool:{width:tool.width,height:tool.height},pageWidth:document.documentElement.scrollWidth,focus:document.activeElement.id};
         })()`);
         let boxes = await geometry();
-        assert.ok(boxes.toolbar.height <= 50, 'upper control row stays compact');
-        assert.ok(boxes.keys.height <= 48, 'lower shortcut row stays compact');
+        assert.equal(boxes.keyRows.length, 2, 'shortcut keys use exactly two rows below the controls');
+        assert.ok(boxes.keys.height >= 79 && boxes.keys.height <= 90, 'both enlarged key rows reserve desktop space');
+        assert.equal(boxes.up.x, boxes.down.x, 'Up stays directly above Down');
+        assert.ok(boxes.up.y < boxes.down.y);
+        assert.equal(boxes.tool.width, 45, 'toolbar buttons are 25% wider');
+        assert.equal(boxes.tool.height, 37.5, 'toolbar buttons are 25% taller');
+        assert.equal(boxes.up.height, 37.5, 'shortcut keys are 25% taller');
+        assert.ok(boxes.up.width >= 35, 'shortcut keys are at least 25% wider');
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".remote-key")].filter(key=>key.scrollWidth>key.clientWidth).map(key=>({key:key.textContent,width:key.clientWidth,content:key.scrollWidth}))'), [], 'key labels fit their buttons');
+        assert.equal(boxes.dock.x, 12, 'left viewport gap is 12px');
+        assert.equal(390 - boxes.dock.right, 12, 'right viewport gap is 12px');
         assert.ok(boxes.dock.y >= boxes.viewport.bottom - 1, 'dock never overlays the remote desktop');
         assert.ok(boxes.dock.right <= 391 && boxes.dock.bottom <= 845 && boxes.pageWidth <= 391, 'controls do not overflow the mobile page');
         assert.equal(await evaluate('document.querySelectorAll(".quick-tabs").length'), 0, 'header has no duplicate navigation row');
@@ -122,8 +135,8 @@ async function main() {
         assert.equal(await evaluate('document.activeElement===hiddenInput && !hiddenInput.readOnly && remoteKeyboard.isOpen()'), true, 'trusted tap focuses editable input synchronously');
         await evaluate('__testViewport.resize(390,500);true'); await settle();
         boxes = await geometry();
-        assert.ok(boxes.dock.bottom <= 501, 'both controls rows stay above the simulated Android keyboard');
-        assert.ok(boxes.viewport.bottom <= boxes.dock.y + 1, 'remote desktop shrinks above both rows');
+        assert.ok(boxes.dock.bottom <= 501, 'all three controls rows stay above the simulated Android keyboard');
+        assert.ok(boxes.viewport.bottom <= boxes.dock.y + 1, 'remote desktop shrinks above all three rows');
         assert.ok(boxes.viewport.height > 100, 'remote desktop remains usable above the keyboard');
         if (process.env.REMOTE_SCREENSHOT) { const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(process.env.REMOTE_SCREENSHOT,Buffer.from(shot.data,'base64')); }
         await tap('[data-remote-modifier="ctrlKey"]');
@@ -156,6 +169,42 @@ async function main() {
         const cancelled=await evaluate('__remoteActions.length');
         await pause(180);
         assert.equal(await evaluate('__remoteActions.length'),cancelled,'cancelled navigation releases its repeat timer');
+        await evaluate('document.getElementById("remote-keybar").scrollLeft=20;true');
+        boxes = await geometry();
+        assert.equal(boxes.up.x, boxes.down.x, 'Up and Down remain aligned after horizontal key scrolling');
+        // All remote dialogs follow the common theme, contain focus and fit a short visual viewport.
+        await evaluate('toggleSettingsModalRDP();true'); await settle();
+        assert.equal(await evaluate('document.getElementById("rdp-settings-modal").contains(document.activeElement)'), true, 'settings receive focus');
+        assert.equal(await evaluate('document.getElementById("setting-backend").value'), 'auto', 'capture backend retains its current selection');
+        await evaluate(`const startup=document.getElementById('setting-startup');startup.focus();startup.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true,data:'Vie'}));startup.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',isComposing:true}));startup.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',keyCode:229}));startup.value='Việt 👩🏽‍💻';startup.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:startup.value}));true`);
+        assert.equal(await evaluate('document.getElementById("rdp-settings-modal").style.display'), 'flex', 'IME Escape and keyCode 229 keep settings open');
+        assert.equal(await evaluate('document.getElementById("setting-startup").value'), 'Việt 👩🏽‍💻', 'startup command keeps composed Vietnamese and emoji');
+        assert.equal(await evaluate('document.getElementById("setting-session-type")===null'), true, 'X11 creation selector is removed');
+        for (const dark of [false, true]) {
+            await evaluate(`document.body.classList.toggle('dark-theme',${dark});true`);
+            await settle();
+            const appearance = await evaluate(`(() => {
+                const modal=document.getElementById('rdp-settings-modal'),dialog=modal.querySelector('.rdp-dialog'),field=document.getElementById('setting-backend');
+                const style=getComputedStyle(dialog),r=dialog.getBoundingClientRect();
+                const probe=document.createElement('div');probe.style.backgroundColor='var(--card-bg)';document.body.appendChild(probe);const expected=getComputedStyle(probe).backgroundColor;probe.remove();
+                return {background:style.backgroundColor,expected,radius:style.borderRadius,bottom:r.bottom,top:r.top,fieldRadius:getComputedStyle(field).borderRadius};
+            })()`);
+            assert.equal(appearance.background, appearance.expected, 'dialog uses shared card theme');
+            assert.equal(appearance.radius, '6px');
+            assert.equal(appearance.fieldRadius, '4px');
+            assert.ok(appearance.top >= 12 && appearance.bottom <= 489, 'settings fit the visible area above keyboard');
+            if (process.env.REMOTE_DIALOG_SCREENSHOT && !dark) { const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(process.env.REMOTE_DIALOG_SCREENSHOT,Buffer.from(shot.data,'base64')); }
+        }
+        await evaluate(`const buttons=document.getElementById('rdp-settings-modal').querySelectorAll('button');buttons[buttons.length-1].focus();true`);
+        await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+        await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+        assert.equal(await evaluate('document.activeElement===document.querySelector("#rdp-settings-modal .close-btn")'), true, 'Tab wraps inside the dialog');
+        await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        assert.equal(await evaluate('document.getElementById("rdp-settings-modal").style.display'), 'none', 'Escape closes settings');
+        await evaluate('toggleTutorialModal();true'); await settle();
+        assert.equal(await evaluate('document.getElementById("tutorial-modal").contains(document.activeElement)'), true, 'help uses the same dialog focus behavior');
+        await evaluate('toggleTutorialModal();document.body.classList.remove("dark-theme");true');
         // Persist preference using its real settings change handler.
         await evaluate(`const setting=document.getElementById('setting-show-keybar');setting.checked=false;setting.dispatchEvent(new Event('change',{bubbles:true}));true`);
         await settle();
@@ -172,11 +221,18 @@ async function main() {
         await call('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
         await settle(); boxes = await geometry();
         assert.ok(boxes.dock.right <= 845 && boxes.dock.bottom <= 391, 'dock follows landscape rotation');
+        assert.equal(boxes.dock.x, 12, 'landscape keeps the left 12px gap');
+        assert.equal(844 - boxes.dock.right, 12, 'landscape keeps the right 12px gap');
         await evaluate('__testViewport.resize(281,260,30,40,1.5);true'); await settle(); boxes = await geometry();
-        assert.ok(boxes.dock.x >= 39 && boxes.dock.right <= 322 && boxes.dock.bottom <= 291, 'dock follows visual viewport offsets and zoom');
+        assert.ok(Math.abs(boxes.dock.x - 52) < 1 && Math.abs(boxes.dock.right - 309) < 1 && boxes.dock.bottom <= 291, 'dock keeps both 12px gaps across visual viewport offsets and zoom');
+        await evaluate('document.getElementById("remote-keybar").scrollLeft=20;true');
+        boxes = await geometry();
+        assert.ok(await evaluate('document.getElementById("remote-keybar").scrollLeft>0'), 'narrow zoomed viewport scrolls the shortcut keys');
+        assert.equal(boxes.up.x, boxes.down.x, 'Up stays directly above Down while horizontally scrolled');
         assert.deepEqual(errors, [], errors.join('\n'));
-        console.log('Remote controls source Chromium smoke passed: compact dock, keyboard focus, sticky shortcuts, held-key cleanup, settings persistence, keyboard resize, rotation and viewport zoom. Android OS keyboard itself requires a device.');
+        console.log('Remote controls source Chromium smoke passed: three rows, 25% larger buttons, aligned Up/Down, 12px side gaps, themed dialogs/focus, keyboard focus, sticky shortcuts, held-key cleanup, settings persistence, keyboard resize, rotation and viewport zoom. Android OS keyboard itself requires a device.');
     } finally {
+        await fixtures?.cleanup();
         socket?.close();
         if (chrome && chrome.exitCode === null && chrome.signalCode === null) {
             chrome.kill('SIGTERM');
@@ -184,7 +240,7 @@ async function main() {
             if (chrome.exitCode === null && chrome.signalCode === null) { chrome.kill('SIGKILL'); await once(chrome, 'exit'); }
         }
         if (server) await new Promise(resolve => server.close(resolve));
-        await fs.rm(temporary, { recursive: true, force: true });
+        await fs.rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

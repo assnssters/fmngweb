@@ -25,6 +25,7 @@ use tokio::{
     task::JoinHandle,
 };
 
+use crate::common::fs::replace_file;
 use crate::{ApiError, AppState};
 type Result<T> = std::result::Result<T, ApiError>;
 const MAX_LOG_BYTES: usize = 80_000;
@@ -997,66 +998,6 @@ async fn read_limited(path: &FsPath, limit: u64, label: &str) -> Result<Vec<u8>>
     }
     Ok(bytes)
 }
-async fn rename_replace(source: &FsPath, destination: &FsPath) -> std::io::Result<()> {
-    #[cfg(not(windows))]
-    {
-        fs::rename(source, destination).await
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-        }
-        let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-        let destination: Vec<u16> = destination
-            .as_os_str()
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
-        tokio::task::spawn_blocking(move || {
-            if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0x1 | 0x8) } == 0 {
-                Err(std::io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
-        })
-        .await
-        .map_err(std::io::Error::other)?
-    }
-}
-pub(crate) async fn replace_file(source: &FsPath, destination: &FsPath) -> Result<()> {
-    let permissions = match fs::metadata(destination).await {
-        Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
-        Ok(_) => return Err(bad("destination must be a regular file")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.into()),
-    };
-    // Atomic saves and uploads must not remove executable bits from an existing
-    // native entry, nor expose a partially copied file on a different volume.
-    if let Some(permissions) = permissions.as_ref() {
-        fs::set_permissions(source, permissions.clone()).await?;
-    }
-    if let Err(error) = rename_replace(source, destination).await {
-        if error.kind() != std::io::ErrorKind::CrossesDevices {
-            return Err(error.into());
-        }
-        let stage = TempFile(
-            destination
-                .parent()
-                .ok_or_else(|| bad("invalid destination"))?
-                .join(format!(".upload-{}", crate::random_id())),
-        );
-        fs::copy(source, &stage.0).await?;
-        if let Some(permissions) = permissions {
-            fs::set_permissions(&stage.0, permissions).await?;
-        }
-        rename_replace(&stage.0, destination).await?;
-        fs::remove_file(source).await?;
-    }
-    Ok(())
-}
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -1207,7 +1148,8 @@ async fn shell_exec(State(s): State<AppState>, Json(v): Json<Value>) -> Result<J
         .get(&module_key(id, cfg!(windows)))
         .cloned();
     let mut out =
-        crate::shell::execute_command(cmd, &s.modules.dir(id)?, Duration::from_secs(30)).await?;
+        crate::common::process::execute_command(cmd, &s.modules.dir(id)?, Duration::from_secs(30))
+            .await?;
     // This buffer belongs to the run that accepted the command. A concurrent
     // restart/delete must never put its late output into a different run.
     if let Some(output) = output {
@@ -1919,7 +1861,7 @@ async fn file_copy(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Js
     tokio::task::spawn_blocking(move || {
         let _operation = operation;
         for (source, destination) in copies {
-            crate::files::copy_path(&source, &destination)?;
+            crate::common::fs::copy_path(&source, &destination)?;
         }
         Ok::<_, ApiError>(())
     })
@@ -1968,7 +1910,7 @@ async fn file_download(
 ) -> Result<Response> {
     let dir = s.modules.dir(query_id(&q)?)?;
     let path = resolve(&dir, q.get("path").map(String::as_str).unwrap_or(""))?;
-    crate::files::stream_download(path).await
+    crate::common::fs::stream_download(path).await
 }
 
 const EMBED_SHELL: &str = r#"

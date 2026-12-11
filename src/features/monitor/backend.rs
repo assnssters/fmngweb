@@ -35,6 +35,7 @@ mod remote_session;
 const MAX_CAPTURE_PIXELS: u64 = 8_388_608;
 const MAX_JPEG_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 4096;
+const FRAME_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 static STOPPING: AtomicBool = AtomicBool::new(false);
 fn blocking_send<T>(tx: &mpsc::Sender<T>, mut item: T) -> Result<(), ()> {
     loop {
@@ -52,7 +53,12 @@ fn blocking_send<T>(tx: &mpsc::Sender<T>, mut item: T) -> Result<(), ()> {
     }
 }
 async fn send_socket(socket: &mut WebSocket, message: Message) -> Result<(), ()> {
-    tokio::time::timeout(Duration::from_secs(5), socket.send(message))
+    let timeout = if matches!(message, Message::Binary(_)) {
+        FRAME_STALL_TIMEOUT
+    } else {
+        Duration::from_secs(5)
+    };
+    tokio::time::timeout(timeout, socket.send(message))
         .await
         .map_err(|_| ())?
         .map_err(|_| ())
@@ -62,6 +68,7 @@ pub struct RemoteState {
     selected: Mutex<HashMap<String, (CaptureConfig, Instant)>>,
     tokens: Mutex<HashMap<u32, String>>,
     captures: Arc<Semaphore>,
+    input_streams: Arc<Semaphore>,
     desktop_operations: Arc<Semaphore>,
     audio_streams: Arc<Semaphore>,
     client: reqwest::Client,
@@ -87,6 +94,7 @@ impl RemoteState {
             selected: Mutex::new(HashMap::new()),
             tokens: Mutex::new(HashMap::new()),
             captures: Arc::new(Semaphore::new(2)),
+            input_streams: Arc::new(Semaphore::new(8)),
             desktop_operations: Arc::new(Semaphore::new(8)),
             audio_streams: Arc::new(Semaphore::new(2)),
             client: reqwest::Client::builder()
@@ -114,6 +122,7 @@ impl RemoteState {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/ws/rdp", get(rdp))
+        .route("/ws/rdp/input", get(rdp_input))
         .route("/api/rdp/screenshot", get(screenshot))
         .route("/api/monitor/list", get(monitor_list))
         .route("/api/monitor/action", post(action))
@@ -527,6 +536,132 @@ async fn rdp(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpg
     ws.max_message_size(64 * 1024)
         .on_upgrade(move |socket| rdp_socket(socket, state.remote, key, false))
 }
+async fn rdp_input(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
+    ws.max_message_size(64 * 1024)
+        .on_upgrade(move |socket| rdp_input_socket(socket, state.remote, false))
+}
+
+/// Control traffic has its own connection so a large, slowly transferred JPEG
+/// cannot delay input reception or its small acknowledgements.
+async fn rdp_input_socket(mut socket: WebSocket, state: Arc<RemoteState>, local_only: bool) {
+    let Ok(permit) = state.input_streams.clone().try_acquire_owned() else {
+        let _ = send_socket(
+            &mut socket,
+            Message::Text(
+                json!({"error":"Maximum eight desktop input connections at once"})
+                    .to_string()
+                    .into(),
+            ),
+        )
+        .await;
+        return;
+    };
+    let mut cfg = capture_config(&state);
+    let Ok(Some(Ok(Message::Text(text)))) =
+        tokio::time::timeout(Duration::from_secs(3), socket.recv()).await
+    else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return;
+    };
+    cfg.update(&value);
+    if local_only {
+        cfg.allow_input = value["allow_input"].as_bool().unwrap_or(false);
+    }
+    let cfg = match resolve_desktop(&state, cfg) {
+        Ok(cfg) => cfg,
+        Err(error) => {
+            let _ = send_socket(
+                &mut socket,
+                Message::Text(json!({"error":error.1}).to_string().into()),
+            )
+            .await;
+            return;
+        }
+    };
+    if !local_only
+        && let Some(sid) = cfg
+            .session_id
+            .filter(|s| *s != crate::windows_agent::own_session_id())
+    {
+        proxy_socket(socket, state, String::new(), sid, cfg, true).await;
+        return;
+    }
+    if send_socket(
+        &mut socket,
+        Message::Text(
+            json!({"type":"capabilities","input_ws":true,"input_ack":true})
+                .to_string()
+                .into(),
+        ),
+    )
+    .await
+    .is_err()
+    {
+        return;
+    }
+    let (input_tx, mut ack_rx) = socket_input_worker(state, local_only, Some(permit));
+    loop {
+        tokio::select! {
+            ack = ack_rx.recv() => match ack {
+                Some(ack) => if send_socket(&mut socket, Message::Text(ack.to_string().into())).await.is_err() { break; },
+                None => break,
+            },
+            incoming = socket.recv() => match incoming {
+                Some(Ok(Message::Text(text))) => if let Ok(value) = serde_json::from_str::<Value>(&text)
+                    && value["type"].as_str() == Some("input") {
+                    let result = socket_input(&value, &cfg).and_then(|(id,data)| {
+                        input_tx.try_send(SocketInput { id, data, cfg: cfg.clone() })
+                            .map_err(|_|err(StatusCode::TOO_MANY_REQUESTS,"Desktop input queue is full"))
+                    });
+                    if let Err(error) = result
+                        && send_socket(&mut socket, Message::Text(input_ack(value["id"].as_u64().unwrap_or(0), Err(error)).to_string().into())).await.is_err() { break; }
+                },
+                Some(Ok(Message::Ping(payload))) => if send_socket(&mut socket, Message::Pong(payload)).await.is_err() { break; },
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                _ => {},
+            }
+        }
+    }
+    drop(ack_rx);
+    drop(input_tx);
+}
+
+fn socket_input_worker(
+    state: Arc<RemoteState>,
+    local_only: bool,
+    permit: Option<OwnedSemaphorePermit>,
+) -> (mpsc::Sender<SocketInput>, mpsc::Receiver<Value>) {
+    let (input_tx, mut input_rx) = mpsc::channel::<SocketInput>(32);
+    let (ack_tx, ack_rx) = mpsc::channel::<Value>(32);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let mut held = HashMap::<String, (CaptureConfig, Value)>::new();
+        while let Some(input) = input_rx.recv().await {
+            if ack_tx.is_closed() {
+                break;
+            }
+            let action = input.data["action"].as_str().unwrap_or("").to_owned();
+            let button = input.data["button"].as_str().unwrap_or("left").to_owned();
+            let held_press =
+                (action == "mousedown").then(|| (input.cfg.clone(), input.data.clone()));
+            let result =
+                execute_desktop_input(state.clone(), input.cfg, input.data, local_only).await;
+            update_held_buttons(&mut held, &action, &button, result.is_ok(), held_press);
+            if ack_tx.send(input_ack(input.id, result)).await.is_err() {
+                break;
+            }
+        }
+        for (_, (mut cfg, mut release)) in held {
+            cfg.allow_input = true;
+            release["action"] = json!("mouseup");
+            let _ = execute_desktop_input(state.clone(), cfg, release, true).await;
+        }
+    });
+    (input_tx, ack_rx)
+}
+
 async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String, local_only: bool) {
     let mut cfg = capture_config(&state);
     if let Ok(Some(Ok(Message::Text(t)))) =
@@ -568,14 +703,14 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
             .session_id
             .filter(|s| *s != crate::windows_agent::own_session_id())
     {
-        proxy_socket(socket, state, key, sid, cfg).await;
+        proxy_socket(socket, state, key, sid, cfg, false).await;
         return;
     }
     let frame_ack = cfg.frame_ack;
     if send_socket(
         &mut socket,
         Message::Text(
-            json!({"type":"capabilities","input_ws":true,"input_ack":true,"frame_ack":frame_ack})
+            json!({"type":"capabilities","input_ws":true,"input_ack":true,"input_ws_path":"/ws/rdp/input","frame_ack":frame_ack})
                 .to_string()
                 .into(),
         ),
@@ -595,32 +730,10 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
     });
     // One sequential worker keeps keys and button transitions in order while
     // the socket remains free to receive acknowledgements and configuration.
-    let (input_tx, mut input_rx) = mpsc::channel::<SocketInput>(32);
-    let (ack_tx, mut ack_rx) = mpsc::channel::<Value>(32);
-    let input_state = state.clone();
-    tokio::spawn(async move {
-        let mut held = HashMap::<String, (CaptureConfig, Value)>::new();
-        while let Some(input) = input_rx.recv().await {
-            let action = input.data["action"].as_str().unwrap_or("").to_owned();
-            let button = input.data["button"].as_str().unwrap_or("left").to_owned();
-            let held_press =
-                (action == "mousedown").then(|| (input.cfg.clone(), input.data.clone()));
-            let result =
-                execute_desktop_input(input_state.clone(), input.cfg, input.data, local_only).await;
-            update_held_buttons(&mut held, &action, &button, result.is_ok(), held_press);
-            if ack_tx.send(input_ack(input.id, result)).await.is_err() {
-                break;
-            }
-        }
-        for (_, (mut cfg, mut release)) in held {
-            cfg.allow_input = true;
-            release["action"] = json!("mouseup");
-            let _ = execute_desktop_input(input_state.clone(), cfg, release, true).await;
-        }
-    });
+    let (input_tx, mut ack_rx) = socket_input_worker(state.clone(), local_only, None);
     let mut awaiting_frame: Option<Instant> = None;
     loop {
-        let deadline = awaiting_frame.unwrap_or_else(Instant::now) + Duration::from_secs(10);
+        let deadline = awaiting_frame.unwrap_or_else(Instant::now) + FRAME_STALL_TIMEOUT;
         tokio::select! {
             frame=frames_rx.recv(), if awaiting_frame.is_none()=>match frame {
                 Some(Ok(frame))=>{
@@ -673,20 +786,33 @@ async fn proxy_socket(
     key: String,
     sid: u32,
     cfg: CaptureConfig,
+    input_only: bool,
 ) {
     let (port, token) = match agent(&state, sid).await {
         Ok(x) => x,
         Err(e) => {
-            let _ = socket
-                .send(Message::Text(json!({"error":e.1}).to_string().into()))
-                .await;
+            let _ = send_socket(
+                &mut socket,
+                Message::Text(json!({"error":e.1}).to_string().into()),
+            )
+            .await;
             return;
         }
     };
-    let url = format!("ws://127.0.0.1:{port}/ws/rdp?token={token}");
+    let path = if input_only {
+        "/ws/rdp/input"
+    } else {
+        "/ws/rdp"
+    };
+    let url = format!("ws://127.0.0.1:{port}{path}?token={token}");
+    let max_message_size = if input_only {
+        64 * 1024
+    } else {
+        MAX_JPEG_BYTES + 16
+    };
     let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-        .max_message_size(Some(MAX_JPEG_BYTES + 16))
-        .max_frame_size(Some(MAX_JPEG_BYTES + 16))
+        .max_message_size(Some(max_message_size))
+        .max_frame_size(Some(max_message_size))
         .write_buffer_size(32 * 1024)
         .max_write_buffer_size(128 * 1024);
     let (mut upstream, _) = match tokio::time::timeout(
@@ -701,18 +827,23 @@ async fn proxy_socket(
                 Ok(Err(e)) => e.to_string(),
                 _ => "Session WebSocket connection timed out".into(),
             };
-            let _ = socket
-                .send(Message::Text(json!({"error":error}).to_string().into()))
-                .await;
+            let _ = send_socket(
+                &mut socket,
+                Message::Text(json!({"error":error}).to_string().into()),
+            )
+            .await;
             return;
         }
     };
     use tokio_tungstenite::tungstenite::Message as T;
-    if upstream
-        .send(T::Text(cfg.json().to_string().into()))
-        .await
-        .is_err()
-    {
+    if !matches!(
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            upstream.send(T::Text(cfg.json().to_string().into()))
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
         return;
     }
     let mut current = cfg;
@@ -721,6 +852,7 @@ async fn proxy_socket(
             incoming=socket.recv()=>match incoming {
                 Some(Ok(Message::Text(t)))=>{
                     if let Ok(v)=serde_json::from_str::<Value>(&t){
+                        if input_only && v["type"].as_str()!=Some("input") { continue; }
                         if v["type"].as_str()==Some("input") {
                             let result=socket_input(&v,&current).and_then(|_|{
                                 if capture_config(&state).allow_input { Ok(()) }
@@ -1397,12 +1529,12 @@ async fn create_desktop_session(
         let kind = value
             .get("type")
             .and_then(Value::as_str)
-            .unwrap_or("x11")
+            .unwrap_or("wayland")
             .to_owned();
-        if !matches!(kind.as_str(), "x11" | "wayland") {
+        if kind != "wayland" {
             return Err(err(
                 StatusCode::BAD_REQUEST,
-                "Session type must be x11 or wayland",
+                "Only Wayland desktop sessions can be created",
             ));
         }
         let startup = match value.get("startup") {
@@ -1785,6 +1917,7 @@ fn agent_router(state: Arc<RemoteState>, auth_token: String) -> Router {
     Router::new()
         .route("/health", get(|| async { StatusCode::NO_CONTENT }))
         .route("/ws/rdp", get(agent_rdp))
+        .route("/ws/rdp/input", get(agent_rdp_input))
         .route("/action", post(agent_action))
         .route(
             "/clipboard",
@@ -1816,6 +1949,10 @@ fn agent_router(state: Arc<RemoteState>, auth_token: String) -> Router {
 async fn agent_rdp(State(state): State<Arc<RemoteState>>, ws: WebSocketUpgrade) -> Response {
     ws.max_message_size(64 * 1024)
         .on_upgrade(move |ws| rdp_socket(ws, state, "agent".into(), true))
+}
+async fn agent_rdp_input(State(state): State<Arc<RemoteState>>, ws: WebSocketUpgrade) -> Response {
+    ws.max_message_size(64 * 1024)
+        .on_upgrade(move |ws| rdp_input_socket(ws, state, true))
 }
 async fn agent_screenshot(
     State(state): State<Arc<RemoteState>>,
@@ -2947,6 +3084,86 @@ mod tests {
         ));
         drop(held);
         assert_eq!(state.desktop_operations.available_permits(), 8);
+    }
+    #[tokio::test]
+    async fn dedicated_input_connections_are_independent_bounded_and_keep_permissions() {
+        use tokio_tungstenite::tungstenite::Message as ClientMessage;
+
+        let state = Arc::new(RemoteState::with_config(
+            config::RemoteDesktopConfig::default(),
+        ));
+        // Occupy every capture slot: control connections must not acquire or
+        // wait for a video permit, even if both video streams are stalled.
+        let _captures = state.captures.clone().acquire_many_owned(2).await.unwrap();
+        let app = Router::new()
+            .route(
+                "/input",
+                get(
+                    |State(state): State<Arc<RemoteState>>, ws: WebSocketUpgrade| async move {
+                        ws.max_message_size(64 * 1024)
+                            .on_upgrade(move |socket| rdp_input_socket(socket, state, false))
+                    },
+                ),
+            )
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut sockets = Vec::new();
+        for index in 0..8 {
+            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/input"))
+                .await
+                .unwrap();
+            socket
+                .send(ClientMessage::Text(
+                    json!({"monitor":1,"allow_input":true}).to_string().into(),
+                ))
+                .await
+                .unwrap();
+            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let capabilities: Value = serde_json::from_str(response.to_text().unwrap()).unwrap();
+            assert_eq!(capabilities["input_ack"], true);
+            socket.send(ClientMessage::Text(json!({"type":"input","id":index+1,"data":{"action":"key","key":"Enter","allow_input":true}}).to_string().into())).await.unwrap();
+            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let ack: Value = serde_json::from_str(response.to_text().unwrap()).unwrap();
+            assert_eq!(ack["id"], index + 1);
+            assert_eq!(
+                ack["status"], 403,
+                "client config cannot grant input permission"
+            );
+            sockets.push(socket);
+        }
+        assert_eq!(state.input_streams.available_permits(), 0);
+        assert_eq!(state.captures.available_permits(), 0);
+        let (mut extra, _) = tokio_tungstenite::connect_async(format!("ws://{address}/input"))
+            .await
+            .unwrap();
+        let response = tokio::time::timeout(Duration::from_secs(1), extra.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(response.to_text().unwrap().contains("Maximum eight"));
+        for mut socket in sockets {
+            let _ = socket.close(None).await;
+        }
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while state.input_streams.available_permits() != 8 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        server.abort();
+        let _ = server.await;
     }
     #[tokio::test]
     async fn unavailable_clipboard_is_a_capability_response() {

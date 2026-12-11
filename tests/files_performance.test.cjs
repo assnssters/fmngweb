@@ -1,10 +1,11 @@
+require('./source_paths.cjs').withSourceTemplates(['file_manager.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'file_manager.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('file_manager.html'), 'utf8');
 const script = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map(match => match[1]).join('\n');
 
 class Element {
@@ -205,4 +206,6 @@ test('editor ignores late file reads, blocks duplicate saves and uses bundled sy
     assert.equal(vm.runInContext('_currentEditorInfo.path', h.context), undefined);
     assert.equal(editor.value, '');
     assert.equal(h.timers.size, 0);
+});
+
 });

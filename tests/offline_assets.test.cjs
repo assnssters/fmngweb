@@ -3,8 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { test } = require('node:test');
+const { project, templates, sourcePath, sourceAvailable } = require('./source_paths.cjs');
 
-const project = path.resolve(__dirname, '..');
 const vendor = path.join(project, 'static', 'vendor');
 const embedded = fs.readFileSync(path.join(project, 'src', 'assets.rs'), 'utf8');
 
@@ -25,8 +25,8 @@ test('every browser dependency and license is embedded with no CDN needed by tem
         assert.doesNotMatch(bytes.subarray(0, 100).toString(), /<!doctype html|<html/i);
         if (file.endsWith('.js')) new vm.Script(bytes.toString(), { filename: relative });
     }
-    for (const name of fs.readdirSync(project).filter(name => name.endsWith('.html'))) {
-        const html = fs.readFileSync(path.join(project, name), 'utf8');
+    for (const name of Object.keys(templates).filter(sourceAvailable)) {
+        const html = fs.readFileSync(sourcePath(name), 'utf8');
         assert.doesNotMatch(html, /<(?:script|link)\b[^>]*(?:src|href)\s*=\s*["'](?:https?:)?\/\//i, `${name} must start without a CDN connection`);
     }
 });

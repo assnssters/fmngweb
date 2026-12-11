@@ -443,7 +443,7 @@ impl Probe {
             .map(|(_, g)| g.clone())
             .unwrap_or_default();
         json!({
-            "cpu": {"percent":if cpu_available { Some(round1(self.metrics_system.global_cpu_usage() as f64)) } else { None }, "per_core":per_core,"freq_current":frequency,"cores_physical":self.physical_cores,"cores_logical":logical},
+            "cpu": {"percent":if cpu_available { Some(round1(self.metrics_system.global_cpu_usage() as f64)) } else { None }, "per_core":per_core,"freq_current":frequency,"cores_physical":self.physical_cores,"cores_logical":logical,"uptime_seconds":System::uptime()},
             "ram":{"percent":percentage(used_mem,total_mem),"used_gb":(total_mem>0).then(||round1(used_mem as f64/GIB)),"total_gb":(total_mem>0).then(||round1(total_mem as f64/GIB))},
             "disk":disk,"disks":disk_items,
             "networks":{"total_recv":round1(recv_total),"total_sent":round1(sent_total),"items":network_items},
@@ -1205,10 +1205,14 @@ mod tests {
     #[tokio::test]
     async fn snapshots_are_shared_for_all_consumers() {
         let state = Arc::new(SystemState::new(Path::new(".")));
+        let uptime_before = System::uptime();
         let first = state.snapshot().await.unwrap();
         let second = state.snapshot().await.unwrap();
         assert_eq!(first["sampled_at"], second["sampled_at"]);
         assert!(first["cpu"]["cores_logical"].as_u64().unwrap() > 0);
+        let uptime = first["cpu"]["uptime_seconds"].as_u64().unwrap();
+        assert!((uptime_before..=System::uptime()).contains(&uptime));
+        assert_eq!(first["cpu"]["uptime_seconds"], second["cpu"]["uptime_seconds"]);
         assert!(
             first["ram"]["percent"].is_null()
                 || first["ram"]["percent"].as_f64().unwrap().is_finite()

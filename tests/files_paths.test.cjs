@@ -1,11 +1,12 @@
+require('./source_paths.cjs').withSourceTemplates(['file_manager.html'], () => {
 // Run with: node --test tests/files_paths.test.cjs
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'file_manager.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('file_manager.html'), 'utf8');
 const script = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)]
     .map(match => match[1]).join('\n');
 
@@ -147,4 +148,6 @@ test('file action modal escapes markup and passes native paths through closures'
 test('HTML encoding covers all attribute and text delimiters without corrupting Unicode', () => {
     const { context } = page();
     assert.equal(context.escapeHtml('Tiếng Việt <img> "\'&'), 'Tiếng Việt &lt;img&gt; &quot;&#39;&amp;');
+});
+
 });

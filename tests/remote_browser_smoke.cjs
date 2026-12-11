@@ -119,7 +119,7 @@ async function main() {
         // Settings and monitor discovery finish asynchronously after the page
         // script exists. Wait for the intercepted empty monitor list to reach
         // its idle state before replacing that overlay with our canvas fixture.
-        await until(() => evaluate('rdpSwitchToken > 0 && !rdpRunning && document.getElementById("loading-txt").textContent === remoteText("No displays available. Create a desktop session in settings.")'), 'isolated monitor discovery settled');
+        await until(() => evaluate('rdpSwitchToken > 0 && !rdpRunning && document.getElementById("loading-txt").textContent === remoteText("No displays available. Start a desktop on this machine or create a Wayland session in settings.")'), 'isolated monitor discovery settled');
         await evaluate(`(() => {
             canvas.width=1600;canvas.height=900;
             ctx.fillStyle='#182438';ctx.fillRect(0,0,1600,900);
@@ -248,12 +248,52 @@ async function main() {
         })()`);
         assert.equal(inputPipeline.peak, 8, 'slow-link input fills exactly eight outstanding slots');
         assert.deepEqual(inputPipeline.text, Array.from({ length: 24 }, (_, index) => String(index)), 'all text reaches the wire in order');
+        // Model a remote input worker that executes one action every 250 ms.
+        // Real browser pointer events keep arriving faster than that worker.
+        // Once the hand stops, the remote cursor must converge quickly instead
+        // of walking through a backlog of obsolete positions.
+        await evaluate(`(() => {
+            const state=window.__slowPointer={queued:[],applied:[],sent:[],working:false,pending:0,peak:0};
+            function work(){
+                if(state.working||!state.queued.length)return;
+                state.working=true;const message=state.queued.shift();
+                setTimeout(()=>{
+                    state.applied.push({...message.data,at:performance.now()});state.pending--;
+                    acknowledgeDesktopInput({id:message.id,ok:true});state.working=false;work();
+                },250);
+            }
+            const mock=state.socket={readyState:1,bufferedAmount:0,close(){this.readyState=3;},send(packet){
+                const message=JSON.parse(packet);state.sent.push(message.data);state.queued.push(message);
+                state.peak=Math.max(state.peak,++state.pending);work();
+            }};
+            configureDesktopInputSocket(mock,getCurrentCfg());
+        })()`);
+        const pointerY = boxes.c.y + boxes.c.height * .4;
+        for (let i = 0; i < 26; i++) {
+            await call('Input.dispatchMouseEvent', {
+                type: 'mouseMoved', x: boxes.c.x + boxes.c.width * (.08 + i * .032), y: pointerY, buttons: 0
+            });
+            if (i < 25) await pause(35);
+        }
+        // The last movement deliberately arrives inside the normal throttle
+        // interval. The final location must still be delivered.
+        const finalX = boxes.c.x + boxes.c.width * .93;
+        await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: finalX, y: pointerY, buttons: 0 });
+        await evaluate('window.__slowPointer.stoppedAt=performance.now();true');
+        await until(() => evaluate(`__slowPointer.applied.some(item=>item.action==='mousemove'&&Math.abs(item.x_percent-.93)<.015)`), 'slow-link pointer reaches final hand position', 850);
+        const slowPointer = await evaluate(`(() => {
+            const state=__slowPointer,last=state.applied.findLast(item=>item.action==='mousemove'&&Math.abs(item.x_percent-.93)<.015);
+            clearDesktopInputSocket(state.socket);
+            return {elapsed:last.at-state.stoppedAt,peak:state.peak,applied:state.applied.length,sent:state.sent.length};
+        })()`);
+        assert.ok(slowPointer.elapsed < 750, `latest pointer target converges after hand stops: ${JSON.stringify(slowPointer)}`);
+        assert.equal(slowPointer.peak, 1, 'obsolete cursor positions cannot build a wire backlog');
         if (process.env.REMOTE_SCREENSHOT) {
             const screenshot = await call('Page.captureScreenshot', { format: 'png' });
             await fs.writeFile(process.env.REMOTE_SCREENSHOT.replace(/\.png$/i, '') + '-landscape.png', Buffer.from(screenshot.data, 'base64'));
         }
         assert.deepEqual(errors, [], errors.join('\n'));
-        console.log(`Remote Chromium smoke passed: compact control dock, relative cursor, tap clicks, zoomed scroll, smooth pinch/wheel, anchor, Fit, rotation and 24 input events at 80 ms RTT in ${Math.round(inputPipeline.elapsed)} ms (eight in flight).`);
+        console.log(`Remote Chromium smoke passed: compact control dock, relative cursor, tap clicks, zoomed scroll, smooth pinch/wheel, anchor, Fit, rotation and 24 input events at 80 ms RTT in ${Math.round(inputPipeline.elapsed)} ms (eight in flight); slow pointer converged in ${Math.round(slowPointer.elapsed)} ms with ${slowPointer.sent} transmitted positions.`);
     } finally {
         socket?.close();
         await stop(chrome);

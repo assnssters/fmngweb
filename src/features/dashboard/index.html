@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 
-{% block title %}Task Manager - Server Manager{% endblock %}
+{% block section_name %}Task Manager{% endblock %}
 
 {% block content %}
 <script src="{{ url_for('static', filename='vendor/chart.umd.min.js') }}"></script>
@@ -131,6 +131,7 @@
                 <div class="detail-item"><span class="lbl" data-i18n="speed">Speed</span><span class="val" id="cpu-speed">0.00 GHz</span></div>
                 <div class="detail-item"><span class="lbl" data-i18n="cores">Cores</span><span class="val" id="cpu-cores">0 / 0</span></div>
                 <div class="detail-item"><span class="lbl" data-i18n="logicalProcessors">Logical processors</span><span class="val" id="cpu-logical">0</span></div>
+                <div class="detail-item"><span class="lbl" data-i18n="uptime">Up time</span><span class="val" id="cpu-uptime">—</span></div>
             </div>
         </div>
 
@@ -238,7 +239,7 @@
 <script>
     window.WinMNGSettings?.registerTranslations({ vi: {
         performance: 'Hiệu năng', processes: 'Tiến trình và dịch vụ', overallUtilization: 'Tổng mức sử dụng',
-        logicalProcessors: 'Bộ xử lý logic', utilization: 'Mức sử dụng', speed: 'Tốc độ', cores: 'Nhân CPU',
+        logicalProcessors: 'Bộ xử lý logic', utilization: 'Mức sử dụng', speed: 'Tốc độ', cores: 'Nhân CPU', uptime: 'Thời gian hoạt động',
         memory: 'Bộ nhớ (RAM)', inUse: 'Đang dùng', available: 'Khả dụng', disks: 'Ổ đĩa',
         readSpeed: 'Tốc độ đọc', writeSpeed: 'Tốc độ ghi', network: 'Mạng', refresh: 'Làm mới',
         name: 'Tên', status: 'Trạng thái', user: 'Người dùng', priority: 'Ưu tiên', actions: 'Thao tác',
@@ -437,6 +438,15 @@
     function formatSpeed(value) { const kbps = finiteNumber(value); return (kbps>=1024)?(kbps/1024).toFixed(1)+" MB/s":kbps.toFixed(1)+" KB/s"; }
     function formatNet(value) { const kbps = finiteNumber(value); return (kbps>=1000)?(kbps/1000).toFixed(1)+" Mbps":kbps.toFixed(0)+" Kbps"; }
 
+    function formatUptime(seconds) {
+        if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '—';
+        const total = Math.floor(seconds);
+        const days = Math.floor(total / 86400);
+        const hours = Math.floor(total % 86400 / 3600);
+        const minutes = Math.floor(total % 3600 / 60);
+        return `${days}:${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+    }
+
     let uiSmooth = {
         cpu: 0, ram: 0, disk: 0, netR: 0, netS: 0, gpu: 0
     };
@@ -458,6 +468,7 @@
             document.getElementById('cpu-speed').textContent = data.cpu.freq_current == null ? dashboardText('unavailable', 'Unavailable') : (finiteNumber(data.cpu.freq_current)/1000).toFixed(2) + ' GHz';
             document.getElementById('cpu-cores').textContent = data.cpu.cores_physical ?? dashboardText('unavailable', 'Unavailable');
             document.getElementById('cpu-logical').textContent = data.cpu.cores_logical;
+            document.getElementById('cpu-uptime').textContent = formatUptime(data.cpu.uptime_seconds);
             
             pushData('cpuChart', uiSmooth.cpu);
             if (cpuViewMode === 'logical') renderCpuCores(data.cpu.per_core);

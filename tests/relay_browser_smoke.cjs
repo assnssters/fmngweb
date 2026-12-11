@@ -121,21 +121,11 @@ async function main() {
         await until(() => evaluate('typeof startWebSocketRDP==="function" && document.getElementById("loading-txt").textContent.includes("No displays")'), 'remote page without a display');
         await pause(1700);
         assert.ok(!failedRequests.some(request => request.includes('/api/clipboard')), `clipboard error spam: ${failedRequests}`);
-        if (process.env.RELAY_BROWSER_NATIVE === '1') {
-            const session = await evaluate(`(async()=>{const response=await fetch('/api/rdp/sessions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({type:'x11',startup:'exec xmessage -geometry 400x240 -buttons OK:0 "Relay browser isolated desktop"',width:640,height:480})});if(!response.ok)throw new Error(await response.text());return response.json();})()`);
-            assert.ok(session.id);
-            await until(async () => {
-                const snapshot = await evaluate(`(async()=>await(await fetch('/api/rdp/sessions/${session.id}')).json())()`);
-                if (snapshot.state === 'failed') throw new Error(JSON.stringify(snapshot));
-                return snapshot.state === 'running';
-            }, 'isolated desktop session ready', 30000);
-            await evaluate(`(async()=>{await populateMonitorList(${JSON.stringify(session.id)});await startWebSocketRDP(getCurrentCfg());return true;})()`);
-            await until(() => evaluate('canvas.width>100 && canvas.height>100 && document.getElementById("loading-txt").style.display==="none" && !!ctx.getImageData(0,0,1,1).data[3]'), 'real desktop frame decoded and rendered through relay');
-            await evaluate(`(async()=>{rdpRunning=false;rdpSwitchToken++;stopDesktopRenderer?.();wsConn?.close();await fetch('/api/rdp/sessions/${session.id}',{method:'DELETE'});return true;})()`);
-        }
+        const creation = await evaluate(`(async()=>{const response=await fetch('/api/rdp/capabilities');if(!response.ok)throw new Error(await response.text());return (await response.json()).sessions;})()`);
+        assert.ok(!Object.hasOwn(creation || {}, 'x11'), 'removed X11 creation is not advertised through relay');
         assert.deepEqual(errors, [], 'no JavaScript errors in relay/login/dashboard/settings/remote');
         assert.deepEqual(failedRequests.filter(request => !request.endsWith('/favicon.ico')), [], 'assets and API routes resolve behind relay prefix');
-        console.log('Relay browser smoke passed: web Connect, outbound-only login, embedded assets, metrics WebSocket, HTTPS settings and remote discovery without clipboard errors' + (process.env.RELAY_BROWSER_NATIVE === '1' ? '; real isolated X11 desktop rendered.' : '.'));
+        console.log('Relay browser smoke passed: web Connect, outbound-only login, embedded assets, metrics WebSocket, HTTPS settings, remote discovery without clipboard errors and removed X11 creation.');
     } catch (error) {
         if (evaluateBrowser) {
             console.error(await evaluateBrowser('({url:location.href,title:document.title,text:document.body?.innerText.slice(0,2500),scripts:[...document.scripts].map(x=>x.src),settings:!!window.WinMNGSettings})').catch(() => 'Browser unavailable'));

@@ -3,10 +3,10 @@
     const STORAGE_KEY = 'winmng.settings';
     const REMOTE_KEY = 'winmng.remoteDesktop';
     const defaults = Object.freeze({
-        language: 'en', terminalFontSize: 14, terminalScrollback: 2000, terminalTouchMouse: true
+        language: 'en', terminalFontSize: 14
     });
     const remoteDefaults = Object.freeze({
-        default_xstartup: 'xterm', fps: 25, quality: 70, scale: 0.7, allow_input: false
+        backend: 'auto', default_xstartup: 'foot', fps: 25, quality: 70, scale: 0.7, allow_input: false
     });
     const listeners = new Set();
     const originalText = new WeakMap();
@@ -20,16 +20,13 @@
             'settings.interface': 'Giao diện', 'settings.language': 'Ngôn ngữ', 'settings.appearance': 'Chủ đề',
             'settings.light': 'Sáng', 'settings.dark': 'Tối', 'settings.toggleTheme': 'Chuyển sáng / tối',
             'settings.all': 'Tất cả cài đặt', 'settings.terminal': 'Terminal', 'settings.fontSize': 'Cỡ chữ',
-            'settings.scrollback': 'Số dòng lịch sử', 'settings.scrollbackHint': 'Giữ từ 0 đến 10.000 dòng cho mỗi tab terminal.',
-            'settings.touchMouse': 'Điều khiển cảm ứng ứng dụng terminal',
-            'settings.touchMouseHint': 'Gửi chạm và vuốt tới ứng dụng bật chuột, như htop. Các trường hợp khác cuộn terminal bình thường.',
             'settings.reset': 'Đặt lại tùy chọn', 'settings.saved': 'Đã lưu tùy chọn.',
             'settings.remoteDesktop': 'Điều khiển màn hình từ xa', 'settings.captureBackend': 'Bộ capture',
             'settings.fps': 'Khung hình / giây',
             'settings.quality': 'Chất lượng JPEG', 'settings.scale': 'Tỷ lệ màn hình',
             'settings.allowInput': 'Cho phép bàn phím và chuột từ xa',
-            'settings.remoteHint': 'Đặt lệnh khởi động mặc định tại đây. Tạo phiên X11 hoặc Wayland trong Cài đặt ngay trong tab Điều khiển từ xa.',
-            'settings.defaultXstartup': 'Lệnh xstartup mặc định',
+            'settings.remoteHint': 'Đặt lệnh khởi động mặc định tại đây. Tạo phiên Wayland trong Cài đặt ngay trong tab Điều khiển từ xa.',
+            'settings.defaultXstartup': 'Lệnh khởi động mặc định',
             'settings.xstartupHint': 'Chạy trong phiên màn hình mới tạo; được lưu vào config.json của máy này.',
             'settings.serverTransport': 'Kết nối HTTP / HTTPS',
             'settings.transportHint': 'Lưu cấu hình máy này. Khởi động lại WinMNG để áp dụng; đường dẫn tương đối nằm trong thư mục dữ liệu.',
@@ -57,9 +54,7 @@
         value = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
         return {
             language: value.language === 'vi' ? 'vi' : 'en',
-            terminalFontSize: bounded(value.terminalFontSize, defaults.terminalFontSize, 8, 32),
-            terminalScrollback: bounded(value.terminalScrollback, defaults.terminalScrollback, 0, 10000),
-            terminalTouchMouse: typeof value.terminalTouchMouse === 'boolean' ? value.terminalTouchMouse : defaults.terminalTouchMouse
+            terminalFontSize: bounded(value.terminalFontSize, defaults.terminalFontSize, 8, 32)
         };
     }
     function decode(raw) {
@@ -75,6 +70,7 @@
             return integer ? Math.round(boundedValue) : boundedValue;
         };
         return {
+            backend: ['auto', 'x11', 'wayland', 'gpu', 'windows'].includes(value.backend) ? value.backend : remoteDefaults.backend,
             default_xstartup: typeof value.default_xstartup === 'string' && value.default_xstartup.trim() && !value.default_xstartup.includes('\0') ? value.default_xstartup : remoteDefaults.default_xstartup,
             fps: number(value.fps, remoteDefaults.fps, 1, 60, true),
             quality: number(value.quality, remoteDefaults.quality, 10, 100, true),

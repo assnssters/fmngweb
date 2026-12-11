@@ -1,9 +1,10 @@
+require('./source_paths.cjs').withSourceTemplates(['index.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const vm = require('node:vm');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('index.html'), 'utf8');
 function functionsBetween(start, end) {
     const from = html.indexOf(`    function ${start}`);
     const to = html.indexOf(end, from);
@@ -53,7 +54,7 @@ assert.ok(escaped.includes('Tiếng Việt'));
 assert.ok(escaped.includes('&lt;img'));
 assert.ok(!/[<>"']/.test(escaped));
 context.applyResourceData({
-    cpu: { percent: 1, freq_current: 2000, cores_physical: 1, cores_logical: 1 },
+    cpu: { percent: 1, freq_current: 2000, cores_physical: 1, cores_logical: 1, uptime_seconds: 93784 },
     ram: { percent: 10, used_gb: 1, total_gb: 10 },
     disk: { active_percent: 0, read_kbps: 0, write_kbps: 0 },
     disks: [{ mount: hostile, used_gb: hostile, total_gb: 10, percent: hostile }],
@@ -61,6 +62,7 @@ context.applyResourceData({
     gpu: { name: hostile, util: 1, mem_used: 1, mem_total: 2 },
     gpus: [{ name: hostile, util: 1, mem_used: 1, mem_total: 2 }]
 });
+assert.equal(elements.get('cpu-uptime').textContent, '1:02:03:04');
 for (const id of ['disks-container', 'networks-container', 'gpus-container']) {
     const markup = elements.get(id).innerHTML;
     assert.ok(markup.includes(escaped), id);
@@ -90,3 +92,5 @@ assert.equal(row.children[0].firstElementChild.textContent, 'mới');
 assert.deepEqual(calls.at(-1), ['kill', 123, 'mới']);
 assert.equal(context.compromised, undefined);
 console.log('Dashboard safety: escaped metrics, safe process actions and PID reuse passed.');
+
+});

@@ -1,0 +1,31 @@
+{% extends 'document.html' %}
+{% block title %}{% if setup_required %}Set password{% else %}Sign in{% endif %} - WinMNG{% endblock %}
+{% block head %}
+{{ super() }}
+<link rel="stylesheet" href="{{ url_for('static', filename='login.css') }}">
+<script defer src="{{ url_for('static', filename='public.js') }}"></script>
+{% endblock %}
+{% block body_class %}login-body{% endblock %}
+{% block body %}
+<div class="login-language">
+    <select id="public-language" aria-label="Language" data-i18n-aria-label="public.language"><option value="en">English</option><option value="vi">Tiếng Việt</option></select>
+</div>
+<div class="login-box">
+    <h2 id="login-title" data-i18n="{% if setup_required %}Set up administrator password{% else %}Sign in{% endif %}">{% if setup_required %}Set up administrator password{% else %}Sign in{% endif %}</h2>
+    {% if setup_required %}
+    <p class="login-help" id="password-hint" data-i18n="This is the first run. Choose a password of at least 8 characters and confirm it to continue.">This is the first run. Choose a password of at least 8 characters and confirm it to continue.</p>
+    {% endif %}
+    {% set messages = get_flashed_messages() %}
+    {% if messages %}
+    <div id="login-errors" role="alert">
+        {% for message in messages %}<div class="error" data-i18n="{{ message }}">{{ message }}</div>{% endfor %}
+    </div>
+    {% endif %}
+    <form method="POST" action="/login" id="login-form" aria-labelledby="login-title">
+        <input type="password" id="password" name="password" placeholder="Password..." data-i18n-placeholder="Password..." aria-label="Password" data-i18n-aria-label="public.password" autocomplete="{% if setup_required %}new-password{% else %}current-password{% endif %}"{% if setup_required %} minlength="8"{% endif %}{% if setup_required or messages %} aria-describedby="{% if setup_required %}password-hint{% endif %}{% if messages %}{% if setup_required %} {% endif %}login-errors{% endif %}"{% endif %} maxlength="4096" required{% if messages %} aria-invalid="true"{% endif %}>
+        {% if setup_required %}<input type="password" id="confirm-password" name="confirm_password" placeholder="Confirm password" data-i18n-placeholder="Confirm password" aria-label="Confirm password" data-i18n-aria-label="public.confirmPassword" autocomplete="new-password" minlength="8" maxlength="4096" required>{% endif %}
+        <button type="submit" id="login-submit" data-i18n="{% if setup_required %}Set password{% else %}Sign in{% endif %}">{% if setup_required %}Set password{% else %}Sign in{% endif %}</button>
+        <span id="login-progress" class="login-sr-only" role="status" hidden data-i18n="public.signingIn">Please wait…</span>
+    </form>
+</div>
+{% endblock %}

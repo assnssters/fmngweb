@@ -1,9 +1,10 @@
+require('./source_paths.cjs').withSourceTemplates(['monitor.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const vm = require('node:vm');
 const test = require('node:test');
-const html = fs.readFileSync(path.join(__dirname, '..', 'monitor.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('monitor.html'), 'utf8');
 function section(start, end) {
     const from = html.indexOf(start), to = html.indexOf(end, from);
     assert.ok(from >= 0 && to > from);
@@ -220,4 +221,47 @@ test('canvas draw failures recover instead of stranding the frame acknowledgemen
     assert.doesNotThrow(() => images[0].complete(20, 20));
     assert.equal(state.failures(), 1);
     assert.equal(state.rendered(), 0);
+});
+
+test('dedicated desktop control socket negotiates independently, retries and releases its resources', () => {
+    const connections = [], configured = [], cleared = [], acknowledgements = [], scheduled = new Map();
+    let timerId = 0;
+    class WebSocket {
+        constructor(url) { this.url = url; this.sent = []; connections.push(this); }
+        send(packet) { this.sent.push(JSON.parse(packet)); }
+        close() { this.closed = true; }
+        message(packet) { this.onmessage?.({ data: JSON.stringify(packet) }); }
+    }
+    const sandbox = vm.createContext({
+        WebSocket, buildWsUrl: path => 'wss://relay.invalid/winmng/test/wsp' + path,
+        setTimeout(fn, delay) { const id = ++timerId; scheduled.set(id, { fn, delay }); return id; },
+        clearTimeout(id) { scheduled.delete(id); },
+        configureDesktopInputSocket: (socket, config) => configured.push({ socket, config }),
+        clearDesktopInputSocket: socket => cleared.push(socket),
+        acknowledgeDesktopInput: message => acknowledgements.push(message)
+    });
+    vm.runInContext(section('    function createDesktopControlSocket(', '    function createDesktopFrameRenderer('), sandbox);
+    const config = { monitor: 2, session_id: 7, desktop_session: 'isolated-test' };
+    const stop = sandbox.createDesktopControlSocket(config, () => true);
+    assert.equal(connections[0].url, 'wss://relay.invalid/winmng/test/wsp/ws/rdp/input');
+    connections[0].onopen();
+    assert.deepEqual(connections[0].sent, [config]);
+    assert.equal(configured.length, 0, 'frame negotiation cannot prematurely enable an unready control lane');
+    connections[0].message({ type: 'capabilities', input_ws: true, input_ack: true });
+    assert.equal(configured.length, 1);
+    assert.equal(configured[0].socket, connections[0]);
+    assert.equal(scheduled.size, 0, 'ready control socket cancels its handshake timeout');
+    connections[0].message({ type: 'input_ack', id: 3, ok: true });
+    assert.equal(acknowledgements[0].id, 3);
+    connections[0].onclose();
+    const [id, retry] = [...scheduled].find(([, item]) => item.delay === 1000);
+    scheduled.delete(id); retry.fn();
+    assert.equal(connections.length, 2, 'control lane retries without reopening capture');
+    stop();
+    assert.equal(connections[1].closed, true);
+    assert.equal(connections[1].onclose, null);
+    assert.equal(scheduled.size, 0, 'leaving the desktop cancels control connection timers');
+    assert.ok(cleared.includes(connections[0]) && cleared.includes(connections[1]));
+});
+
 });

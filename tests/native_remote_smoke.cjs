@@ -1,5 +1,5 @@
 // Linux runtime smoke against an isolated X server. Requires Xvfb, ffmpeg,
-// xmessage, and a C compiler with Xlib headers; never controls the user's X server.
+// xmessage, ss, and a C compiler with Xlib headers; never controls the user's X server.
 // node tests/native_remote_smoke.cjs ./target/release/winmng
 // NATIVE_REMOTE_RELAY=1 repeats the same native checks through an outbound tunnel.
 const assert = require('node:assert/strict');
@@ -163,6 +163,17 @@ int main(void) {
                 unsigned long color=strtoul(line+6,NULL,16);
                 XSetWindowBackground(d,w,color); XClearWindow(d,w); XSync(d,False);
                 printf("{\"kind\":\"painted\",\"color\":%lu}\n",color);
+            } else if (!strncmp(line,"NOISE ",6)) {
+                unsigned int seed=(unsigned int)strtoul(line+6,NULL,10);
+                char *pixels=calloc(640*480,4); if(!pixels) return 5;
+                XImage *image=XCreateImage(d,DefaultVisual(d,DefaultScreen(d)),DefaultDepth(d,DefaultScreen(d)),ZPixmap,0,pixels,640,480,32,0);
+                if(!image) { free(pixels); return 6; }
+                for(int y=0;y<480;++y) for(int x=0;x<640;++x) {
+                    seed^=seed<<13; seed^=seed>>17; seed^=seed<<5;
+                    XPutPixel(image,x,y,seed&0xffffff);
+                }
+                XPutImage(d,w,DefaultGC(d,DefaultScreen(d)),image,0,0,0,0,640,480);
+                XDestroyImage(image); XSync(d,False); puts("{\"kind\":\"noise\"}");
             } else if (!strncmp(line,"QUIT",4)) break;
         }
     }
@@ -171,10 +182,10 @@ int main(void) {
 `;
 
 // Cookie-bearing WebSocket without third-party JS dependencies.
-async function desktopSocket(base, cookie, config) {
+async function desktopSocket(base, cookie, config, endpoint = '/ws/rdp') {
     const url = new URL(base);
     const socketPath = url.pathname.includes('/winmng/')
-        ? url.pathname.replace(/\/web\/?$/, '/wsp/ws/rdp') : '/ws/rdp';
+        ? url.pathname.replace(/\/web\/?$/, '/wsp' + endpoint) : endpoint;
     const socket = net.connect(Number(url.port), url.hostname);
     await once(socket, 'connect');
     const key = crypto.randomBytes(16).toString('base64');
@@ -245,7 +256,7 @@ async function main() {
     assert.ok(process.argv[2], 'provide a freshly built binary path');
     const binary = path.resolve(process.argv[2]);
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-native-remote-'));
-    let xvfb, fixture, server, relay, desktop;
+    let xvfb, fixture, server, relay, desktop, control, blockedVideo;
     let serverOutput = '', relayOutput = '', fixtureErrors = '';
     const viaRelay = process.env.NATIVE_REMOTE_RELAY === '1';
     const events = [];
@@ -391,6 +402,39 @@ async function main() {
         const rgb = await frameColor(desktop.messages.filter(message => message.opcode === 2)[1].payload);
         assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `resumed frame must show latest green desktop, RGB ${rgb}`);
         assert.ok(resumedMs < 1000, `desktop resumes within one second: ${resumedMs.toFixed(1)} ms`);
+        assert.equal(capabilities.input_ws_path, '/ws/rdp/input', 'video advertises an independent control connection');
+        control = await desktopSocket(base, cookie, { backend: 'x11', monitor: 1 }, capabilities.input_ws_path);
+        const controlJson = () => control.messages.filter(message => message.opcode === 1).map(message => JSON.parse(message.payload.toString()));
+        const controlCapabilities = await until(() => controlJson().find(message => message.type === 'capabilities'), 'independent input capabilities');
+        assert.equal(controlCapabilities.input_ws, true); assert.equal(controlCapabilities.input_ack, true);
+        // Keep the viewer at about one frame per second. Native input uses a
+        // different connection and must stay responsive while its old video
+        // frame remains unacknowledged. Every resumed image must be current.
+        const slowFrames = [];
+        for (const [index, color] of [0x0000ff, 0xff0000, 0x00ff00, 0x0000ff].entries()) {
+            const framesBefore = desktop.messages.filter(message => message.opcode === 2).length;
+            mark = events.length;
+            fixture.stdin.write('PAINT ' + color.toString(16) + '\n');
+            await until(() => events.slice(mark).some(event => event.kind === 'painted' && event.color === color), 'slow viewer desktop repaint');
+            const inputId = 100 + index, x = .2 + index * .17, y = .65;
+            const began = performance.now();
+            control.send({ type: 'input', id: inputId, data: { action: 'mousemove', x_percent: x, y_percent: y, monitor: 1 } });
+            await until(() => controlJson().some(message => message.type === 'input_ack' && message.id === inputId && message.ok), 'control ACK during video backpressure', 1500);
+            const inputMs = performance.now() - began;
+            await until(() => events.slice(mark).some(event => event.kind === 'motion' && Math.abs(event.x - x * 640) <= 2 && Math.abs(event.y - y * 480) <= 2), 'current pointer reaches isolated X11 desktop', 1500);
+            assert.ok(inputMs < 500, `input remains responsive during slow video: ${inputMs.toFixed(1)} ms`);
+            await pause(Math.max(0, 1000 - (performance.now() - began)));
+            assert.equal(desktop.messages.filter(message => message.opcode === 2).length, framesBefore, 'video stays bounded until frame acknowledgement');
+            const readyAt = performance.now();
+            desktop.send({ type: 'frame_ack' });
+            await until(() => desktop.messages.filter(message => message.opcode === 2).length > framesBefore, 'slow viewer receives next changed frame', 2000);
+            const frameMs = performance.now() - readyAt;
+            const pixels = await frameColor(desktop.messages.filter(message => message.opcode === 2)[framesBefore].payload);
+            const expected = [(color >> 16) & 255, (color >> 8) & 255, color & 255];
+            assert.ok(pixels.every((channel, i) => Math.abs(channel - expected[i]) < 60), `slow viewer gets current paint ${expected}, actual RGB ${pixels}`);
+            slowFrames.push({ inputMs: Math.round(inputMs), frameMs: Math.round(frameMs) });
+        }
+        assert.equal(control.messages.filter(message => message.opcode === 2).length, 0, 'control connection carries no video frames');
         desktop.send({ type: 'frame_ack' });
         desktop.send({ type: 'input', id: 3, data: { action: 'text', text: 'wrong target', desktop_session: 'unavailable' } });
         const rejected = await until(() => socketJson().find(message => message.type === 'input_ack' && message.id === 3), 'mismatched desktop rejected');
@@ -401,30 +445,90 @@ async function main() {
         await until(() => events.slice(mark).some(event => event.kind === 'button' && event.down), 'held button reaches X client');
         desktop.socket.destroy(); desktop = null;
         await until(() => events.slice(mark).some(event => event.kind === 'button' && !event.down), 'disconnect releases held button');
-        const session = await request('/api/rdp/sessions', { type: 'x11', startup: 'exec xmessage -geometry 400x240 -buttons OK:0 "Native isolated session"', width: 640, height: 480 });
-        const id = session.id;
-        assert.ok(id, JSON.stringify(session));
+        // Withhold TCP reads entirely, beyond the former five-second frame
+        // send timeout. High-entropy frames fill the actual network buffers;
+        // ss confirms bytes waiting on the sender, rather than merely a delayed
+        // browser ACK. Input stays on its independent connection throughout.
+        fixture.stdin.write('NOISE 12345\n');
+        await until(() => events.some(event => event.kind === 'noise'), 'high entropy X11 frame');
+        blockedVideo = await desktopSocket(base, cookie, { backend: 'x11', fps: 30, scale: 1, quality: 100, monitor: 1, frame_ack: false });
+        await until(() => blockedVideo.messages.some(message => message.opcode === 2), 'large actual desktop frame');
+        const noisyBytes = blockedVideo.messages.find(message => message.opcode === 2).payload.length;
+        assert.ok(noisyBytes > 128 * 1024, `high-entropy frame fills network buffers (${noisyBytes} bytes)`);
+        blockedVideo.socket.pause();
+        const senderPort = new URL(base).port, receiverPort = blockedVideo.socket.localPort;
+        async function videoSendQueue() {
+            const rows = await run('ss', ['-tn', `sport = :${senderPort} and dport = :${receiverPort}`]);
+            const line = rows.split('\n').find(value => value.startsWith('ESTAB'));
+            return line ? Number(line.trim().split(/\s+/)[2]) : 0;
+        }
+        let noiseSeed = 12346;
+        const noiseTimer = setInterval(() => fixture.stdin.write('NOISE ' + noiseSeed++ + '\n'), 80);
+        let blockedSendBytes, blockedMs;
+        const blockedInputTimes = [];
+        try {
+            blockedSendBytes = await until(async () => {
+                if (await videoSendQueue() < 512 * 1024) return false;
+                await pause(120);
+                const queued = await videoSendQueue();
+                return queued >= 512 * 1024 ? queued : false;
+            }, 'actual video TCP send backpressure', 10000);
+            const blockedAt = performance.now();
+            for (let i = 0; i < 7; i++) {
+                const inputId = 200 + i, x = .12 + i * .1, y = .8;
+                mark = events.length;
+                const began = performance.now();
+                control.send({ type: 'input', id: inputId, data: { action: 'mousemove', x_percent: x, y_percent: y, monitor: 1 } });
+                await until(() => controlJson().some(message => message.type === 'input_ack' && message.id === inputId && message.ok), 'control ACK while video TCP is blocked', 1500);
+                await until(() => events.slice(mark).some(event => event.kind === 'motion' && Math.abs(event.x - x * 640) <= 2 && Math.abs(event.y - y * 480) <= 2), 'pointer moves while video TCP is blocked', 1500);
+                blockedInputTimes.push(Math.round(performance.now() - began));
+                assert.ok(blockedInputTimes.at(-1) < 500, `blocked-video input remains prompt: ${blockedInputTimes.at(-1)} ms`);
+                if (i < 6) await pause(Math.max(0, 1000 - (performance.now() - began)));
+            }
+            blockedMs = performance.now() - blockedAt;
+        } finally { clearInterval(noiseTimer); }
+        assert.ok(blockedMs >= 5900, `video read stalled beyond five seconds (${blockedMs.toFixed(0)} ms)`);
+        assert.ok(await videoSendQueue() > 0, 'video TCP sender remains backpressured throughout input test');
+        assert.ok(!blockedVideo.messages.some(message => message.opcode === 8), 'stalled video connection was not closed');
+        const receivedBefore = blockedVideo.messages.filter(message => message.opcode === 2).length;
+        mark = events.length; fixture.stdin.write('PAINT ff00ff\n');
+        await until(() => events.slice(mark).some(event => event.kind === 'painted' && event.color === 0xff00ff), 'new paint during actual TCP stall');
+        blockedVideo.socket.resume();
+        await until(() => blockedVideo.messages.filter(message => message.opcode === 2).length > receivedBefore, 'same video socket resumes after slow network', 10000);
+        let examined = receivedBefore;
         await until(async () => {
-            const snapshot = await request('/api/rdp/sessions/' + encodeURIComponent(id));
-            if (snapshot.state === 'failed') throw new Error(JSON.stringify(snapshot));
-            return snapshot.state === 'running';
-        }, 'server-created isolated desktop', 30000);
-        desktop = await desktopSocket(base, cookie, { backend: 'x11', desktop_session: id, fps: 10, scale: .5, quality: 60, monitor: 1 });
-        await until(() => desktop.messages.some(message => message.opcode === 2), 'created-session desktop frame');
-        const sessionClipboard = 'Phiên riêng 🦀';
-        await request('/api/clipboard', { text: sessionClipboard, desktop_session: id });
-        assert.equal((await request('/api/clipboard?desktop_session=' + encodeURIComponent(id))).text, sessionClipboard, 'clipboard follows created session');
-        desktop.socket.destroy(); desktop = null;
-        await request('/api/rdp/sessions/' + encodeURIComponent(id), undefined, 'DELETE');
-        await until(async () => (await request('/api/rdp/sessions/' + encodeURIComponent(id))).state === 'stopped', 'created session stopped');
+            const packets = blockedVideo.messages.filter(message => message.opcode === 2);
+            while (examined < packets.length) {
+                const pixels = await frameColor(packets[examined++].payload);
+                if (pixels[0] > 180 && pixels[1] < 60 && pixels[2] > 180) return true;
+            }
+            return false;
+        }, 'same connection catches up to latest magenta desktop', 15000);
+        assert.ok(!blockedVideo.messages.some(message => message.opcode === 8), 'video recovered without reconnecting');
+        blockedVideo.socket.destroy(); blockedVideo = null;
+        control.socket.destroy(); control = null;
+        const rejectedCreation = await fetch(base + '/api/rdp/sessions', {
+            method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+            body: JSON.stringify({ type: 'x11', startup: 'exec xmessage test', width: 640, height: 480 })
+        });
+        assert.equal(rejectedCreation.status, 400, 'creating a new X11 desktop is removed');
+        assert.match((await rejectedCreation.json()).error, /Only Wayland/);
+        assert.deepEqual(await request('/api/rdp/sessions'), [], 'rejected X11 creation retains no session');
+        assert.ok(!Object.hasOwn((await request('/api/rdp/capabilities')).sessions, 'x11'), 'X11 creation is not advertised');
         assert.equal(await fs.readFile(trace, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }), '', 'no xdotool or xclip invocation');
         assert.doesNotMatch(serverOutput, /xdotool timed out|xclip is required|panicked/);
-        console.log(`Native X11 smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}: click/key/Unicode over HTTP/WS, fresh frames after backpressure, disconnect release, clipboard both directions, capture/create/stop; input p95 ${p95.toFixed(1)} ms (${timings.length} samples), fresh frame ${resumedMs.toFixed(1)} ms.`);
+        console.log(`Native X11 smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}: click/key/Unicode over HTTP/WS, independent control at ~1 FPS ${JSON.stringify(slowFrames)}, actual TCP video blocked ${Math.round(blockedMs)} ms/${blockedSendBytes} queued bytes with input ${JSON.stringify(blockedInputTimes)} ms and same-socket fresh recovery, disconnect release, clipboard both directions, existing-display capture and removed X11 creation; input p95 ${p95.toFixed(1)} ms (${timings.length} samples), fresh frame ${resumedMs.toFixed(1)} ms.`);
     } catch (error) {
         const recent = events.slice(-12).map(event => ({ ...event, ...(event.hex ? { hex: event.hex.slice(0, 128) } : {}) }));
-        throw new Error(`${error.message}\nManager output:\n${serverOutput}\nRelay output:\n${relayOutput}\nFixture stderr:\n${fixtureErrors}\nLast native events: ${JSON.stringify(recent)}`, { cause: error });
+        const video = blockedVideo ? {
+            messages: blockedVideo.messages.map(message => ({ opcode: message.opcode, bytes: message.payload.length, ...(message.opcode !== 2 ? { text: message.payload.toString().slice(0, 512) } : {}) })),
+            errors: blockedVideo.errors.map(value => value.message), destroyed: blockedVideo.socket.destroyed
+        } : null;
+        throw new Error(`${error.message}\nManager output:\n${serverOutput}\nRelay output:\n${relayOutput}\nFixture stderr:\n${fixtureErrors}\nLast native events: ${JSON.stringify(recent)}\nBlocked video: ${JSON.stringify(video)}`, { cause: error });
     } finally {
         desktop?.socket.destroy();
+        control?.socket.destroy();
+        blockedVideo?.socket.destroy();
         await stop(server); await stop(relay); await stop(fixture); await stop(xvfb);
         await fs.rm(temporary, { recursive: true, force: true });
     }

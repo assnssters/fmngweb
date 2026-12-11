@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% block title %}Interactive Shell{% endblock %}
+{% block section_name %}Console{% endblock %}
 {% block container_class %}container-full{% endblock %}
 
 {% block content %}
@@ -107,7 +107,7 @@
         </button>
 
         <span id="shell-status" role="status" aria-live="polite" style="font-size:11px;color:#ddd;overflow:hidden;text-overflow:ellipsis;"></span>
-        <button onclick="createNewTab('admin')" class="theme-btn" data-shell-create
+        <button onclick="createNewTab('user')" class="theme-btn" data-shell-create
             style="padding:3px 8px; font-size:11px; background:#007acc; border-radius:3px; color:#fff;"
             title="Create a new shell tab" data-i18n-title="shell.newTab">
             <i class="fas fa-plus"></i> Tab
@@ -172,9 +172,8 @@
 
     let tabs = {};
     let activeTabId = null;
-    const terminalSettings = () => window.WinMNGSettings?.get() || {
-        terminalFontSize: 14, terminalScrollback: 2000, terminalTouchMouse: true
-    };
+    const TERMINAL_SCROLLBACK_LINES = 3500;
+    const terminalSettings = () => window.WinMNGSettings?.get() || { terminalFontSize: 14 };
     const shellText = (key, fallback) => window.WinMNGSettings?.t(key, fallback) || fallback;
     window.WinMNGSettings?.registerTranslations({ vi: {
         'shell.copyTitle':'Chọn và sao chép nội dung terminal', 'shell.select':'Chọn văn bản',
@@ -683,8 +682,7 @@
     }
 
     function terminalTouchActive(tab) {
-        return terminalSettings().terminalTouchMouse &&
-            (tab.term.modes.mouseTrackingMode !== 'none' || tab.term.buffer.active.type === 'alternate');
+        return tab.term.modes.mouseTrackingMode !== 'none' || tab.term.buffer.active.type === 'alternate';
     }
 
     function setupTerminalTouch(tab) {
@@ -887,7 +885,7 @@
             fontFamily: "'Fira Code', Consolas, monospace",
             fontSize: terminalSettings().terminalFontSize,
             allowTransparency: false,
-            scrollback: terminalSettings().terminalScrollback,
+            scrollback: TERMINAL_SCROLLBACK_LINES,
             theme: { background: '#0d0d0d', foreground: '#f0f0f0', cursor: '#f0f0f0' }
         });
         const fitAddon = new FitAddon.FitAddon();
@@ -1037,9 +1035,8 @@
             div.onclick = () => switchTab(key);
 
             const icon = document.createElement('i');
-            icon.className = t.type === 'admin' ? 'fas fa-shield-alt' : 'fas fa-terminal';
+            icon.className = 'fas fa-terminal';
             icon.style.marginRight = '5px';
-            if (t.type === 'admin') icon.style.color = '#ffcc00';
             const txt = document.createElement('span');
             txt.appendChild(icon);
             txt.appendChild(document.createTextNode(t.name));
@@ -1061,7 +1058,6 @@
     window.WinMNGSettings?.subscribe(settings => {
         Object.values(tabs).forEach(tab => {
             tab.term.options.fontSize = settings.terminalFontSize;
-            tab.term.options.scrollback = settings.terminalScrollback;
             tab.container.classList.toggle('terminal-tui-touch', terminalTouchActive(tab));
         });
         updateTabMenu();

@@ -1,8 +1,8 @@
 {% extends 'base.html' %}
-{% block title %}Settings - Server Manager{% endblock %}
+{% block section_name %}Settings{% endblock %}
 
 {% block content %}
-<main class="settings-page">
+<div class="settings-page">
     <h1 data-i18n="nav.settings">Settings</h1>
     <p class="settings-description" data-i18n="settings.description">Preferences are saved in this browser and apply immediately.</p>
     <section class="settings-card" aria-labelledby="settings-interface-title">
@@ -22,6 +22,7 @@
             </select>
         </div>
     </section>
+    {% if builtin_enabled('shell') %}
     <section class="settings-card" aria-labelledby="settings-terminal-title">
         <h2 id="settings-terminal-title" data-i18n="settings.terminal">Terminal</h2>
         <div class="settings-row">
@@ -33,23 +34,18 @@
         </div>
         <div id="settings-terminal-preview" class="settings-terminal-preview" aria-hidden="true">$ printf 'Hello, terminal!'
 Hello, terminal!</div>
-        <div class="settings-row">
-            <label for="settings-terminal-scrollback"><span data-i18n="settings.scrollback">Scrollback lines</span><small data-i18n="settings.scrollbackHint">0–10,000 lines retained per terminal tab.</small></label>
-            <input id="settings-terminal-scrollback" type="number" min="0" max="10000" step="100" value="2000" inputmode="numeric">
-        </div>
-        <div class="settings-row">
-            <label for="settings-terminal-touch-mouse"><span data-i18n="settings.touchMouse">Touch controls for terminal apps</span><small data-i18n="settings.touchMouseHint">Send taps and swipes to apps that enable mouse input, such as htop. Otherwise use normal terminal scrolling.</small></label>
-            <input id="settings-terminal-touch-mouse" type="checkbox" checked>
-        </div>
     </section>
+    {% endif %}
+    {% if builtin_enabled('monitor') %}
     <section class="settings-card" aria-labelledby="settings-remote-title">
         <h2 id="settings-remote-title" data-i18n="settings.remoteDesktop">Remote desktop</h2>
-        <p class="settings-description" data-i18n="settings.remoteHint">Set the default startup command here. Create X11 or Wayland sessions from Settings inside the Remote desktop tab.</p>
+        <p class="settings-description" data-i18n="settings.remoteHint">Set the default startup command here. Create Wayland sessions from Settings inside the Remote desktop tab.</p>
         <div class="settings-row">
-            <label for="settings-rdp-xstartup"><span data-i18n="settings.defaultXstartup">Default xstartup</span><small data-i18n="settings.xstartupHint">Runs in newly created desktop sessions; saved in this agent's config.json.</small></label>
-            <textarea id="settings-rdp-xstartup" rows="3" maxlength="8192" spellcheck="false" autocapitalize="off" autocomplete="off">xterm</textarea>
+            <label for="settings-rdp-xstartup"><span data-i18n="settings.defaultXstartup">Default startup command</span><small data-i18n="settings.xstartupHint">Runs in newly created desktop sessions; saved in this agent's config.json.</small></label>
+            <textarea id="settings-rdp-xstartup" rows="3" maxlength="8192" spellcheck="false" autocapitalize="off" autocomplete="off">foot</textarea>
         </div>
     </section>
+    {% endif %}
     <section class="settings-card" aria-labelledby="settings-transport-title">
         <h2 id="settings-transport-title" data-i18n="settings.serverTransport">HTTP / HTTPS connection</h2>
         <p class="settings-description" data-i18n="settings.transportHint">Save this machine's server configuration. Restart WinMNG to apply; relative paths use the data directory.</p>
@@ -75,7 +71,7 @@ Hello, terminal!</div>
         <a href="/logout" class="logout-btn-nav"><i class="fas fa-sign-out-alt"></i> <span data-i18n="nav.logout">Sign out</span></a>
     </div>
     <p id="settings-save-status" role="status" aria-live="polite" class="settings-description"></p>
-</main>
+</div>
 <script>
 (() => {
     const preferences = window.WinMNGSettings;
@@ -84,8 +80,6 @@ Hello, terminal!</div>
     const font = document.getElementById('settings-terminal-font-size');
     const fontValue = document.getElementById('settings-terminal-font-value');
     const preview = document.getElementById('settings-terminal-preview');
-    const scrollback = document.getElementById('settings-terminal-scrollback');
-    const touch = document.getElementById('settings-terminal-touch-mouse');
     const status = document.getElementById('settings-save-status');
     const xstartup = document.getElementById('settings-rdp-xstartup');
     const protocol = document.getElementById('settings-server-protocol');
@@ -114,19 +108,17 @@ Hello, terminal!</div>
     function render(settings) {
         language.value = settings.language;
         theme.value = preferences.getTheme();
-        font.value = settings.terminalFontSize;
-        fontValue.textContent = `${settings.terminalFontSize} px`;
-        preview.style.fontSize = `${settings.terminalFontSize}px`;
-        scrollback.value = settings.terminalScrollback;
-        touch.checked = settings.terminalTouchMouse;
+        if (font) font.value = settings.terminalFontSize;
+        if (fontValue) fontValue.textContent = `${settings.terminalFontSize} px`;
+        if (preview) preview.style.fontSize = `${settings.terminalFontSize}px`;
     }
     function saved() {
         status.textContent = preferences.t('settings.saved', 'Preferences saved.');
     }
     function renderRemote(value) {
-        xstartup.value = value.default_xstartup;
+        if (xstartup) xstartup.value = value.default_xstartup;
     }
-    xstartup.addEventListener('change', async () => {
+    xstartup?.addEventListener('change', async () => {
         xstartup.disabled = true;
         try {
             renderRemote(await preferences.saveRemoteDesktop({ default_xstartup: xstartup.value }));
@@ -139,15 +131,13 @@ Hello, terminal!</div>
     });
     language.addEventListener('change', () => { preferences.set({ language: language.value }); saved(); });
     theme.addEventListener('change', () => { preferences.setTheme(theme.value); saved(); });
-    font.addEventListener('input', () => { preferences.set({ terminalFontSize: font.value }); saved(); });
-    scrollback.addEventListener('change', () => { preferences.set({ terminalScrollback: scrollback.value }); saved(); });
-    touch.addEventListener('change', () => { preferences.set({ terminalTouchMouse: touch.checked }); saved(); });
+    font?.addEventListener('input', () => { preferences.set({ terminalFontSize: font.value }); saved(); });
     document.getElementById('settings-reset').addEventListener('click', () => { preferences.reset(); render(preferences.get()); saved(); });
     preferences.subscribe(render);
     window.addEventListener('winmng:theme', () => { theme.value = preferences.getTheme(); });
     render(preferences.get());
     renderRemote(preferences.getRemoteDesktop());
-    preferences.loadRemoteDesktop().then(renderRemote);
+    if (xstartup) preferences.loadRemoteDesktop().then(renderRemote).catch(error => { status.textContent = error.message; });
     preferences.loadServerSettings().then(value => { renderServer(value); serverSave.disabled = false; }).catch(error => { serverStatus.textContent = error.message; });
 })();
 </script>

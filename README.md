@@ -25,6 +25,42 @@ bất kỳ rồi chạy; không cần chép HTML/CSS hoặc cài Cargo/Rust trê
 Các file HTML/CSS trong repository vẫn được giữ để chỉnh sửa và nhúng lại ở
 lần build tiếp theo.
 
+## Cấu trúc các mục trong source
+
+Mỗi mục tích hợp nằm trọn trong `src/features/`:
+
+| Thư mục | Mục trên web |
+| --- | --- |
+| `dashboard/` | Task Manager (`/`) |
+| `files/` | File Manager (`/file_manager`) |
+| `shell/` | Console (`/shell`) |
+| `monitor/` | Remote Desktop (`/monitor`) |
+| `modules/` | App Modules (`/app_modules`) |
+| `settings/` | Settings (`/settings`) |
+
+Thư mục chứa `mod.rs` đăng ký route và metadata menu, `backend.rs` nếu có
+backend, cùng HTML của mục đó. `build.rs` tự tìm các thư mục có `mod.rs`
+và nhúng template/tài nguyên. Xoá một thư mục mục trong **source**, rồi
+build lại: route, API, template và menu của mục đó đều bị loại bỏ, không
+cần sửa danh sách đăng ký ở chỗ khác. Nếu bỏ Dashboard, `/` chuyển tới mục
+còn lại đầu tiên. Nếu bỏ toàn bộ, trang chung báo chưa có mục nào.
+
+Đây là các mục tích hợp lúc biên dịch; `modules/` trong thư mục dữ liệu
+người dùng vẫn là nơi chứa module JSON đã cài và không bị thay đổi.
+Xoá source không thay đổi dữ liệu, mật khẩu hoặc cấu hình đã lưu.
+Binary đã build giữ nguyên chức năng cho tới khi được thay bằng bản mới.
+
+`src/ui/document.html` là khung HTML chung; `base.html` là header/drawer
+chung cho các mục; `public.html` dùng cho trang lỗi. Tạo trang mới
+bằng `{% extends 'base.html' %}` với các block `section_name`, `container_class`
+và `content`; header và tiêu đề tự hiển thị `WinMNG` cùng tên mục.
+Login giữ form/màu sắc gốc, có chọn ngôn ngữ ở phía trên và dùng `login.css`
+riêng. Login, 404 và lỗi khác dùng ngôn ngữ và tài nguyên local; thông báo
+lỗi được escape trước khi hiển thị.
+Tiện ích file/process dùng chung nằm trong `src/common/` để các mục không
+phụ thuộc lẫn nhau. Dữ liệu cấu hình của mục bị bỏ vẫn được giữ để có thể
+build lại mục đó sau này.
+
 Dữ liệu có thể thay đổi mặc định nằm tại `~/.winmng` (Windows:
 `%USERPROFILE%\.winmng`). `--root PATH` đổi **thư mục dữ liệu** chứa `pass.hash`,
 ID client, `config.json`, `modules` và trạng thái relay; không đổi nguồn
@@ -46,7 +82,7 @@ Khi chạy với thư mục dữ liệu mới, server tự tạo `config.json` n
   },
   "remote_desktop": {
     "backend": "auto",
-    "default_xstartup": "xterm",
+    "default_xstartup": "foot",
     "fps": 25,
     "quality": 70,
     "scale": 0.7,
@@ -66,6 +102,12 @@ thư mục khởi đầu cho PTY; mặc định `~`. Với địa chỉ/port,
 ưu tiên lần lượt là cờ `--host`/`--port`, biến `HOST`/`PORT`, rồi `config.json`.
 `--server` ưu tiên hơn trường `server`; `relay_port` dùng ở chế độ `--relay`.
 Chỉnh file rồi khởi động lại server để áp dụng.
+
+Terminal tự tìm shell mặc định của tài khoản trên máy. Nếu shell là `sh`,
+terminal ưu tiên Bash; nếu không khởi chạy được shell đã chọn, thử Bash rồi
+`sh`. Tab mới hiển thị tên thông thường, không gắn nhãn Admin. Lịch sử cuộn
+cố định 3.500 dòng mỗi tab; điều khiển cảm ứng tự hoạt động khi ứng dụng
+terminal bật mouse input, còn lại dùng thao tác cuộn terminal bình thường.
 
 **Settings → HTTP / HTTPS** chọn giao thức server và đường dẫn certificate,
 private key dạng PEM. Đường dẫn tương đối tính từ thư mục dữ liệu `--root`.
@@ -89,27 +131,28 @@ lên/xuống để cuộn. Chụm/tách hai ngón để thu phóng; thanh dướ
 zoom và **Fit**. Trên máy tính, **Ctrl + lăn chuột** thu phóng tại con trỏ.
 Chạm hai lần rồi giữ và kéo để kéo thả bằng chuột trái.
 
-Thanh điều khiển dưới vùng Remote có hai hàng nhỏ: Settings/Audio/Keyboard/
-Zoom/Fullscreen và hàng phím tắt Esc, Ctrl, Alt, Del, điều hướng. Cuộn ngang
-hàng phím để dùng Tab, Shift, Enter, Backspace, Home/End và PgUp/PgDn.
+Thanh điều khiển dưới vùng Remote có ba hàng: Settings/Audio/Keyboard/
+Zoom/Fullscreen và hai hàng phím tắt. Phím lên nằm ngay trên phím xuống;
+các nút lớn hơn, thanh có khoảng cách 12 px với hai cạnh màn hình. Cuộn ngang
+vùng phím để dùng các phím bổ sung.
 Ctrl/Alt/Shift giữ trạng thái tới lần bấm tiếp theo để ghép với phím khác;
 phím điều hướng, Delete và Backspace hỗ trợ nhấn giữ. Các nút điều khiển
 không tự mở/đóng bàn phím ảo. Nút Keyboard điều khiển bàn phím; khung Remote
-co lại để giữ cả hai hàng phía trên bàn phím. Trong Settings của Remote,
-**Show shortcut keys** bật/tắt riêng hàng phím dưới và lưu trên trình duyệt.
+co lại để giữ cả ba hàng phía trên bàn phím. Trong Settings của Remote,
+**Show shortcut keys** bật/tắt hai hàng phím dưới và lưu trên trình duyệt.
 
 `relay.token` là token đăng ký tùy chọn dùng chung giữa relay và agent;
 không đưa token thật vào Git.
 
-Trong hộp cài đặt của Remote desktop, chọn **X11** hoặc **Wayland**, nhập
-lệnh startup và bấm **Create session** để tạo màn hình mới. X11 cần `Xvfb`
-và `ffmpeg`; Wayland cần `sway` (backend headless wlroots) và `grim`.
+Remote desktop không tạo desktop X11 mới. Để tạo phiên **Wayland**, nhập
+lệnh startup và bấm **Create session** trong hộp cài đặt. Wayland cần
+`sway` (backend headless wlroots) và `grim`.
 Chuột, bàn phím và clipboard X11 dùng giao thức X11/XTEST trực tiếp bằng Rust,
 không cần `xdotool` hoặc `xclip`. Server X11 phải bật extension XTEST và cho
 phép tài khoản chạy manager truy cập display/Xauthority. Wayland vẫn tuân theo
 quyền của compositor và các công cụ `wtype`, `wl-copy`/`wl-paste` khi có.
-Lệnh startup phải giữ ứng dụng/desktop chạy, ví dụ `exec xterm` cho X11
-hoặc `exec foot` cho Wayland khi đã cài ứng dụng tương ứng. Phiên tạo thành
+Lệnh startup phải giữ ứng dụng/desktop chạy, ví dụ `exec foot` cho Wayland
+khi đã cài ứng dụng tương ứng. Phiên tạo thành
 công xuất hiện trong danh sách màn hình. **Open log** mở hộp realtime giữ
 90 dòng cuối, có **Copy all**; chỉ các phiên tạo ở đây mới có log này.
 Nếu server màn hình, lệnh startup hoặc capture khởi động lỗi, tiến trình
@@ -267,6 +310,7 @@ trình không yêu cầu giao thức chuột.
 
 Task Manager cập nhật theo mẫu metrics thay vì dựng lại giao diện mỗi frame;
 giữ lại ô CPU và hiển thị tối đa 128 core mỗi trang trên máy có nhiều core.
+Phần CPU hiển thị thời gian hoạt động từ lúc máy khởi động theo ngày:giờ:phút:giây.
 Quét process dùng bộ lấy mẫu riêng để không chặn CPU metrics. Kết nối metrics
 có timeout, fallback và tự kết nối lại.
 
@@ -314,6 +358,10 @@ cargo fmt --all -- --check
 cargo test --locked
 cargo clippy --all-targets --locked -- -D warnings
 node --test tests/*.test.cjs
+# Kiểm tra bỏ từng thư mục chức năng bằng bản sao source/dữ liệu tạm:
+node tests/source_features_smoke.cjs
+# Kiểm tra giao diện login/lỗi từ template bằng Chromium:
+CHROMIUM=google-chrome node tests/public_ui_browser_smoke.cjs
 # Kiểm tra trình duyệt thật nếu có Chromium và binary đã build:
 node tests/browser_smoke.cjs ./target/release/winmng
 # Kiểm tra binary độc lập, thư mục home mới và dữ liệu giữ qua restart:

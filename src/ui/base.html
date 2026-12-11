@@ -1,0 +1,57 @@
+{% extends 'document.html' %}
+{% block title %}WinMNG{% if self.section_name()|trim %} {{ self.section_name()|trim }}{% endif %}{% endblock %}
+{% block head %}
+{{ super() }}
+<script defer src="{{ url_for('static', filename='navigation.js') }}"></script>
+{% endblock %}
+{% block body_class %}index-body{% endblock %}
+{% block body %}
+<a class="skip-link" href="#page-content" data-i18n="nav.skip">Skip to content</a>
+<nav class="navbar" id="topNav" aria-label="WinMNG">
+    <div class="nav-left">
+        <button class="menu-btn" id="drawer-toggle" type="button" onclick="toggleDrawer()" title="Menu" aria-label="Menu" aria-controls="side-drawer" aria-expanded="false"><i class="fas fa-bars" aria-hidden="true"></i></button>
+        <a class="nav-brand" href="{{ builtin_home() }}" title="{{ self.title() }}">WinMNG <span class="nav-current-section">{% block section_name %}{% endblock %}</span></a>
+    </div>
+    <div class="nav-settings">
+        <button type="button" onclick="toggleSettingsModal()" title="Appearance" aria-label="Appearance" data-i18n-title="settings.appearance" data-i18n-aria-label="settings.appearance"><i class="fas fa-adjust" aria-hidden="true"></i></button>
+        {% if builtin_enabled('settings') %}
+        <a href="/settings" title="Settings" data-i18n-title="nav.settings" aria-label="Settings" data-i18n-aria-label="nav.settings"><i class="fas fa-cog" aria-hidden="true"></i></a>
+        {% endif %}
+    </div>
+</nav>
+
+<div class="drawer-overlay" id="drawer-overlay" onclick="toggleDrawer()"></div>
+<aside class="side-drawer" id="side-drawer" aria-label="Menu" inert aria-hidden="true">
+    <div class="drawer-header">
+        <a class="nav-brand" href="{{ builtin_home() }}">WinMNG</a>
+        <button class="close-btn" type="button" onclick="toggleDrawer()" aria-label="Close menu" data-i18n-aria-label="nav.close"><i class="fas fa-times" aria-hidden="true"></i></button>
+    </div>
+    <p class="drawer-caption" data-i18n="nav.workspace">Your workspace</p>
+    <ul class="drawer-links">
+        {% for section in builtin_sections() %}
+        <li><a href="{{ section.path }}" data-section="{{ section.id }}" data-section-path="{{ section.path }}"><i class="fas {{ section.icon }}" aria-hidden="true"></i><span data-i18n="{{ section.translation_key }}">{{ section.label }}</span></a></li>
+        {% endfor %}
+    </ul>
+    <div class="drawer-footer">
+        <a href="/logout"><i class="fas fa-sign-out-alt" aria-hidden="true"></i><span data-i18n="nav.logout">Sign out</span></a>
+    </div>
+</aside>
+
+<div id="settings-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="appearance-title" aria-hidden="true">
+    <div class="modal-content appearance-dialog">
+        <button class="close-btn" type="button" onclick="toggleSettingsModal()" aria-label="Close" data-i18n-aria-label="nav.closeDialog"><i class="fas fa-times" aria-hidden="true"></i></button>
+        <h2 id="appearance-title" data-i18n="settings.appearance">Appearance</h2>
+        <p class="settings-description" data-i18n="nav.appearanceHint">Make this workspace feel like yours.</p>
+        <div class="setting-item">
+            <button class="theme-btn" type="button" onclick="toggleTheme()"><i class="fas fa-adjust" aria-hidden="true"></i><span data-i18n="settings.toggleTheme">Toggle light / dark</span></button>
+            {% if builtin_enabled('settings') %}
+            <a href="/settings" class="settings-page-link" data-i18n="settings.all">All settings</a>
+            {% endif %}
+        </div>
+    </div>
+</div>
+
+<main id="page-content" class="{% block container_class %}container{% endblock %}" tabindex="-1">
+    {% block content %}{% endblock %}
+</main>
+{% endblock %}

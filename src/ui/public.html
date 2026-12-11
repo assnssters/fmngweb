@@ -1,0 +1,39 @@
+{% extends 'document.html' %}
+{% block head %}
+{{ super() }}
+    <link rel="stylesheet" href="{{ url_for('static', filename='public.css') }}">
+    <script defer src="{{ url_for('static', filename='public.js') }}"></script>
+{% endblock %}
+{% block body_class %}public-body{% endblock %}
+{% block body %}
+<a class="public-skip" href="#public-content" data-i18n="public.skip">Skip to content</a>
+<header class="public-header">
+    <a class="public-brand" href="{{ builtin_home() }}" aria-label="WinMNG home">
+        <span>WinMNG</span>
+    </a>
+    <div class="public-preferences">
+        <button type="button" id="public-theme" class="public-icon-button" data-i18n-aria-label="public.theme" aria-label="Switch light or dark theme" title="Switch light or dark theme" data-i18n-title="public.theme"><i class="fas fa-adjust" aria-hidden="true"></i></button>
+        <label class="public-language-label" for="public-language"><span class="public-sr-only" data-i18n="public.language">Language</span><i class="fas fa-globe" aria-hidden="true"></i></label>
+        <select id="public-language" class="public-language" aria-label="Language" data-i18n-aria-label="public.language"><option value="en">English</option><option value="vi">Tiếng Việt</option></select>
+    </div>
+</header>
+<main class="public-main" id="public-content" tabindex="-1">
+    <section class="public-hero" aria-labelledby="public-heading">
+        <div class="public-hero-copy">
+            <p class="public-eyebrow" data-i18n="public.eyebrow">YOUR WORKSPACE, CONNECTED</p>
+            <h1 id="public-heading">{% block public_title %}<span data-i18n="public.welcomeLineOne">Everything you need.</span><br><span data-i18n="public.welcomeLineTwo">One place to manage.</span>{% endblock %}</h1>
+            <p class="public-intro">{% block public_intro %}<span data-i18n="public.intro">A clear view of your server, wherever your work takes you.</span>{% endblock %}</p>
+            <div class="public-hero-line" aria-hidden="true"></div>
+        </div>
+        <div class="public-orbit public-orbit-one" aria-hidden="true"></div>
+        <div class="public-orbit public-orbit-two" aria-hidden="true"></div>
+    </section>
+    <section class="public-panel" aria-labelledby="public-panel-title">
+        {% block public_content %}{% endblock %}
+    </section>
+</main>
+<footer class="public-footer">
+    <span>WinMNG</span>
+    <span data-i18n="public.footer">Your tools. Your workspace.</span>
+</footer>
+{% endblock %}

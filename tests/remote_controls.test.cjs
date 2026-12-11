@@ -1,10 +1,11 @@
+require('./source_paths.cjs').withSourceTemplates(['monitor.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const vm = require('node:vm');
 const test = require('node:test');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'monitor.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('monitor.html'), 'utf8');
 function section(start, end) {
     const from = html.indexOf(start), to = html.indexOf(end, from);
     assert.ok(from >= 0 && to > from, `remote client section exists: ${start}`);
@@ -237,4 +238,6 @@ test('physical AltGraph text stays text when hardware Ctrl and Alt are held', ()
     change('@', { inputType: 'insertText', data: '@' });
     assert.equal(printable.defaultPrevented, undefined);
     assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ action: 'text', text: '@' }]);
+});
+
 });

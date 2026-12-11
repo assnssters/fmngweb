@@ -111,6 +111,7 @@ struct Live {
     last_seen: Instant,
     streaming: bool,
     binary_ws: bool,
+    ws_flow_control: bool,
 }
 struct Pending {
     owner: String,
@@ -477,6 +478,7 @@ async fn control(socket: WebSocket, state: Shared) {
                             last_seen: Instant::now(),
                             streaming: data["stream"].as_bool().unwrap_or(false),
                             binary_ws: data["binary_ws"].as_bool().unwrap_or(false),
+                            ws_flow_control: data["ws_flow_control"].as_bool().unwrap_or(false),
                         },
                     );
                     let record = inner
@@ -495,7 +497,7 @@ async fn control(socket: WebSocket, state: Shared) {
             }
             identity = id;
             if tx
-                .send(json!({"type":"hello_ack","id":identity,"stream":true,"binary_ws":true,"heartbeat_ack":true}))
+                .send(json!({"type":"hello_ack","id":identity,"stream":true,"binary_ws":true,"heartbeat_ack":true,"ws_flow_control":true}))
                 .await
                 .is_err()
             {
@@ -848,7 +850,7 @@ async fn browser_upgrade(
     }
     let id = params.get("client_id").cloned().unwrap_or_default();
     let path = params.get("path").cloned().unwrap_or_default();
-    if !matches!(path.as_str(), "shell" | "metrics" | "rdp") {
+    if !matches!(path.as_str(), "shell" | "metrics" | "rdp" | "rdp/input") {
         return proxy_error(StatusCode::NOT_FOUND, "Unknown WebSocket endpoint");
     }
     let live = {
@@ -906,7 +908,13 @@ async fn browser_tunnel(
     if connected {
         loop {
             tokio::select! {
-                outgoing=rx.recv()=>match outgoing { Some(msg)=>if !tokio::time::timeout(REQUEST_TIMEOUT,socket.send(msg)).await.is_ok_and(|r|r.is_ok()){break;},None=>break },
+                outgoing=rx.recv()=>match outgoing {
+                    Some(msg)=>{
+                        if !tokio::time::timeout(REQUEST_TIMEOUT,socket.send(msg)).await.is_ok_and(|r|r.is_ok()){break;}
+                        if live.ws_flow_control && live.tx.send(json!({"type":"ws_data_ack","tunnel_id":tunnel_id})).await.is_err(){break;}
+                    },
+                    None=>break
+                },
                 incoming=socket.recv()=>match incoming {
                     Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,
                     Some(Ok(Message::Binary(bytes))) if live.binary_ws => {
@@ -1379,7 +1387,7 @@ async fn client_connection_with_token(
         let _ = sink.close().await;
     });
     let _writer_guard = AbortOnDrop(writer.abort_handle());
-    let mut hello = json!({"type":"hello","id":id,"port":local_addr.port(),"addr":local_addr.ip().to_string(),"stream":true,"binary_ws":true});
+    let mut hello = json!({"type":"hello","id":id,"port":local_addr.port(),"addr":local_addr.ip().to_string(),"stream":true,"binary_ws":true,"ws_flow_control":true});
     if let Some(token) = relay_token {
         hello["token"] = Value::String(token);
     }
@@ -1390,9 +1398,11 @@ async fn client_connection_with_token(
     let mut request_jobs: HashMap<String, tokio::task::AbortHandle> = HashMap::new();
     let legacy_permits = Arc::new(Semaphore::new(MAX_LEGACY_PENDING));
     let mut tunnels: HashMap<String, mpsc::Sender<ClientMessage>> = HashMap::new();
+    let mut tunnel_credits: HashMap<String, mpsc::Sender<()>> = HashMap::new();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(15));
     let mut streaming = false;
     let mut binary_ws = false;
+    let mut ws_flow_control = false;
     let mut heartbeat_ack = false;
     let mut relay_seen = Instant::now();
     loop {
@@ -1403,7 +1413,7 @@ async fn client_connection_with_token(
                 if tx.send(json!({"type":"hb","id":id})).await.is_err(){break;}
             },
             result=jobs.join_next(),if !jobs.is_empty()=>{
-                if let Some(Ok((key,is_tunnel)))=result{if is_tunnel{tunnels.remove(&key);}else{requests.remove(&key);request_jobs.remove(&key);}}
+                if let Some(Ok((key,is_tunnel)))=result{if is_tunnel{tunnels.remove(&key);tunnel_credits.remove(&key);}else{requests.remove(&key);request_jobs.remove(&key);}}
             },
             message=source.next()=>{
                 relay_seen = Instant::now();
@@ -1422,6 +1432,7 @@ async fn client_connection_with_token(
                     "hello_ack"=>{
                         streaming=data["stream"].as_bool().unwrap_or(false);
                         binary_ws=data["binary_ws"].as_bool().unwrap_or(false);
+                        ws_flow_control=data["ws_flow_control"].as_bool().unwrap_or(false);
                         heartbeat_ack=data["heartbeat_ack"].as_bool().unwrap_or(false);
                     },
                     "http_request"=>{
@@ -1457,8 +1468,10 @@ async fn client_connection_with_token(
                         if !valid_id(&key)||tunnels.contains_key(&key){continue;}
                         if tunnels.len()>=MAX_TUNNELS {let _=tx.send(json!({"type":"ws_open_ack","tunnel_id":key,"ok":false,"error":"Too many tunnels"})).await;continue;}
                         let (input,receiver)=mpsc::channel(8);tunnels.insert(key.clone(),input);
+                        let (credit,credits)=mpsc::channel(1);
+                        if ws_flow_control {tunnel_credits.insert(key.clone(),credit);}
                         let out=tx.clone();
-                        jobs.spawn(async move {forward_websocket(local_addr,data,receiver,out,binary_ws).await;(key,true)});
+                        jobs.spawn(async move {forward_websocket(local_addr,data,receiver,out,binary_ws,ws_flow_control.then_some(credits)).await;(key,true)});
                     },
                     "ws_data"=>{
                         let key=text_field(&data,"tunnel_id");
@@ -1467,7 +1480,10 @@ async fn client_connection_with_token(
                             if let Some(message)=message&& tunnel.try_send(message).is_err(){tunnels.remove(key);}
                         }
                     },
-                    "ws_close"=>{tunnels.remove(text_field(&data,"tunnel_id"));},
+                    "ws_data_ack"=>{
+                        if let Some(credit)=tunnel_credits.get(text_field(&data,"tunnel_id")){let _=credit.try_send(());}
+                    },
+                    "ws_close"=>{let key=text_field(&data,"tunnel_id");tunnels.remove(key);tunnel_credits.remove(key);},
                     _=>{},
                 }
             }
@@ -1549,6 +1565,7 @@ async fn forward_websocket(
     mut input: mpsc::Receiver<ClientMessage>,
     out: Wire,
     binary_ws: bool,
+    mut credits: Option<mpsc::Receiver<()>>,
 ) {
     let key = text_field(&data, "tunnel_id");
     let result=async {
@@ -1564,17 +1581,30 @@ async fn forward_websocket(
         }
         let (mut socket,_)=tokio::time::timeout(Duration::from_secs(8),connect_async_with_config(request,Some(websocket_config()),true)).await.map_err(|_|"Local WS timeout".to_owned())?.map_err(|e|e.to_string())?;
         out.send(json!({"type":"ws_open_ack","tunnel_id":key,"ok":true})).await.map_err(|e|e.to_string())?;
+        let mut awaiting_credit=false;
+        let mut credit_deadline=tokio::time::Instant::now();
         loop {
             tokio::select! {
                 message=input.recv()=>match message{Some(message)=>socket.send(message).await.map_err(|e|e.to_string())?,None=>break},
-                message=socket.next()=>match message{
-                    Some(Ok(ClientMessage::Text(t)))=>out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"text","text":t.as_str()})).await.map_err(|e|e.to_string())?,
+                credit=async {credits.as_mut().unwrap().recv().await},if awaiting_credit=>{
+                    if credit.is_none(){break;}
+                    awaiting_credit=false;
+                },
+                _=tokio::time::sleep_until(credit_deadline),if awaiting_credit=>return Err("Forwarded WebSocket receiver stalled".to_owned()),
+                message=socket.next(),if !awaiting_credit=>match message{
+                    Some(Ok(ClientMessage::Text(t)))=>{
+                        out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"text","text":t.as_str()})).await.map_err(|e|e.to_string())?;
+                        awaiting_credit=credits.is_some();
+                        credit_deadline=tokio::time::Instant::now()+REQUEST_TIMEOUT*2;
+                    },
                     Some(Ok(ClientMessage::Binary(b)))=>{
                         if binary_ws {
                             out.send_message(Message::Binary(encode_binary_frame(key,&b))).await?;
                         } else {
                             out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"binary","body_b64":B64.encode(b)})).await?;
                         }
+                        awaiting_credit=credits.is_some();
+                        credit_deadline=tokio::time::Instant::now()+REQUEST_TIMEOUT*2;
                     },
                     Some(Ok(ClientMessage::Ping(_)|ClientMessage::Pong(_)))=>{},
                     _=>break,
@@ -1595,6 +1625,88 @@ async fn forward_websocket(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn slow_browser_credit_bounds_video_without_blocking_reverse_input() {
+        let (input_seen, saw_input) = oneshot::channel();
+        let input_seen = Arc::new(Mutex::new(Some(input_seen)));
+        let app = Router::new().route(
+            "/ws/rdp",
+            get(move |ws: WebSocketUpgrade| {
+                let input_seen = input_seen.clone();
+                async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        for byte in 1..=3 {
+                            socket
+                                .send(Message::Binary(Bytes::from(vec![byte; 128 * 1024])))
+                                .await
+                                .unwrap();
+                        }
+                        while let Some(Ok(Message::Text(text))) = socket.recv().await {
+                            if let Some(sender) = input_seen.lock().unwrap().take() {
+                                let _ = sender.send(text.to_string());
+                            }
+                        }
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (wire, mut output) = Wire::channel(8);
+        let (input, receiver) = mpsc::channel(8);
+        let (credit, credits) = mpsc::channel(1);
+        let forward = tokio::spawn(forward_websocket(
+            address,
+            json!({"tunnel_id":"slow_video","path":"/ws/rdp","headers":{}}),
+            receiver,
+            wire,
+            true,
+            Some(credits),
+        ));
+        let opened = output.recv().await.unwrap();
+        assert!(matches!(opened,Message::Text(text) if text.contains("ws_open_ack")));
+        let first = output.recv().await.unwrap();
+        assert!(
+            matches!(first,Message::Binary(bytes) if decode_binary_frame(bytes.clone()).unwrap().1[0]==1)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), output.recv())
+                .await
+                .is_err(),
+            "no second frame can accumulate before browser delivery credit"
+        );
+        input
+            .send(ClientMessage::Text("newest pointer".into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), saw_input)
+                .await
+                .unwrap()
+                .unwrap(),
+            "newest pointer",
+            "video backpressure never blocks reverse input"
+        );
+        for expected in 2..=3 {
+            credit.send(()).await.unwrap();
+            let frame = tokio::time::timeout(Duration::from_secs(1), output.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(frame,Message::Binary(bytes) if decode_binary_frame(bytes.clone()).unwrap().1[0]==expected)
+            );
+        }
+        drop(input);
+        tokio::time::timeout(Duration::from_secs(1), forward)
+            .await
+            .unwrap()
+            .unwrap();
+        server.abort();
+        let _ = server.await;
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn invalid_upload_encoding_is_rejected_before_reaching_local_server() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -1725,6 +1837,7 @@ mod tests {
                     last_seen: Instant::now(),
                     streaming: true,
                     binary_ws: true,
+                    ws_flow_control: true,
                 },
             );
             inner.tunnels.insert(

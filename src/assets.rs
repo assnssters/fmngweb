@@ -6,18 +6,11 @@
 
 /// The templates used by the manager's MiniJinja environment.
 pub const TEMPLATES: &[(&str, &str)] = &[
-    ("base.html", include_str!("../base.html")),
-    ("login.html", include_str!("../login.html")),
-    ("index.html", include_str!("../index.html")),
-    ("file_manager.html", include_str!("../file_manager.html")),
-    ("shell.html", include_str!("../shell.html")),
-    ("monitor.html", include_str!("../monitor.html")),
-    ("settings.html", include_str!("../settings.html")),
-    ("app_modules.html", include_str!("../app_modules.html")),
-    (
-        "app_module_detail.html",
-        include_str!("../app_module_detail.html"),
-    ),
+    ("document.html", include_str!("ui/document.html")),
+    ("base.html", include_str!("ui/base.html")),
+    ("public.html", include_str!("ui/public.html")),
+    ("login.html", include_str!("ui/login.html")),
+    ("error.html", include_str!("ui/error.html")),
 ];
 
 /// Return a built-in static asset as `(content_type, bytes)`.
@@ -41,6 +34,12 @@ pub fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "navigation.js" => Some((
             "text/javascript; charset=utf-8",
             include_bytes!("../static/navigation.js") as &'static [u8],
+        )),
+        "public.css" => Some(("text/css; charset=utf-8", include_bytes!("ui/public.css"))),
+        "login.css" => Some(("text/css; charset=utf-8", include_bytes!("ui/login.css"))),
+        "public.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("ui/public.js"),
         )),
         "vendor/fontawesome.min.css" => Some((
             "text/css; charset=utf-8",
@@ -175,7 +174,21 @@ pub fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/plain; charset=utf-8",
             include_bytes!("../static/vendor/licenses/ace-LICENSE.txt") as &'static [u8],
         )),
-        _ => None,
+        _ => crate::builtins::STATIC_ASSETS
+            .iter()
+            .find_map(|(name, bytes)| {
+                if *name != path {
+                    return None;
+                }
+                let mime = match name.rsplit('.').next().unwrap_or("") {
+                    "css" => "text/css; charset=utf-8",
+                    "js" => "text/javascript; charset=utf-8",
+                    "svg" => "image/svg+xml",
+                    "png" => "image/png",
+                    _ => "application/octet-stream",
+                };
+                Some((mime, *bytes))
+            }),
     }
 }
 
@@ -185,8 +198,8 @@ mod tests {
 
     #[test]
     fn all_templates_are_embedded_and_named() {
-        assert_eq!(TEMPLATES.len(), 9);
-        for (name, source) in TEMPLATES {
+        assert_eq!(TEMPLATES.len(), 5);
+        for (name, source) in TEMPLATES.iter().chain(crate::builtins::TEMPLATES) {
             assert!(name.ends_with(".html"));
             assert!(!source.is_empty(), "embedded template {name} is empty");
         }

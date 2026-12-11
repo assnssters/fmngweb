@@ -1,0 +1,27 @@
+/* Keep the original sign-in form; the language selector is the only added control. */
+body.login-body {
+    --bg-color: #f3f4f6;
+    --text-color: #1f2937;
+    --card-bg: #fff;
+    --card-border: #e5e7eb;
+    --primary: #4b5563;
+    --primary-hover: #374151;
+}
+html.dark-theme body.login-body {
+    --bg-color: #111827;
+    --text-color: #f3f4f6;
+    --card-bg: #1f2937;
+    --card-border: #374151;
+    --primary: #6b7280;
+    --primary-hover: #9ca3af;
+}
+.login-language { position: absolute; top: 16px; right: 20px; }
+.login-language select {
+    padding: 5px 8px; color: var(--text-color); background: var(--card-bg);
+    border: 1px solid var(--card-border); border-radius: 4px; font: 14px 'Segoe UI', sans-serif;
+}
+.login-sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.login-sr-only[hidden] { display: none; }

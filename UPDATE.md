@@ -354,3 +354,132 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   **không chạy binary**, không khởi động lại server và không chạy smoke cần
   binary. Chưa xác minh bàn phím Android trên thiết bị thật hoặc runtime
   Windows/ARM64; không thay đổi dữ liệu/cấu hình thật.
+
+## Tách mục source, giao diện chung và trang đăng nhập/lỗi — 2026-12-11
+
+- Tiếp tục phần đang dở của session trước, phối hợp agent rà soát riêng
+  cấu trúc chức năng, backend và giao diện. Chuyển source các mục vào
+  `src/features/{dashboard,files,shell,monitor,modules,settings}/`, mỗi mục
+  có `mod.rs`, metadata menu, route, backend và template tương ứng.
+  `build.rs` tự phát hiện thư mục khi biên dịch; bỏ một thư mục rồi build
+  sẽ bỏ riêng mục đó khỏi route/API/menu/template. Bỏ Dashboard thì `/`
+  chuyển tới mục còn lại đầu tiên; bỏ toàn bộ thì hiện trang thông báo.
+- Giữ nội dung client của Dashboard, Files, Shell, Remote và Modules khi
+  chuyển vị trí; Settings ẩn tuỳ chọn của mục không được build. Tiện ích
+  filesystem/process/Windows job dùng chung nằm ở `src/common/`, không
+  còn phụ thuộc chéo giữa các mục. Cấu hình và dữ liệu của mục đã bỏ vẫn
+  được giữ nguyên trên đĩa; không thêm dependency hoặc module mẫu.
+- `src/ui/document.html`, `base.html`, `public.html`: dùng khung chung cho
+  trang quản lý và trang công khai. Login/setup/sai mật khẩu/404/lỗi HTTP
+  dùng giao diện sáng/tối với bố cục lấy cảm hứng Microsoft, theme/font
+  thống nhất và tiếng Việt/English. Thêm hiện/ẩn mật khẩu, báo tiến độ,
+  chặn gửi form lặp và phục hồi khi quay lại. Nội dung lỗi được escape;
+  route API tiếp tục trả JSON và giữ mã HTTP, HTML 405 giữ header `Allow`.
+- `src/assets.rs`, registry sinh khi build: nhúng khung chung, template
+  các mục và CSS/JS mới; binary vẫn chạy riêng trong thư mục không có source.
+  Giữ ETag/304 và cache revalidation của tài nguyên tĩnh qua cả middleware
+  xác thực và middleware trang lỗi; trang/API mặc định `no-store`.
+  Drawer đánh dấu route động kể cả qua relay, quản lý focus/Escape/Tab;
+  Appearance vừa viewport hẹp/ngắn và cuộn được khi thiếu chiều cao.
+- Cập nhật đường dẫn trong test client, thêm fixture MiniJinja thật,
+  `tests/public_ui_browser_smoke.cjs`, `tests/navigation.test.cjs` và
+  `tests/source_features_smoke.cjs`. Kiểm tra bỏ thư mục chỉ chạy trên bản
+  sao source/dữ liệu tạm, không xoá thư mục thật trong repository.
+- Kiểm chứng cục bộ cuối: fmt và Clippy `-D warnings` đạt; **106 test Rust**,
+  **135 test Node** đạt. **7 cấu hình** bỏ từng mục hoặc bỏ toàn bộ đều qua
+  Clippy và tổng **21 lượt UI test** về HTTP/template/menu, đồng thời xác
+  minh cfg/route/source đăng ký và asset của mục bị bỏ không còn trong registry.
+- Chromium từ source kiểm tra login/setup/sai mật khẩu/404/500, escape lỗi,
+  sáng/tối, ngôn ngữ, form và viewport 1365/390/320 px; Remote controls giữ
+  bàn phím/modifier/viewport sau khi chuyển source. Appearance kiểm tra thêm
+  ở 280×180. Với binary release cuối, standalone smoke, browser smoke,
+  upgrade browser và relay browser đều đạt: đường dẫn Unicode, IME/TUI,
+  tài nguyên offline, drawer, ZIP module giữ config/data và HTTP/WebSocket
+  qua relay. Mọi kiểm tra dùng dữ liệu tạm.
+- Build release Linux x64 musl hoàn tất; ELF static PIE stripped
+  **10.689.064 byte**, không có interpreter hoặc thư viện `NEEDED`, chép
+  nguyên binary ra `./winmng` ngoài Git. Đã chạy bản mới ở
+  `http://127.0.0.1:8767` với `--root` tạm riêng và xác nhận HTTP login/setup,
+  CSS mới, cache, API yêu cầu xác thực và HTML 405 hoạt động. Cổng 8765 đang
+  có server khác nên dùng 8767 cho bản kiểm tra này.
+- Chưa chạy CI đa target, runtime Windows/ARM64 hoặc bàn phím Android trên
+  thiết bị thật trong lượt này. Không thay đổi mật khẩu, ID, relay, cấu hình
+  hay dữ liệu thật của người dùng.
+
+## Login nguyên bản, tên mục WinMNG và góc bo gọn — 2026-12-11
+
+- Theo yêu cầu sửa lại giao diện, `src/ui/login.html` dùng form căn giữa
+  nguyên bản, bỏ bố cục hero, icon, nút theme và hiện/ẩn mật khẩu của bản
+  vừa làm. Chỉ thêm chọn English/Tiếng Việt ở góc trên. `login.css` giữ
+  đúng bảng màu và hình dạng form cũ, được nhúng qua `src/assets.rs`;
+  ngôn ngữ vẫn lưu bằng Settings của trình duyệt. Setup mật khẩu, thông
+  báo sai mật khẩu, escape nội dung và chặn gửi form lặp được giữ.
+- `src/ui/base.html`, các template trong `src/features/`: thêm block
+  `section_name` để server render header/title thành `WinMNG Console`,
+  `WinMNG Monitor`, `WinMNG File Manager`… Drawer và trang lỗi dùng chữ
+  `WinMNG`, bỏ biểu tượng W và tên `Server Manager` ở phần giao diện chung.
+  Đổi ngôn ngữ và truy cập qua relay giữ đúng tên mục; mục bị bỏ khỏi
+  source không trở lại menu. `README.md` ghi lại block dùng chung mới.
+- `static/style.css`, `src/ui/public.css`: giảm bo góc navbar/nút xuống
+  4 px, hộp/card chung xuống 6 px; giữ hình dạng form login gốc. Tiêu đề
+  dài co gọn theo viewport, các nút điều khiển vẫn giữ kích thước.
+- Chromium so sánh phần form mới với HTML/CSS tại HEAD: vị trí/kích thước
+  crop và byte PNG trùng nhau trên desktop; bộ chọn ngôn ngữ nằm ngoài
+  crop. Source smoke qua login/setup/sai mật khẩu, English/Tiếng Việt,
+  sáng/tối theo tùy chọn đã lưu, form recovery, 404/500 và viewport
+  1365/390/320 px. Render MiniJinja thật xác minh header/title của tất cả
+  mục đang bật, bao gồm Console/Monitor và trang chi tiết module.
+- Kiểm chứng cuối: fmt, Clippy `-D warnings`, **106 test Rust** và **135
+  test Node** đạt. Build release Linux x64 musl thành công; binary static
+  PIE stripped **10.689.064 byte** chép ra `./winmng`, không có interpreter
+  hoặc thư viện `NEEDED`. Standalone smoke, Chromium mobile và relay browser
+  đều đạt với chính binary mới. Lượt kiểm tra browser bổ sung xác minh
+  language trên login thật, header/title Console/Monitor, bỏ icon thương
+  hiệu, bo góc navbar 4 px và navbar vừa màn hình mobile.
+- Đã khởi động lại bản kiểm tra ở `http://127.0.0.1:8767` với cùng thư mục
+  dữ liệu tạm của lượt trước; xác nhận login cũ có chọn ngôn ngữ, CSS nhúng,
+  cache 304 và API xác thực. Hash binary đang chạy trùng với `./winmng`.
+  Không dùng dữ liệu thật; chưa kiểm chứng thiết bị Android hoặc Windows
+  thật trong lượt này.
+
+## Remote ba hàng, terminal mặc định và dialog đồng bộ — 2026-12-11
+
+- `src/features/monitor/monitor.html`: thanh Remote có ba hàng, hàng trên
+  là điều khiển và hai hàng dưới là phím; Up nằm ngay trên Down kể cả khi
+  cuộn ngang. Nút cao 37,5 px (+25%), nút điều khiển rộng 45 px; giữ khoảng
+  cách 12 px với hai cạnh visual viewport khi mở bàn phím, xoay hoặc zoom.
+  Settings, log, hướng dẫn và zoom dùng màu/góc bo của giao diện chung;
+  giữ focus trong dialog, Escape không phá IME đang ghép tiếng Việt.
+- `src/features/monitor/{backend,remote_session}.rs`: xoá toàn bộ đường
+  tạo desktop X11 (cấp display, Xauthority, spawn Xvfb, chờ socket). API
+  từ chối tạo X11 bằng HTTP 400 và không quảng bá tính năng này; vẫn capture
+  và điều khiển display X11 có sẵn. Giữ tạo Wayland; mặc định startup mới
+  là `foot`, không ghi đè cấu hình startup đã lưu. Sửa `static/settings.js`
+  để lựa chọn capture backend được giữ qua tải/lưu API và mở lại trang.
+- `src/features/shell/`: tab mới là Shell/CMD thường, bỏ nhãn/icon Admin.
+  Tìm shell từ môi trường hoặc tài khoản hệ thống, ưu tiên Bash khi mặc
+  định là sh; lỗi khởi chạy thì thử Bash rồi sh. Không thêm dependency;
+  tra tài khoản có bộ đệm giới hạn. Scrollback cố định 3.500 dòng, touch
+  luôn theo chế độ mouse của terminal; xoá hai tuỳ chọn và bỏ ảnh hưởng
+  của giá trị cũ trong localStorage. Giữ IME, TUI và dữ liệu phiên.
+- `src/features/dashboard/`: CPU trả uptime hệ thống và hiển thị
+  ngày:giờ:phút:giây, có nhãn English/Tiếng Việt. `src/features/files/`:
+  đồng bộ dialog hành động, xác nhận, thông báo, copy path và Properties;
+  dùng text an toàn cho tên file, giữ Tab/Escape/focus và bám visualViewport
+  phía trên bàn phím. Chặn gửi tạo file lặp, huỷ request khi đóng và bỏ
+  phản hồi cũ để không đóng nhầm dialog mới. `README.md` cập nhật hành vi.
+- Kiểm chứng cục bộ: fmt và Clippy `-D warnings` đạt; **113 test Rust** và
+  **144 test Node** đạt. Chromium từ MiniJinja thật kiểm tra ba hàng, kích
+  thước/khoảng cách, nhấn giữ/modifier, IME, xoay/zoom, theme và dialog trên
+  viewport hẹp/ngắn; File Manager kiểm tra thêm keyboard chỉ đổi visual
+  viewport, tên Unicode/HTML và huỷ tác vụ tạo file đang chờ.
+- Build release Linux x64 musl static PIE stripped thành công, binary
+  **10.738.136 byte** chép ra `./winmng` ngoài Git; không có interpreter
+  hoặc thư viện `NEEDED`. Với chính binary này, standalone, Chromium mobile,
+  Remote Chromium, relay browser, HTTPS và terminal flow-control smoke đều
+  đạt. Native X11 trực tiếp và qua relay đạt, gồm capture display sẵn có,
+  Unicode/clipboard, input khi video nghẽn và từ chối tạo X11 mới.
+- Đã khởi động lại bản kiểm tra tại `http://127.0.0.1:8767` bằng cùng thư
+  mục dữ liệu tạm, HTTP login/CSS 200 và hash process trùng `./winmng`.
+  Không thay đổi dữ liệu thật. Chưa kiểm chứng thiết bị Android, runtime
+  Windows/ARM64 hoặc tạo Wayland thực tế (máy thiếu sway/grim/foot).

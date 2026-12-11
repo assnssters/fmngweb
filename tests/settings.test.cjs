@@ -31,18 +31,18 @@ function environment(initial = {}, blocked = false) {
     return { api: window.WinMNGSettings, window, stored, handlers, classes, nodes, document };
 }
 
-test('preferences persist, clamp expensive options, and preserve unrelated values', () => {
+test('preferences persist and discard removed terminal options without changing language or font', () => {
     const { api, stored } = environment();
     assert.equal(api.get().language, 'en');
     api.set({ language: 'vi', terminalFontSize: 99, terminalScrollback: -20, terminalTouchMouse: false, unknown: 'discard' });
     assert.deepEqual(JSON.parse(stored.get('winmng.settings')), {
-        language: 'vi', terminalFontSize: 32, terminalScrollback: 0, terminalTouchMouse: false
+        language: 'vi', terminalFontSize: 32
     });
     api.set({ terminalFontSize: '18.4', terminalScrollback: 1000000 });
     assert.equal(api.get().terminalFontSize, 18);
-    assert.equal(api.get().terminalScrollback, 10000);
+    assert.equal(api.get().terminalScrollback, undefined);
     assert.equal(api.get().language, 'vi');
-    assert.equal(api.get().terminalTouchMouse, false);
+    assert.equal(api.get().terminalTouchMouse, undefined);
     const copy = api.get();
     copy.language = 'en';
     assert.equal(api.get().language, 'vi');
@@ -56,12 +56,24 @@ test('malformed or unavailable browser storage leaves safe working defaults', ()
         const { api } = environment({ 'winmng.settings': raw });
         assert.equal(api.get().language, 'en');
         assert.equal(api.get().terminalFontSize, 14);
-        assert.equal(api.get().terminalScrollback, 2000);
+        assert.equal(api.get().terminalScrollback, undefined);
     }
     const { api } = environment({}, true);
     api.set({ terminalFontSize: 20, language: 'vi' });
     assert.equal(api.get().terminalFontSize, 20);
     assert.equal(api.get().language, 'vi');
+});
+
+test('saved terminal touch and scrollback overrides cannot disable fixed behavior', () => {
+    const { api, stored } = environment({ 'winmng.settings': JSON.stringify({
+        language: 'vi', terminalFontSize: 18, terminalScrollback: 0, terminalTouchMouse: false
+    }) });
+    assert.deepEqual(JSON.parse(JSON.stringify(api.get())), { language: 'vi', terminalFontSize: 18 });
+    api.set({ terminalScrollback: 1000000, terminalTouchMouse: false });
+    assert.deepEqual(JSON.parse(stored.get('winmng.settings')), { language: 'vi', terminalFontSize: 18 });
+    assert.equal(api.getRemoteDesktop().default_xstartup, 'foot');
+    api.setRemoteDesktop({ default_xstartup: 'my-existing-command' });
+    assert.equal(api.getRemoteDesktop().default_xstartup, 'my-existing-command');
 });
 
 test('live subscriptions and cross-tab updates deliver independent settings objects', () => {
@@ -126,4 +138,29 @@ test('server transport settings use authenticated API and never cache certificat
     assert.ok(!JSON.stringify([...stored]).includes('key.pem'));
     window.fetch = async () => ({ ok: false, json: async () => ({ error: 'Invalid TLS certificate' }) });
     await assert.rejects(api.saveServerSettings({ protocol: 'https' }), /Invalid TLS certificate/);
+});
+
+test('capture backend survives API loading, saving and browser reload without unrelated settings patches', async () => {
+    const { api, window, stored } = environment();
+    const requests = [];
+    window.fetch = async (url, options) => {
+        requests.push({ url, options });
+        return { ok: true, json: async () => ({ backend: options.method === 'PUT' ? 'gpu' : 'x11',
+            default_xstartup: 'my-wayland-command', fps: 30, quality: 80, scale: 0.8, allow_input: true }) };
+    };
+    assert.equal(api.getRemoteDesktop().backend, 'auto');
+    assert.equal((await api.loadRemoteDesktop()).backend, 'x11');
+    assert.equal(api.getRemoteDesktop().backend, 'x11', 'server capture backend reaches the selector');
+    assert.equal((await api.saveRemoteDesktop({ backend: 'gpu', unknown: 'discard' })).backend, 'gpu');
+    assert.equal(requests[1].url, '/api/rdp/settings');
+    assert.equal(requests[1].options.credentials, 'same-origin');
+    assert.deepEqual(JSON.parse(requests[1].options.body), { backend: 'gpu' });
+    const restarted = environment(Object.fromEntries(stored));
+    assert.equal(restarted.api.getRemoteDesktop().backend, 'gpu');
+    assert.equal(restarted.api.getRemoteDesktop().default_xstartup, 'my-wayland-command');
+    for (const backend of ['auto', 'x11', 'wayland', 'gpu', 'windows']) {
+        assert.equal(api.setRemoteDesktop({ backend }).backend, backend);
+    }
+    assert.equal(api.setRemoteDesktop({ backend: 'unsupported' }).backend, 'auto');
+    assert.equal(api.setRemoteDesktop({ backend: null }).backend, 'auto');
 });

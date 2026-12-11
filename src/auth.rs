@@ -156,7 +156,9 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
     }
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert_with(|| "no-store".parse().unwrap());
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     headers.insert("referrer-policy", "same-origin".parse().unwrap());
     response

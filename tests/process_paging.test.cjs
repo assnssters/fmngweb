@@ -1,10 +1,11 @@
+require('./source_paths.cjs').withSourceTemplates(['index.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('index.html'), 'utf8');
 const source = html.slice(html.indexOf('    const PROCESS_ROW_HEIGHT'), html.indexOf('    function killProc('));
 
 function harness() {
@@ -196,4 +197,6 @@ test('invalid oversized window is rejected without losing the prior bounded cach
     await new Promise(setImmediate);
     assert.equal(h.read('processCache.rows.length'), 10);
     assert.match(h.ids.get('proc-status').textContent, /Retrying/);
+});
+
 });

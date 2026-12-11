@@ -1,10 +1,11 @@
+require('./source_paths.cjs').withSourceTemplates(['monitor.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const vm = require('node:vm');
 const test = require('node:test');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'monitor.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('monitor.html'), 'utf8');
 const start = html.indexOf('    function getMonitorIdx()');
 const end = html.indexOf('    function getCoords(', start);
 assert.ok(start >= 0 && end > start);
@@ -159,19 +160,79 @@ test('failed pointer HTTP does not strand later release packets', async () => {
     assert.equal(q.peak(), 1);
 });
 
-test('advertised desktop socket pipelines ordered actions without waiting one round trip per pointer', async () => {
+test('slow desktop socket coalesces to the latest pointer before an ordered click', async () => {
     const q = queue(); q.connect();
     q.send('mousemove', point(0.1)); await tick();
     q.send('mousemove', point(0.2)); q.send('mousemove', point(0.9)); q.send('click', point(0.9)); await tick();
-    assert.equal(q.socketSent.length, 4, 'small pointer burst reaches the server before any acknowledgement');
+    assert.equal(q.socketSent.length, 1, 'only one pointer movement can await host acknowledgement');
     assert.equal(q.sent.length, 0);
+    await q.ack(0);
+    assert.equal(q.socketSent.length, 2);
+    await q.ack(1);
     assert.deepEqual(q.socketSent.map(item => [item.data.action, item.data.x_percent]), [
-        ['mousemove', 0.1], ['mousemove', 0.2], ['mousemove', 0.9], ['click', 0.9]
+        ['mousemove', 0.1], ['mousemove', 0.9], ['click', 0.9]
     ]);
-    assert.equal(q.socketSent[3].type, 'input');
-    assert.equal(q.socketSent[3].data.type, 'mouse', 'pointer metadata stays inside the envelope');
-    for (let i = 0; i < 4; i++) await q.ack(i);
+    assert.equal(q.socketSent[2].type, 'input');
+    assert.equal(q.socketSent[2].data.type, 'mouse', 'pointer metadata stays inside the envelope');
+    await q.ack(2);
     q.disconnect();
+});
+
+test('a pointer waiting behind eight keys sends its newest destination on the first free slot', async () => {
+    const q = queue(); q.connect();
+    for (let i = 0; i < 8; i++) q.send('key', { key: 'ArrowLeft' });
+    await tick();
+    q.send('mousemove', point(0.1));
+    for (let i = 1; i <= 1000; i++) q.send('mousemove', point(i / 1000));
+    await tick();
+    assert.equal(q.socketSent.length, 8);
+    await q.ack(0);
+    assert.equal(q.socketSent.length, 9);
+    assert.equal(q.socketSent[8].data.x_percent, 1, 'a blocked move remains mutable until it reaches the wire');
+    for (let i = 1; i < 9; i++) await q.ack(i);
+    assert.equal(q.socketSent.length, 9, 'obsolete blocked positions never need replaying');
+    q.disconnect();
+});
+
+test('continuous cursor motion converges after two host acknowledgements without replaying old positions', async () => {
+    const q = queue(); q.connect();
+    q.send('mousemove', point(0)); await tick();
+    for (let i = 1; i <= 1000; i++) {
+        q.send('mousemove', point(i / 1000));
+        await tick();
+    }
+    assert.equal(q.socketSent.length, 1, 'network delay cannot accumulate intermediate cursor positions');
+    await q.ack(0);
+    assert.equal(q.socketSent[1].data.x_percent, 1);
+    await q.ack(1);
+    assert.equal(q.socketSent.length, 2);
+    q.disconnect();
+});
+
+test('native mouse throttle always sends the final position when movement stops within its interval', () => {
+    const from = html.indexOf('    let pendingNativeMove =');
+    const to = html.indexOf('    function getCoords(', from);
+    const sent = [], timers = new Map();
+    let now = 1000, id = 0;
+    const sandbox = vm.createContext({
+        lastMoveTime: 0, Date: { now: () => now },
+        setTimeout(fn, delay) { timers.set(++id, { fn, at: now + delay }); return id; },
+        clearTimeout(id) { timers.delete(id); },
+        sendAction: (action, coords, pointerType) => sent.push({ action, ...coords, pointerType })
+    });
+    vm.runInContext(html.slice(from, to), sandbox);
+    sandbox.queueNativeMove(point(0.1), 'mouse', 30);
+    now += 10; sandbox.queueNativeMove(point(0.4), 'mouse', 30);
+    now += 5; sandbox.queueNativeMove(point(0.9), 'mouse', 30);
+    assert.deepEqual(sent.map(item => item.x_percent), [0.1]);
+    assert.equal(timers.size, 1, 'trailing timer stays bounded');
+    now = 1030;
+    for (const { fn } of [...timers.values()]) fn();
+    assert.deepEqual(sent.map(item => item.x_percent), [0.1, 0.9], 'the final physical position reaches the host without another move');
+    now += 5; sandbox.queueNativeMove(point(1), 'mouse', 30);
+    sandbox.cancelNativeMove();
+    assert.equal(timers.size, 0, 'switching desktops cancels old-position work');
+    assert.equal(sent.length, 2);
 });
 
 test('desktop socket preserves Unicode text and Enter ordering across acknowledgements', async () => {
@@ -278,4 +339,6 @@ test('release after a desktop switch uses HTTP for the original destination', as
     assert.equal(q.sent[0].desktop_session, 'temporary-desktop');
     assert.equal(q.socketSent.length, 1, 'new desktop socket cannot receive the old release');
     await q.drain(); q.disconnect();
+});
+
 });

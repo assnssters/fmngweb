@@ -128,6 +128,7 @@ async function main() {
         await until(() => evaluate('location.pathname === "/"'), 'browser login');
         console.log('Browser login passed.');
         await until(() => evaluate('typeof renderCpuCores === "function" && !!chartInstances.cpuChart'), 'dashboard charts initialized');
+        await until(() => evaluate('lastRichPayload?.cpu?.uptime_seconds >= 0 && document.getElementById("cpu-uptime").textContent === formatUptime(lastRichPayload.cpu.uptime_seconds)'), 'system uptime from native metrics');
         const manyCores = await evaluate(`(() => {
             document.getElementById('cpu-view-sel').value='logical'; toggleCpuView();
             const load=Array.from({length:4096},(_,i)=>i%101);
@@ -298,6 +299,7 @@ async function main() {
         assert.ok(!modules.modules.some(item => item.id === 'demo_inline_gui'));
         await navigate('/settings', '!!document.getElementById("settings-language") && !!window.WinMNGSettings');
         assert.equal(await evaluate('document.documentElement.lang'), 'en', 'English is the default UI language');
+        assert.equal(await evaluate('document.querySelector("#settings-terminal-scrollback, #settings-terminal-touch-mouse")'), null, 'fixed terminal behavior has no settings controls');
         await evaluate(`(() => {
             const language = document.getElementById('settings-language');
             language.value = 'vi'; language.dispatchEvent(new Event('change', { bubbles: true }));
@@ -311,6 +313,12 @@ async function main() {
         await evaluate('WinMNGSettings.set({language:"en"}); true');
         await navigate('/shell', 'typeof Terminal === "function" && typeof tabs !== "undefined" && Object.values(tabs).some(t => t.ws?.readyState === WebSocket.OPEN)');
         assert.equal(await evaluate('Object.values(tabs)[0].term.options.fontSize'), 18, 'terminal reads stored scale');
+        await evaluate('WinMNGSettings.set({terminalScrollback:1,terminalTouchMouse:false});document.querySelector("[data-shell-create]").click();true');
+        await until(() => evaluate('Object.values(tabs).length === 2 && activeTerminal()?.ws?.readyState === WebSocket.OPEN'), 'new ordinary terminal tab');
+        assert.deepEqual(await evaluate('({type:activeTerminal().type,scrollback:activeTerminal().term.options.scrollback,admin:/admin/i.test(activeTerminal().name)})'),
+            {type:'user',scrollback:3500,admin:false}, 'new tabs use ordinary labels and fixed scrollback despite old preference values');
+        await evaluate('closeTab(activeTabId);true');
+        await until(() => evaluate('Object.values(tabs).length === 1 && activeTerminal()?.ws?.readyState === WebSocket.OPEN'), 'test terminal tab closes cleanly');
         await evaluate('WinMNGSettings.set({terminalFontSize:14}); true');
         await until(() => evaluate('Object.values(tabs)[0].term.options.fontSize === 14'), 'terminal scale changes live');
         const mobile = await evaluate('const t=Object.values(tabs)[0]; focusTerminal(t,true); ({readOnly:t.term.textarea.readOnly})');

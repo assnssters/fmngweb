@@ -2,6 +2,7 @@
 //! Agents are started only with the target user's primary token; only processes
 //! launched by this server are terminated during shutdown.
 use serde::{Deserialize, Serialize};
+#[cfg(winmng_feature = "monitor")]
 use serde_json::Value;
 
 /// Runtime identity information used by installers and diagnostics.
@@ -43,6 +44,7 @@ pub fn service_identity() -> ServiceIdentity {
     }
 }
 
+#[cfg(winmng_feature = "monitor")]
 pub fn sessions() -> Vec<Value> {
     #[cfg(windows)]
     {
@@ -53,6 +55,7 @@ pub fn sessions() -> Vec<Value> {
         Vec::new()
     }
 }
+#[cfg(winmng_feature = "monitor")]
 pub fn own_session_id() -> u32 {
     #[cfg(windows)]
     {
@@ -63,6 +66,7 @@ pub fn own_session_id() -> u32 {
         0
     }
 }
+#[cfg(winmng_feature = "monitor")]
 pub fn ensure_agent(session_id: u32, token: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -74,6 +78,7 @@ pub fn ensure_agent(session_id: u32, token: &str) -> Result<(), String> {
         Err("Windows session agents are unavailable on this operating system".into())
     }
 }
+#[cfg(winmng_feature = "monitor")]
 pub fn stop_agents() {
     #[cfg(windows)]
     {
@@ -117,35 +122,41 @@ fn quote_argument(arg: &str) -> String {
 
 #[cfg(windows)]
 mod native {
+    #[cfg(winmng_feature = "monitor")]
     use serde_json::{Value, json};
+    #[cfg(winmng_feature = "monitor")]
     use std::{
         collections::HashMap,
-        ffi::c_void,
         mem::{size_of, zeroed},
-        ptr::{null, null_mut},
+        ptr::null,
         sync::{
             Mutex, OnceLock,
             atomic::{AtomicBool, Ordering},
         },
     };
+    use std::{ffi::c_void, ptr::null_mut};
     type Handle = *mut c_void;
+    #[cfg(winmng_feature = "monitor")]
     #[repr(C)]
     struct WtsSession {
         id: u32,
         station: *mut u16,
         state: u32,
     }
+    #[cfg(winmng_feature = "monitor")]
     #[repr(C)]
     struct Luid {
         low: u32,
         high: i32,
     }
+    #[cfg(winmng_feature = "monitor")]
     #[repr(C)]
     struct Privileges {
         count: u32,
         luid: Luid,
         attributes: u32,
     }
+    #[cfg(winmng_feature = "monitor")]
     #[repr(C)]
     struct StartupInfo {
         cb: u32,
@@ -167,6 +178,7 @@ mod native {
         output: Handle,
         error: Handle,
     }
+    #[cfg(winmng_feature = "monitor")]
     #[repr(C)]
     struct ProcessInfo {
         process: Handle,
@@ -174,6 +186,7 @@ mod native {
         pid: u32,
         tid: u32,
     }
+    #[cfg(winmng_feature = "monitor")]
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcess() -> Handle;
@@ -184,6 +197,7 @@ mod native {
         fn TerminateProcess(h: Handle, code: u32) -> i32;
         fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     }
+    #[cfg(winmng_feature = "monitor")]
     #[link(name = "wtsapi32")]
     unsafe extern "system" {
         fn WTSEnumerateSessionsW(
@@ -205,8 +219,12 @@ mod native {
     }
     #[link(name = "advapi32")]
     unsafe extern "system" {
-        fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
         fn GetUserNameW(name: *mut u16, size: *mut u32) -> i32;
+    }
+    #[cfg(winmng_feature = "monitor")]
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
         fn LookupPrivilegeValueW(system: *const u16, name: *const u16, luid: *mut Luid) -> i32;
         fn AdjustTokenPrivileges(
             token: Handle,
@@ -238,6 +256,7 @@ mod native {
             process: *mut ProcessInfo,
         ) -> i32;
     }
+    #[cfg(winmng_feature = "monitor")]
     #[link(name = "userenv")]
     unsafe extern "system" {
         fn CreateEnvironmentBlock(env: *mut *mut c_void, token: Handle, inherit: i32) -> i32;
@@ -316,11 +335,14 @@ mod native {
             },
         }
     }
+    #[cfg(winmng_feature = "monitor")]
     static STOPPING: AtomicBool = AtomicBool::new(false);
+    #[cfg(winmng_feature = "monitor")]
     struct OwnedAgent {
         process: usize,
         token: String,
     }
+    #[cfg(winmng_feature = "monitor")]
     fn processes() -> &'static Mutex<HashMap<u32, OwnedAgent>> {
         static P: OnceLock<Mutex<HashMap<u32, OwnedAgent>>> = OnceLock::new();
         P.get_or_init(|| Mutex::new(HashMap::new()))
@@ -328,6 +350,7 @@ mod native {
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
     }
+    #[cfg(winmng_feature = "monitor")]
     unsafe fn read_wide(p: *const u16) -> String {
         if p.is_null() {
             return String::new();
@@ -338,9 +361,11 @@ mod native {
         }
         String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
     }
+    #[cfg(winmng_feature = "monitor")]
     fn last_error(context: &str) -> String {
         format!("{context}: {}", std::io::Error::last_os_error())
     }
+    #[cfg(winmng_feature = "monitor")]
     pub fn own_session_id() -> u32 {
         unsafe {
             let mut sid = 0;
@@ -348,6 +373,7 @@ mod native {
             sid
         }
     }
+    #[cfg(winmng_feature = "monitor")]
     pub fn sessions() -> Vec<Value> {
         unsafe {
             let mut info = null_mut();
@@ -402,6 +428,7 @@ mod native {
             out
         }
     }
+    #[cfg(winmng_feature = "monitor")]
     unsafe fn enable_privilege(name: &str) {
         let mut token = null_mut();
         if unsafe { OpenProcessToken(GetCurrentProcess(), 0x20 | 8, &mut token) } == 0 {
@@ -420,6 +447,7 @@ mod native {
             CloseHandle(token);
         }
     }
+    #[cfg(winmng_feature = "monitor")]
     pub fn ensure_agent(sid: u32, token: &str) -> Result<(), String> {
         if sid == 0
             || sid > 47535
@@ -534,6 +562,7 @@ mod native {
             Ok(())
         }
     }
+    #[cfg(winmng_feature = "monitor")]
     pub fn stop_agents() {
         STOPPING.store(true, Ordering::Release);
         if let Ok(mut owned) = processes().lock() {

@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 
-{% block title %}File Manager - Server Manager{% endblock %}
+{% block section_name %}File Manager{% endblock %}
 
 {% block content %}
 <script>
@@ -126,7 +126,11 @@ window.WinMNGSettings?.registerTranslations({
         "Confirm Compress": "Xác nhận nén",
         "Extract Options": "Tùy chọn giải nén",
         "Confirm Extract": "Xác nhận giải nén",
-        "Storage Check": "Kiểm tra dung lượng"
+        "Storage Check": "Kiểm tra dung lượng",
+        "Notice": "Thông báo",
+        "Run as shell": "Chạy bằng shell",
+        "Edit file": "Sửa tệp",
+        "Copy path": "Sao chép đường dẫn"
     }
 });
 </script>
@@ -271,72 +275,90 @@ window.WinMNGSettings?.registerTranslations({
     }
     .transfer-bar-fill.error { background: #dc3545; }
     .transfer-pct { font-size: 11px; color: #888; }
-    .fm-modal {
-        position: fixed; inset: 0; background: rgba(0,0,0,0.55); z-index: 10001;
-        display: none; align-items: center; justify-content: center;
+    .fm-modal, .fi-modal {
+        position: fixed; top: var(--file-vv-top, 0px); left: var(--file-vv-left, 0px);
+        width: var(--file-vv-width, 100vw); height: var(--file-vv-height, 100vh);
+        background: rgba(0,0,0,0.5); backdrop-filter: blur(2px);
+        z-index: 10001; display: none; align-items: center; justify-content: center;
+        padding: 12px; box-sizing: border-box; overscroll-behavior: contain;
     }
-    .fm-modal-card {
-        width: min(560px, 92vw); background: var(--card-bg); border: 1px solid var(--card-border);
-        border-radius: 10px; padding: 14px;
+    .fm-modal-card, .fi-card {
+        width: min(520px, 100%); min-width: 0; max-height: calc(100vh - 24px);
+        max-height: calc(var(--file-vv-height, 100dvh) - 24px); box-sizing: border-box;
+        display: flex; flex-direction: column; overflow: hidden;
+        background: var(--card-bg); color: var(--text-color); border: 1px solid var(--card-border);
+        border-radius: 6px; box-shadow: 0 10px 25px rgba(0,0,0,0.2);
     }
-    .fm-modal-title { margin: 0 0 8px 0; font-size: 16px; }
-    .fm-modal-body { font-size: 13px; color: var(--text-color); }
-    .fm-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
-    /* ===== File Info Modal ===== */
-    .fi-modal {
-        position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 10002;
-        display: none; align-items: center; justify-content: center;
+    .fm-modal-header {
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        padding: 16px 20px; border-bottom: 1px solid var(--card-border); flex-shrink: 0;
     }
-    .fi-card {
-        width: min(520px, 94vw);
-        background: var(--card-bg);
-        border: 1px solid var(--card-border);
-        border-radius: 14px;
-        overflow: hidden;
-        box-shadow: 0 20px 60px rgba(0,0,0,0.4);
-        animation: fiSlideIn .18s ease;
+    .fm-modal-title { margin: 0; font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
+    .fm-modal-body { padding: 20px; font-size: 14px; line-height: 1.5; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+    .fm-modal-actions, .fi-footer {
+        display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px;
+        padding: 12px 20px; border-top: 1px solid var(--card-border); flex-shrink: 0;
     }
-    @keyframes fiSlideIn { from { opacity:0; transform: translateY(-16px); } to { opacity:1; transform: none; } }
+    .fm-dialog .fm-btn { min-height: 36px; padding: 8px 14px; font-size: 14px; font-family: inherit; }
+    .fm-btn-secondary { background: var(--bg-color); color: var(--text-color); border: 1px solid var(--card-border); }
+    .fm-btn-secondary:hover { background: var(--nav-hover-bg); }
+    .fm-dialog .fm-btn-primary:hover { background: var(--primary-hover); }
+    .fm-dialog .fm-path-input { box-sizing: border-box; width: 100%; min-width: 0; font-family: inherit; font-size: 14px; padding: 8px 10px; }
+    .fm-dialog button:focus-visible, .fm-dialog input:focus-visible, .fm-dialog select:focus-visible, .fm-dialog [tabindex]:focus-visible {
+        outline: 2px solid var(--primary); outline-offset: 2px;
+    }
+    .fm-dialog button:disabled { opacity: .5; cursor: not-allowed; }
+    .fm-message { white-space: pre-wrap; margin: 0; }
+    #messageModal { z-index: 100003; }
+    #messageModalPath { margin-top: 12px; }
+    .fm-file-summary { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+    .fm-file-summary-icon { font-size: 28px; }
+    .fm-file-summary-name { font-weight: 600; overflow-wrap: anywhere; }
+    .fm-file-summary-size { font-size: 12px; color: var(--nav-icon); margin-top: 4px; }
+    .fm-file-action-list { display: grid; gap: 8px; }
+    .fm-file-action-list .fm-btn { display: flex; align-items: center; gap: 10px; text-align: left; }
+    .fm-file-action-list i { width: 18px; text-align: center; color: var(--primary); }
+    /* File properties uses the same dialog frame as file actions. */
+    .fi-modal { z-index: 10002; }
     .fi-header {
         display: flex; align-items: center; gap: 12px;
-        padding: 16px 18px;
-        background: linear-gradient(135deg, #1a1f35 0%, #2d3561 100%);
-        color: #fff;
-        border-bottom: 1px solid rgba(255,255,255,0.08);
+        padding: 16px 20px; border-bottom: 1px solid var(--card-border); flex-shrink: 0;
     }
-    .fi-icon { font-size: 32px; line-height: 1; }
-    .fi-title { font-size: 15px; font-weight: 700; word-break: break-all; }
-    .fi-subtitle { font-size: 11px; color: rgba(255,255,255,0.55); margin-top: 2px; word-break: break-all; }
-    .fi-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+    .fi-icon { font-size: 28px; line-height: 1; }
+    .fi-heading { flex: 1; min-width: 0; }
+    .fi-title { font-size: 18px; font-weight: 600; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    .fi-subtitle { font-size: 12px; color: var(--nav-icon); margin-top: 4px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+    .fi-body { padding: 20px; display: flex; flex-direction: column; gap: 16px; overflow: auto; overscroll-behavior: contain; }
     .fi-section {
-        background: var(--bg-color);
-        border: 1px solid var(--card-border);
-        border-radius: 8px;
-        overflow: hidden;
+        min-width: 0;
     }
     .fi-section-title {
-        font-size: 10px; font-weight: 700; text-transform: uppercase;
-        letter-spacing: .08em; color: #888;
-        padding: 6px 12px;
-        border-bottom: 1px solid var(--card-border);
-        background: rgba(0,0,0,0.04);
+        font-size: 14px; font-weight: 600; padding: 0 0 8px;
+        border-bottom: 1px solid var(--card-border); color: var(--text-color);
     }
     .fi-row {
         display: flex; align-items: flex-start;
-        padding: 7px 12px;
-        border-bottom: 1px solid var(--card-border);
-        gap: 10px;
+        padding: 8px 0; gap: 12px;
     }
     .fi-row:last-child { border-bottom: none; }
-    .fi-label { font-size: 12px; color: #888; min-width: 110px; flex-shrink: 0; }
-    .fi-value { font-size: 12px; font-weight: 500; word-break: break-all; }
+    .fi-label { font-size: 13px; color: var(--nav-icon); width: 100px; max-width: 35%; flex-shrink: 0; }
+    .fi-value { font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
     .fi-badge {
         display: inline-block; font-size: 10px; font-weight: 600;
-        padding: 2px 7px; border-radius: 20px; margin-right: 4px;
+        padding: 2px 6px; border-radius: 4px; margin: 0 4px 4px 0;
     }
     .fi-badge-ok   { background: #d1fae5; color: #065f46; }
     .fi-badge-no   { background: #fee2e2; color: #991b1b; }
-    .fi-footer { display: flex; justify-content: flex-end; padding: 12px 18px; border-top: 1px solid var(--card-border); }
+    @media (max-width: 480px) {
+        .fm-modal-header, .fi-header { padding: 12px 16px; }
+        .fm-modal-body, .fi-body { padding: 16px; }
+        .fm-modal-actions, .fi-footer { padding: 12px 16px; }
+    }
+    .fm-dialog-short .fm-modal-header, .fm-dialog-short .fi-header { padding: 8px 12px; }
+    .fm-dialog-short .fm-modal-body, .fm-dialog-short .fi-body { padding: 12px; }
+    .fm-dialog-short .fm-modal-actions, .fm-dialog-short .fi-footer { padding: 8px 12px; }
+    .fm-dialog-short .fi-title { -webkit-line-clamp: 1; font-size: 16px; }
+    .fm-dialog-short .fi-subtitle { display: none; }
 
     /* ===== Editor View ===== */
     .editor-view {
@@ -439,41 +461,64 @@ window.WinMNGSettings?.registerTranslations({
     <div class="transfer-widget-body" id="transferList"></div>
 </div>
 
-<div class="fm-modal" id="actionModal">
+<div class="fm-modal fm-dialog" id="actionModal" role="dialog" aria-modal="true" aria-labelledby="actionModalTitle" aria-hidden="true" tabindex="-1">
     <div class="fm-modal-card">
-        <h3 class="fm-modal-title" id="actionModalTitle"></h3>
+        <div class="fm-modal-header">
+            <h3 class="fm-modal-title" id="actionModalTitle"></h3>
+            <button class="close-btn" type="button" onclick="closeActionModal()" aria-label="Close" data-i18n-aria-label="Close">&times;</button>
+        </div>
         <div class="fm-modal-body" id="actionModalBody"></div>
         <div class="fm-modal-actions">
-            <button class="fm-btn" style="background:#6c757d;" onclick="closeActionModal()" data-i18n="Cancel">Cancel</button>
+            <button class="fm-btn fm-btn-secondary" onclick="closeActionModal()" data-i18n="Cancel">Cancel</button>
             <button class="fm-btn fm-btn-primary" id="actionModalNextBtn" data-i18n="Next">Next</button>
         </div>
     </div>
 </div>
 
-<div class="fm-modal" id="confirmModal">
+<div class="fm-modal fm-dialog" id="confirmModal" role="dialog" aria-modal="true" aria-labelledby="confirmModalTitle" aria-hidden="true" tabindex="-1">
     <div class="fm-modal-card">
-        <h3 class="fm-modal-title" id="confirmModalTitle" data-i18n="Confirm">Confirm</h3>
+        <div class="fm-modal-header">
+            <h3 class="fm-modal-title" id="confirmModalTitle">Confirm</h3>
+            <button class="close-btn" type="button" onclick="closeConfirmModal()" aria-label="Close" data-i18n-aria-label="Close">&times;</button>
+        </div>
         <div class="fm-modal-body" id="confirmModalBody"></div>
         <div class="fm-modal-actions">
-            <button class="fm-btn" style="background:#6c757d;" onclick="closeConfirmModal()" data-i18n="Cancel">Cancel</button>
+            <button class="fm-btn fm-btn-secondary" onclick="closeConfirmModal()" data-i18n="Cancel">Cancel</button>
             <button class="fm-btn fm-btn-primary" id="confirmModalOkBtn" data-i18n="Confirm">Confirm</button>
         </div>
     </div>
 </div>
 
 <!-- File Info Modal -->
-<div class="fi-modal" id="fileInfoModal" onclick="if(event.target===this)this.style.display='none'">
+<div class="fi-modal fm-dialog" id="fileInfoModal" role="dialog" aria-modal="true" aria-labelledby="fi-name" aria-hidden="true" tabindex="-1">
     <div class="fi-card">
         <div class="fi-header">
             <div class="fi-icon" id="fi-icon">📄</div>
-            <div>
+            <div class="fi-heading">
                 <div class="fi-title" id="fi-name"></div>
                 <div class="fi-subtitle" id="fi-path"></div>
             </div>
+            <button class="close-btn" type="button" onclick="closeFileDialog('fileInfoModal')" aria-label="Close" data-i18n-aria-label="Close">&times;</button>
         </div>
         <div class="fi-body" id="fi-body"></div>
         <div class="fi-footer">
-            <button class="fm-btn" style="background:#6c757d;" onclick="document.getElementById('fileInfoModal').style.display='none'" data-i18n="Close">Close</button>
+            <button class="fm-btn fm-btn-secondary" onclick="closeFileDialog('fileInfoModal')" data-i18n="Close">Close</button>
+        </div>
+    </div>
+</div>
+
+<div class="fm-modal fm-dialog" id="messageModal" role="dialog" aria-modal="true" aria-labelledby="messageModalTitle" aria-describedby="messageModalBody" aria-hidden="true" tabindex="-1">
+    <div class="fm-modal-card">
+        <div class="fm-modal-header">
+            <h3 class="fm-modal-title" id="messageModalTitle" data-i18n="Notice">Notice</h3>
+            <button class="close-btn" type="button" onclick="closeFileDialog('messageModal')" aria-label="Close" data-i18n-aria-label="Close">&times;</button>
+        </div>
+        <div class="fm-modal-body">
+            <p class="fm-message" id="messageModalBody"></p>
+            <input class="fm-path-input" id="messageModalPath" type="text" readonly hidden aria-label="Path" data-i18n-aria-label="Path">
+        </div>
+        <div class="fm-modal-actions">
+            <button class="fm-btn fm-btn-primary" onclick="closeFileDialog('messageModal')" data-i18n="Close">Close</button>
         </div>
     </div>
 </div>
@@ -516,6 +561,12 @@ window.WinMNGSettings?.registerTranslations({
     let archiveCaps = null;
     let _actionModalNext = null;
     let _confirmModalOk = null;
+    let actionModalGeneration = 0;
+    let actionModalRequest = null;
+    const fileDialogOpeners = new Map();
+    const fileDialogIds = ['actionModal', 'confirmModal', 'fileInfoModal', 'messageModal'];
+    let fileDialogViewportFrame = null;
+    let fileDialogViewportListening = false;
     const FILE_PAGE_SIZE = 200;
     let fileItems = [];
     let filePage = 0;
@@ -601,15 +652,98 @@ window.WinMNGSettings?.registerTranslations({
         return data;
     }
 
+    function fileDialogFocusables(dialog) {
+        return [...dialog.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')]
+            .filter(element => !element.hidden && element.getClientRects().length);
+    }
+
+    function updateFileDialogViewport() {
+        const viewport = window.visualViewport;
+        const height = viewport?.height || window.innerHeight;
+        const style = document.documentElement.style;
+        style.setProperty('--file-vv-top', `${Math.max(0, viewport?.offsetTop || 0)}px`);
+        style.setProperty('--file-vv-left', `${Math.max(0, viewport?.offsetLeft || 0)}px`);
+        style.setProperty('--file-vv-width', `${viewport?.width || window.innerWidth}px`);
+        style.setProperty('--file-vv-height', `${height}px`);
+        for (const id of fileDialogIds) document.getElementById(id).classList.toggle('fm-dialog-short', height < 360);
+    }
+
+    function scheduleFileDialogViewport() {
+        if (fileDialogViewportFrame !== null) return;
+        fileDialogViewportFrame = requestAnimationFrame(() => {
+            fileDialogViewportFrame = null;
+            updateFileDialogViewport();
+        });
+    }
+
+    function listenFileDialogViewport(listen) {
+        if (fileDialogViewportListening === listen) return;
+        fileDialogViewportListening = listen;
+        const method = listen ? 'addEventListener' : 'removeEventListener';
+        window[method]('resize', scheduleFileDialogViewport);
+        window.visualViewport?.[method]('resize', scheduleFileDialogViewport);
+        window.visualViewport?.[method]('scroll', scheduleFileDialogViewport);
+        if (!listen && fileDialogViewportFrame !== null) {
+            cancelAnimationFrame(fileDialogViewportFrame);
+            fileDialogViewportFrame = null;
+        }
+    }
+
+    function openFileDialog(id, inputSelector) {
+        const dialog = document.getElementById(id);
+        if (dialog.style.display !== 'flex') fileDialogOpeners.set(id, document.activeElement);
+        updateFileDialogViewport();
+        listenFileDialogViewport(true);
+        dialog.style.display = 'flex';
+        dialog.setAttribute('aria-hidden', 'false');
+        const input = inputSelector ? dialog.querySelector(inputSelector) : dialog.querySelector('input:not([type="checkbox"]):not([type="radio"]), select');
+        const focus = input && !input.hidden ? input : fileDialogFocusables(dialog)[0] || dialog;
+        focus.focus({ preventScroll: true });
+    }
+
+    function closeFileDialog(id) {
+        const dialog = document.getElementById(id);
+        if (dialog.style.display !== 'flex') return;
+        dialog.style.display = 'none';
+        dialog.setAttribute('aria-hidden', 'true');
+        const opener = fileDialogOpeners.get(id);
+        fileDialogOpeners.delete(id);
+        if (!fileDialogIds.some(id => document.getElementById(id).style.display === 'flex')) listenFileDialogViewport(false);
+        if (opener?.isConnected) opener.focus({ preventScroll: true });
+    }
+
+    function showFileMessage(message, copyPath) {
+        document.getElementById('messageModalBody').textContent = message;
+        const input = document.getElementById('messageModalPath');
+        input.hidden = copyPath === undefined;
+        input.value = copyPath === undefined ? '' : copyPath;
+        openFileDialog('messageModal', copyPath === undefined ? undefined : '#messageModalPath');
+        if (!input.hidden) input.select();
+    }
+
+    function cancelActionModalRequest() {
+        if (!actionModalRequest) return;
+        const request = actionModalRequest;
+        actionModalRequest = null;
+        clearTimeout(request.timer);
+        request.controller.abort();
+        document.getElementById('actionModalNextBtn').disabled = false;
+        document.getElementById('actionModal').setAttribute('aria-busy', 'false');
+    }
+
     function openActionModal(title, bodyHtml, onNext) {
+        cancelActionModalRequest();
+        actionModalGeneration += 1;
         document.getElementById('actionModalTitle').innerText = fileText(title);
         document.getElementById('actionModalBody').innerHTML = bodyHtml;
         window.WinMNGSettings?.translate(document.getElementById('actionModalBody'));
         _actionModalNext = onNext;
-        document.getElementById('actionModal').style.display = 'flex';
+        openFileDialog('actionModal');
     }
     function closeActionModal() {
-        document.getElementById('actionModal').style.display = 'none';
+        cancelActionModalRequest();
+        actionModalGeneration += 1;
+        closeFileDialog('actionModal');
         _actionModalNext = null;
     }
     function openConfirmModal(title, bodyHtml, onConfirm) {
@@ -617,10 +751,13 @@ window.WinMNGSettings?.registerTranslations({
         document.getElementById('confirmModalBody').innerHTML = bodyHtml;
         window.WinMNGSettings?.translate(document.getElementById('confirmModalBody'));
         _confirmModalOk = onConfirm;
-        document.getElementById('confirmModal').style.display = 'flex';
+        const button = document.getElementById('confirmModalOkBtn');
+        button.textContent = fileText('Confirm');
+        button.style.display = '';
+        openFileDialog('confirmModal');
     }
     function closeConfirmModal() {
-        document.getElementById('confirmModal').style.display = 'none';
+        closeFileDialog('confirmModal');
         _confirmModalOk = null;
     }
 
@@ -643,7 +780,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function copySelected() {
         const selected = getSelectedPaths();
-        if (selected.length === 0) return alert(fileText("Select at least one file or folder."));
+        if (selected.length === 0) return showFileMessage(fileText("Select at least one file or folder."));
         openActionModal(
             'Copy Options',
             `<div>Selected <b>${selected.length}</b> items.</div>`,
@@ -665,7 +802,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function cutSelected() {
         const selected = getSelectedPaths();
-        if (selected.length === 0) return alert(fileText("Select at least one file or folder."));
+        if (selected.length === 0) return showFileMessage(fileText("Select at least one file or folder."));
         openActionModal(
             'Cut Options',
             `<div>Selected <b>${selected.length}</b> items.</div>`,
@@ -686,7 +823,7 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     function pasteClipboard() {
-        if (clipboardFiles.length === 0) return alert(fileText("The clipboard is empty."));
+        if (clipboardFiles.length === 0) return showFileMessage(fileText("The clipboard is empty."));
         document.getElementById('clip-count').innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
 
         fetch('/api/files/paste', {
@@ -694,7 +831,7 @@ window.WinMNGSettings?.registerTranslations({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ sources: clipboardFiles, dest: currentPath, action: clipboardAction })
         }).then(res => res.json()).then(data => {
-            if (data.error) alert(fileText("Paste failed: ") + data.error);
+            if (data.error) showFileMessage(fileText("Paste failed: ") + data.error);
             if (clipboardAction === 'cut' && !data.error) clipboardFiles = [];
             document.getElementById('clip-count').innerText = clipboardFiles.length;
             loadFiles();
@@ -703,7 +840,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function deleteSelected() {
         const paths = getSelectedPaths();
-        if (paths.length === 0) return alert(fileText("Select at least one file or folder."));
+        if (paths.length === 0) return showFileMessage(fileText("Select at least one file or folder."));
         openActionModal(
             'Delete Options',
             `<div>Items to delete: <b>${paths.length}</b></div><div style="margin-top:6px;color:#ff6b6b;" data-i18n="Delete permanently (Shift+Delete).">Delete permanently (Shift+Delete).</div>`,
@@ -718,7 +855,7 @@ window.WinMNGSettings?.registerTranslations({
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ paths: paths })
                         }).then(res => res.json()).then(data => {
-                            if (data.error) alert(fileText("Delete failed: ") + data.error);
+                            if (data.error) showFileMessage(fileText("Delete failed: ") + data.error);
                             document.getElementById('selectAll').checked = false;
                             loadFiles();
                         });
@@ -878,7 +1015,7 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     async function searchFilesInCurrentFolder() {
-        if (!currentPath) return alert(fileText('Open a drive or folder first.'));
+        if (!currentPath) return showFileMessage(fileText('Open a drive or folder first.'));
         const keyword = (document.getElementById('search-keyword').value || '').trim();
         if (!keyword) return loadFiles();
         const request = beginFileRequest();
@@ -904,28 +1041,50 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     function createNewFile() {
-        if (!currentPath) return alert(fileText('Select a drive or folder first.'));
-        openActionModal('📝 Create file', `
+        if (!currentPath) return showFileMessage(fileText('Select a drive or folder first.'));
+        openActionModal('Create file', `
             <div style="display:flex;flex-direction:column;gap:10px;">
                 <div style="font-size:12px;color:#888;">Location: <span style="color:#28a745">${escapeHtml(currentPath)}</span></div>
                 <div style="font-size:12px;color:#888;" data-i18n="File name, including extension (e.g. index.js or list.txt):">File name, including extension (e.g. index.js or list.txt):</div>
                 <input id="new-filename-input" class="fm-path-input" value="new_file.txt" style="font-size:14px;padding:8px 10px;" autocomplete="off" spellcheck="false">
             </div>
-        `, () => {
+        `, async () => {
+            if (actionModalRequest) return;
             const fileName = document.getElementById('new-filename-input').value.trim();
-            if (!fileName) return alert(fileText("The file name cannot be empty."));
+            if (!fileName) return showFileMessage(fileText("The file name cannot be empty."));
             const fullPath = joinPath(currentPath, fileName);
-            fetch('/api/files/write', {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({ path: fullPath, content: "" })
-            }).then(r=>r.json()).then(d=>{
-                if (d.error) return alert(fileText("Error: ") + d.error);
+            const generation = actionModalGeneration;
+            const request = { controller: new AbortController(), timer: null };
+            actionModalRequest = request;
+            document.getElementById('actionModalNextBtn').disabled = true;
+            document.getElementById('actionModal').setAttribute('aria-busy', 'true');
+            request.timer = setTimeout(() => request.controller.abort(), 15000);
+            try {
+                const response = await fetch('/api/files/write', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ path: fullPath, content: "" }),
+                    signal: request.controller.signal
+                });
+                const data = await response.json();
+                if (generation !== actionModalGeneration || filePageStopped) return;
+                if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
                 closeActionModal();
-                // Optionally open it immediately
                 openEditor(fileName, fullPath, 'edit');
-                loadFiles(); 
-            });
+                loadFiles();
+            } catch (error) {
+                if (generation === actionModalGeneration && !filePageStopped) {
+                    showFileMessage(fileText('Error: ') + (request.controller.signal.aborted
+                        ? fileText('File Manager connection failed or timed out.') : error.message));
+                }
+            } finally {
+                clearTimeout(request.timer);
+                if (actionModalRequest === request) {
+                    actionModalRequest = null;
+                    document.getElementById('actionModalNextBtn').disabled = false;
+                    document.getElementById('actionModal').setAttribute('aria-busy', 'false');
+                }
+            }
         });
     }
 
@@ -935,44 +1094,17 @@ window.WinMNGSettings?.registerTranslations({
     function openFileAction(name, fullPath, size) {
         const icon = getFileIcon(name);
         const html = `
-            <div style="display:flex;flex-direction:column;gap:12px;">
-                <div style="display:flex;align-items:center;gap:12px;padding:12px;background:var(--bg-color);border:1px solid var(--card-border);border-radius:8px;">
-                    <div style="font-size:32px;">${icon}</div>
-                    <div>
-                        <div style="font-weight:bold;font-size:14px;word-break:break-all;">${escapeHtml(name)}</div>
-                        <div style="font-size:11px;color:#888;">${formatSize(size)}</div>
-                    </div>
-                </div>
-                <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-                    <button id="file-action-shell" class="fm-btn fm-btn-primary" style="background:#5a67d8;display:flex;flex-direction:column;align-items:center;padding:16px;">
-                        <i class="fas fa-terminal" style="font-size:24px;margin-bottom:8px;"></i> Run As Shell
-                    </button>
-                    ${size <= 1024 * 1024 
-                        ? `<button id="file-action-edit" class="fm-btn fm-btn-success" style="display:flex;flex-direction:column;align-items:center;padding:16px;">
-                               <i class="fas fa-edit" style="font-size:24px;margin-bottom:8px;"></i> Edit File
-                           </button>` 
-                        : `<button class="fm-btn" style="background:#6c757d;opacity:0.6;cursor:not-allowed;display:flex;flex-direction:column;align-items:center;padding:16px;" title="Larger than 1 MB">
-                               <i class="fas fa-edit" style="font-size:24px;margin-bottom:8px;"></i> Edit (Too large)
-                           </button>`
-                    }
-                </div>
-                <div>
-                    ${size <= 4.7 * 1024 * 1024 
-                        ? `<button id="file-action-read" class="fm-btn" style="background:#17a2b8;width:100%;padding:12px;">
-                               <i class="fas fa-book-open"></i> Read (Read only)
-                           </button>`
-                        : `<button class="fm-btn" style="background:#6c757d;opacity:0.6;cursor:not-allowed;width:100%;padding:12px;" title="Larger than 4.7 MB">
-                               <i class="fas fa-book-open"></i> Read (Too large)
-                           </button>`
-                    }
-                </div>
-                <div style="margin-top:4px;">
-                    <button id="file-action-copy" class="fm-btn" style="background:#e0a800;width:100%;padding:12px;">
-                        <i class="fas fa-copy"></i> Copy Path
-                    </button>
-                </div>
+            <div class="fm-file-summary">
+                <span class="fm-file-summary-icon" aria-hidden="true">${icon}</span>
+                <div><div class="fm-file-summary-name">${escapeHtml(name)}</div>
+                    <div class="fm-file-summary-size">${formatSize(size)}</div></div>
             </div>
-        `;
+            <div class="fm-file-action-list">
+                <button id="file-action-shell" class="fm-btn fm-btn-secondary"><i class="fas fa-terminal" aria-hidden="true"></i><span data-i18n="Run as shell">Run as shell</span></button>
+                <button ${size <= 1024 * 1024 ? 'id="file-action-edit"' : 'disabled title="Larger than 1 MB" data-i18n-title="Larger than 1 MB"'} class="fm-btn fm-btn-secondary"><i class="fas fa-edit" aria-hidden="true"></i><span data-i18n="Edit file">Edit file</span></button>
+                <button ${size <= 4.7 * 1024 * 1024 ? 'id="file-action-read"' : 'disabled title="Larger than 4.7 MB" data-i18n-title="Larger than 4.7 MB"'} class="fm-btn fm-btn-secondary"><i class="fas fa-book-open" aria-hidden="true"></i><span data-i18n="Read only">Read only</span></button>
+                <button id="file-action-copy" class="fm-btn fm-btn-secondary"><i class="fas fa-copy" aria-hidden="true"></i><span data-i18n="Copy path">Copy path</span></button>
+            </div>`;
         openConfirmModal('File actions', html, () => closeConfirmModal());
         document.getElementById('file-action-shell').onclick = () => runAsShell(fullPath);
         document.getElementById('file-action-copy').onclick = () => copyTextToClipboard(fullPath);
@@ -983,22 +1115,14 @@ window.WinMNGSettings?.registerTranslations({
         document.getElementById('confirmModalOkBtn').style.display = 'none'; // Ẩn nút confirm mặc định
     }
 
-    // Ghi đè openConfirmModal để Reset nút khi tắt
-    const _originalCloseConfirm = closeConfirmModal;
-    closeConfirmModal = function() {
-        document.getElementById('confirmModalOkBtn').style.display = 'inline-block';
-        _originalCloseConfirm();
-    }
-
     function copyTextToClipboard(text) {
         if (navigator.clipboard) {
             navigator.clipboard.writeText(text).then(() => {
-                alert(fileText('Path copied: ') + text);
                 closeConfirmModal();
-            }).catch(err => alert(fileText('Copy failed: ') + err));
+                showFileMessage(fileText('Path copied: ') + text);
+            }).catch(() => showFileMessage(fileText('Copy the path below:'), text));
         } else {
-            // Fallback for older browsers
-            prompt(fileText("Copy the path below:"), text);
+            showFileMessage(fileText('Copy the path below:'), text);
         }
     }
 
@@ -1114,7 +1238,7 @@ window.WinMNGSettings?.registerTranslations({
         if (!_aceEditor) return;
         const content = _aceEditor.getValue();
 
-        if (!newName) return alert(fileText('The name cannot be empty.'));
+        if (!newName) return showFileMessage(fileText('The name cannot be empty.'));
         info.saving = true;
         const saveBtn = document.getElementById('editor-save-btn');
         saveBtn.disabled = true;
@@ -1124,7 +1248,7 @@ window.WinMNGSettings?.registerTranslations({
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({ path: fullPath, content: content, new_name: newName })
         }).then(r=>r.json()).then(d=>{
-            if (d.error) return alert(fileText('Save failed: ') + d.error);
+            if (d.error) return showFileMessage(fileText('Save failed: ') + d.error);
             if (_currentEditorInfo !== info || filePageStopped) return;
             // Cập nhật info nếu đổi tên
             _currentEditorInfo.path = d.path; 
@@ -1135,16 +1259,16 @@ window.WinMNGSettings?.registerTranslations({
             _aceEditor.session.setMode(modeObj.mode);
             document.getElementById('editor-mode-badge').textContent = 'EDIT (' + modeObj.name.toUpperCase() + ')';
 
-            alert(fileText('Saved.'));
+            showFileMessage(fileText('Saved.'));
             loadFiles(); // reload background
-        }).catch(() => { if (_currentEditorInfo === info && !filePageStopped) alert(fileText('Save failed: ') + fileText('File Manager connection failed or timed out.')); })
+        }).catch(() => { if (_currentEditorInfo === info && !filePageStopped) showFileMessage(fileText('Save failed: ') + fileText('File Manager connection failed or timed out.')); })
             .finally(() => { info.saving = false; if (_currentEditorInfo === info) saveBtn.disabled = false; });
     }
 
     function renamePath(fullPath, oldName) {
         // --- Bước 1: Nhập tên mới ---
         openActionModal(
-            '✏️ Rename',
+            'Rename',
             `<div style="display:flex;flex-direction:column;gap:10px;">
                 <div style="font-size:12px;color:#888;" data-i18n="Current name:">Current name:</div>
                 <div style="font-weight:600;word-break:break-all;padding:6px 10px;background:var(--bg-color);border-radius:6px;border:1px solid var(--card-border);">${escapeHtml(oldName)}</div>
@@ -1157,7 +1281,7 @@ window.WinMNGSettings?.registerTranslations({
                 closeActionModal();
                 // --- Bước 2: Xác nhận ---
                 openConfirmModal(
-                    '✅ Confirm rename',
+                    'Confirm rename',
                     `<div style="display:flex;flex-direction:column;gap:10px;">
                         <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 10px;font-size:13px;">
                             <span style="color:#888;" data-i18n="Before:">Before:</span>
@@ -1175,8 +1299,7 @@ window.WinMNGSettings?.registerTranslations({
                             body: JSON.stringify({ old_path: fullPath, new_name: newName })
                         }).then(r => r.json()).then(d => {
                             if (d.error) {
-                                openConfirmModal('❌ Rename failed', `<p style="color:#dc3545;">${escapeHtml(d.error)}</p>`, () => closeConfirmModal());
-                                document.getElementById('confirmModalOkBtn').textContent = 'OK';
+                                showFileMessage(fileText('Rename failed') + ': ' + d.error);
                                 return;
                             }
                             loadFiles();
@@ -1185,11 +1308,7 @@ window.WinMNGSettings?.registerTranslations({
                 );
             }
         );
-        // Focus input sau khi modal render
-        setTimeout(() => {
-            const input = document.getElementById('rename-input');
-            if (input) { input.focus(); input.select(); }
-        }, 80);
+        document.getElementById('rename-input').select();
     }
 
     function fmtMB(bytes) {
@@ -1213,7 +1332,7 @@ window.WinMNGSettings?.registerTranslations({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
         }).then(r => r.json()).then(d => {
-            if (d.error) return alert(d.error);
+            if (d.error) return showFileMessage(d.error);
             if (d.status === 'need_confirm') {
                 if (onNeedConfirm) onNeedConfirm(d);
                 return;
@@ -1231,7 +1350,7 @@ window.WinMNGSettings?.registerTranslations({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ path: fullPath })
         }).then(r => r.json()).then(d => {
-            if (d.error) return alert(fileText('Could not load properties: ') + d.error);
+            if (d.error) return showFileMessage(fileText('Could not load properties: ') + d.error);
             const p = d.properties;
             const isDir = p.is_dir;
             document.getElementById('fi-icon').textContent = isDir ? '📁' : getFileIcon(p.name);
@@ -1281,7 +1400,7 @@ window.WinMNGSettings?.registerTranslations({
                 </div>` : ''}
             `;
             window.WinMNGSettings?.translate(document.getElementById('fi-body'));
-            document.getElementById('fileInfoModal').style.display = 'flex';
+            openFileDialog('fileInfoModal');
         });
     }
 
@@ -1299,7 +1418,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function compressSelected() {
         const paths = getSelectedPaths();
-        if (paths.length === 0) return alert(fileText('Select at least one file or folder.'));
+        if (paths.length === 0) return showFileMessage(fileText('Select at least one file or folder.'));
         const formats = (archiveCaps?.compress_formats || ['zip']).map(f => `<option value="${escapeHtml(f)}">${escapeHtml(f.toUpperCase())}</option>`).join('');
         openActionModal(
             'Compress Options',
@@ -1349,7 +1468,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function extractSelected() {
         const paths = getSelectedPaths();
-        if (paths.length === 0) return alert(fileText('Select at least one archive.'));
+        if (paths.length === 0) return showFileMessage(fileText('Select at least one archive.'));
         openActionModal(
             'Extract Options',
             `<div style="display:grid; gap:8px;">
@@ -1403,9 +1522,29 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     document.addEventListener('click', (e) => {
-        if (e.target.id === 'actionModal' || e.target.id === 'confirmModal') {
-            closeActionModal();
-            closeConfirmModal();
+        if (e.target.id === 'actionModal') closeActionModal();
+        else if (e.target.id === 'confirmModal') closeConfirmModal();
+        else if (e.target.id === 'fileInfoModal' || e.target.id === 'messageModal') closeFileDialog(e.target.id);
+    });
+
+    document.addEventListener('keydown', (event) => {
+        const id = [...fileDialogIds].reverse().find(id => document.getElementById(id).style.display === 'flex');
+        if (!id || event.isComposing || event.keyCode === 229) return;
+        const dialog = document.getElementById(id);
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (id === 'actionModal') closeActionModal();
+            else if (id === 'confirmModal') closeConfirmModal();
+            else closeFileDialog(id);
+        } else if (event.key === 'Tab') {
+            const focusables = fileDialogFocusables(dialog);
+            const first = focusables[0] || dialog;
+            const last = focusables[focusables.length - 1] || dialog;
+            if (!dialog.contains(document.activeElement) || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first).focus({ preventScroll: true });
+            }
         }
     });
 
@@ -1536,7 +1675,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function wgetDownload() {
         const url = document.getElementById('wget-url').value;
-        if (!url) { alert(fileText("Enter a file download URL.")); return; }
+        if (!url) { showFileMessage(fileText("Enter a file download URL.")); return; }
         document.getElementById('wget-url').value = '';
         resetTransferStateForNewRun();
 
@@ -1545,7 +1684,7 @@ window.WinMNGSettings?.registerTranslations({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url: url, path: currentPath })
         }).then(r => r.json()).then(data => {
-            if (data.error) { alert(fileText('Error: ') + data.error); return; }
+            if (data.error) { showFileMessage(fileText('Error: ') + data.error); return; }
             serverTaskIds.push(data.task_id);
             startTransferPolling();
         });
@@ -1595,7 +1734,7 @@ window.WinMNGSettings?.registerTranslations({
         const files = Array.from(inputElement.files);
         inputElement.value = '';
         if (files.length + uploadQueue.length + activeUploads.size > 128) {
-            alert(fileText('Upload at most 128 files at a time.'));
+            showFileMessage(fileText('Upload at most 128 files at a time.'));
             return;
         }
         resetTransferStateForNewRun();
@@ -1611,6 +1750,9 @@ window.WinMNGSettings?.registerTranslations({
     if (typeof window.addEventListener === 'function') {
         window.addEventListener('pagehide', () => {
             filePageStopped = true;
+            cancelActionModalRequest();
+            actionModalGeneration += 1;
+            listenFileDialogViewport(false);
             ++fileRequestNumber;
             ++transferGeneration;
             fileRequestController?.abort();
@@ -1634,6 +1776,10 @@ window.WinMNGSettings?.registerTranslations({
         window.addEventListener('pageshow', event => {
             if (!event.persisted) return;
             filePageStopped = false;
+            if (fileDialogIds.some(id => document.getElementById(id).style.display === 'flex')) {
+                updateFileDialogViewport();
+                listenFileDialogViewport(true);
+            }
             loadFiles();
             if (_currentEditorInfo.path && !_currentEditorInfo.loaded) {
                 openEditor(_currentEditorInfo.originalName, _currentEditorInfo.path, _currentEditorInfo.mode);

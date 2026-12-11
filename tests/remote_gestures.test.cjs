@@ -1,10 +1,11 @@
+require('./source_paths.cjs').withSourceTemplates(['monitor.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const vm = require('node:vm');
 const test = require('node:test');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'monitor.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('monitor.html'), 'utf8');
 const from = html.indexOf('    function createDesktopTouchController(');
 const to = html.indexOf('    const desktopTouch =', from);
 assert.ok(from >= 0 && to > from, 'remote touch controller is available');
@@ -229,4 +230,6 @@ test('remaining finger motion after a partial two-finger lift cannot right-click
     pad.move(finger(2, 220, 100));
     pad.end();
     assert.equal(clicks(pad).length, 0);
+});
+
 });

@@ -1,12 +1,13 @@
+require('./source_paths.cjs').withSourceTemplates(['shell.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const vm = require('node:vm');
 const test = require('node:test');
 
 // Execute the actual inline client code. The lightweight textarea mock keeps
 // these event-order regressions runnable without a DOM package or node_modules.
-const html = fs.readFileSync(path.join(__dirname, '..', 'shell.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('shell.html'), 'utf8');
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
 const timers = [];
 const sandbox = {
@@ -28,6 +29,45 @@ vm.runInContext(script, sandbox);
 function flushTimers() {
     while (timers.length) timers.shift()();
 }
+test('new terminal tabs are ordinary shells with fixed bounded scrollback', () => {
+    const button = html.match(/<button\b[^>]*data-shell-create[^>]*>/)[0];
+    const click = button.match(/onclick="([^"]+)"/)[1];
+    let requestedType;
+    vm.runInNewContext(click, { createNewTab(type) { requestedType = type; } });
+    assert.equal(requestedType, 'user');
+    const originalDocument = sandbox.document;
+    const stop = new Error('captured terminal options');
+    let options;
+    sandbox.document = {
+        createElement() { return { style: {} }; },
+        getElementById() { return { appendChild() {} }; }
+    };
+    sandbox.window.WinMNGSettings = { get: () => ({ terminalFontSize: 18, terminalScrollback: 0 }) };
+    sandbox.Terminal = function(value) { options = value; throw stop; };
+    try {
+        assert.throws(() => sandbox.attachTab('test', 'user', 'Shell'), error => error === stop);
+        assert.equal(options.scrollback, 3500, 'old zero-scrollback preference cannot remove history');
+        assert.equal(options.fontSize, 18, 'text-size preference remains active');
+    } finally {
+        sandbox.document = originalDocument;
+        delete sandbox.Terminal;
+        delete sandbox.window.WinMNGSettings;
+    }
+});
+
+test('terminal app touch stays enabled despite obsolete browser preferences', () => {
+    sandbox.window.WinMNGSettings = { get: () => ({ terminalTouchMouse: false }) };
+    try {
+        const tab = { term: { modes: { mouseTrackingMode: 'none' }, buffer: { active: { type: 'normal' } } } };
+        assert.equal(sandbox.terminalTouchActive(tab), false, 'ordinary terminal uses native scrolling');
+        tab.term.modes.mouseTrackingMode = 'vt200';
+        assert.equal(sandbox.terminalTouchActive(tab), true, 'mouse-aware apps receive touch gestures');
+        tab.term.modes.mouseTrackingMode = 'none';
+        tab.term.buffer.active.type = 'alternate';
+        assert.equal(sandbox.terminalTouchActive(tab), true, 'alternate screen keeps terminal app controls');
+    } finally { delete sandbox.window.WinMNGSettings; }
+});
+
 test('running a Unix file quotes its exact native path as a single shell word', () => {
     const value = "/tmp/Tiếng Việt ' \" $HOME `id`\\ file.sh";
     assert.equal(sandbox.fileRunCommand(value), "'/tmp/Tiếng Việt '\"'\"' \" $HOME `id`\\ file.sh'\r");
@@ -630,4 +670,6 @@ test('Hold pins output at bottom across asynchronous writes, user scroll and his
     pending.shift()();
     assert.equal(buffer.viewportY,buffer.baseY);
     assert.equal(rendered,'firstsecondthirdmoretrimmedunlocked');
+});
+
 });

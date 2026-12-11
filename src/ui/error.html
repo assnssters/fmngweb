@@ -1,0 +1,12 @@
+{% extends 'public.html' %}
+{% block title %}{{ status }} · {{ title }} — WinMNG{% endblock %}
+{% block public_title %}<span data-i18n="public.errorLineOne">Let’s get you</span><br><span data-i18n="public.errorLineTwo">back on track.</span>{% endblock %}
+{% block public_intro %}<span data-i18n="public.errorIntro">A small detour. Your workspace is still within reach.</span>{% endblock %}
+{% block public_content %}
+<div class="public-panel-icon" aria-hidden="true"><i class="fas fa-compass"></i></div>
+<p class="public-error-code">{{ status }}</p>
+<h2 id="public-panel-title" data-i18n="{{ title }}">{{ title }}</h2>
+<p class="public-panel-description public-error-message" role="status" data-i18n="{{ message }}">{{ message }}</p>
+<a class="public-primary-button" href="{{ home_url|default('/') }}"><span data-i18n="{{ action_label|default('Go home') }}">{{ action_label|default('Go home') }}</span><span aria-hidden="true">→</span></a>
+<button type="button" id="public-back" class="public-secondary-button" hidden data-i18n="public.goBack">Go back</button>
+{% endblock %}

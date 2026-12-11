@@ -1,18 +1,20 @@
 mod assets;
 mod auth;
+mod builtins;
+mod common;
 mod config;
-mod files;
 mod logging;
-mod modules;
 mod relay;
-mod remote;
-mod shell;
-mod system;
 mod transport;
 mod windows_agent;
+include!(concat!(env!("OUT_DIR"), "/feature_modules.rs"));
+#[cfg(winmng_feature = "dashboard")]
+use dashboard as system;
+#[cfg(winmng_feature = "monitor")]
+use monitor as remote;
 
 use axum::{
-    Json, Router,
+    Router,
     body::Body,
     extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode, header},
@@ -28,10 +30,15 @@ use std::{io::IsTerminal, path::PathBuf, sync::Arc};
 pub struct AppState {
     pub root: PathBuf,
     pub auth: Arc<auth::AuthState>,
+    #[cfg(winmng_feature = "files")]
     pub files: Arc<files::FilesState>,
+    #[cfg(winmng_feature = "modules")]
     pub modules: Arc<modules::ModulesState>,
+    #[cfg(winmng_feature = "dashboard")]
     pub system: Arc<system::SystemState>,
+    #[cfg(winmng_feature = "shell")]
     pub shell: Arc<shell::ShellState>,
+    #[cfg(winmng_feature = "monitor")]
     pub remote: Arc<remote::RemoteState>,
     templates: Arc<Environment<'static>>,
 }
@@ -108,7 +115,12 @@ fn templates() -> Result<Environment<'static>, Box<dyn std::error::Error>> {
     env.add_function("get_flashed_messages", |state: &minijinja::State| {
         state.lookup("messages").unwrap_or_default()
     });
-    for (name, source) in assets::TEMPLATES {
+    env.add_function("builtin_sections", || {
+        minijinja::Value::from_serialize(builtins::sections())
+    });
+    env.add_function("builtin_home", builtins::home);
+    env.add_function("builtin_enabled", |name: String| builtins::enabled(&name));
+    for (name, source) in assets::TEMPLATES.iter().chain(builtins::TEMPLATES) {
         env.add_template(name, source)?;
     }
     Ok(env)
@@ -126,63 +138,107 @@ pub fn render(
         .map(Html)
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("Template: {e}")))
 }
-async fn index(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
-    render(&s, "index.html", context! {})
+
+fn error_response(state: &AppState, status: StatusCode, message: &str) -> Response {
+    let title = match status {
+        StatusCode::OK => "Your workspace is ready",
+        StatusCode::NOT_FOUND => "We couldn't find that page",
+        StatusCode::FORBIDDEN => "Access isn't available",
+        StatusCode::UNAUTHORIZED => "Sign in to continue",
+        StatusCode::TOO_MANY_REQUESTS => "Let's pause for a moment",
+        StatusCode::BAD_REQUEST => "Something doesn't look right",
+        StatusCode::METHOD_NOT_ALLOWED => "That action isn't available",
+        StatusCode::PAYLOAD_TOO_LARGE => "That request is too large",
+        _ if status.is_server_error() => "Something went wrong",
+        _ => "We couldn't complete that request",
+    };
+    match render(
+        state,
+        "error.html",
+        context! {
+            status => status.as_u16(), title => title, message => message,
+            home_url => builtins::home(), action_label => "Go home",
+        },
+    ) {
+        Ok(html) => (status, html).into_response(),
+        Err(_) => (status, "Unable to display this page. Please try again.").into_response(),
+    }
 }
 
-async fn server_settings(State(s): State<AppState>) -> Result<Json<serde_json::Value>, ApiError> {
-    let config = tokio::task::spawn_blocking(move || config::load(&s.root))
-        .await
-        .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))??;
-    Ok(Json(json!({"http":config.http,"restart_required":true})))
+fn wants_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|value| value.contains("text/html"))
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ServerSettingsPatch {
-    http: config::HttpConfig,
+async fn html_errors(
+    State(state): State<AppState>,
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> Response {
+    let page = !request.uri().path().starts_with("/api/")
+        && !request.uri().path().starts_with("/ws/")
+        && !request.uri().path().starts_with("/static/");
+    let browser = wants_html(request.headers());
+    let mut response = next.run(request).await;
+    let status = response.status();
+    let html = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|value| value.as_bytes().starts_with(b"text/html"));
+    if page && browser && (status.is_client_error() || status.is_server_error()) && !html {
+        // API contracts stay JSON. HTML navigation receives an escaped error
+        // page and a generic message rather than internal filesystem details.
+        let message = if status.is_server_error() {
+            "The server couldn't finish this request. Try again in a moment."
+        } else if status == StatusCode::TOO_MANY_REQUESTS {
+            "There have been too many attempts. Wait a minute before trying again."
+        } else {
+            "Check your request and try again, or return to the home page."
+        };
+        let mut page = error_response(&state, status, message);
+        // Keep the method contract when replacing Axum's plain 405 body.
+        for value in response.headers().get_all(header::ALLOW) {
+            page.headers_mut().append(header::ALLOW, value.clone());
+        }
+        response = page;
+    }
+    let headers = response.headers_mut();
+    // Keep content-based revalidation for embedded assets. Page and API
+    // responses have no explicit cache policy and must not retain user data.
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert_with(|| "no-store".parse().unwrap());
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    headers.insert("referrer-policy", "same-origin".parse().unwrap());
+    response
 }
 
-async fn save_server_settings(
-    State(s): State<AppState>,
-    Json(patch): Json<ServerSettingsPatch>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let config = tokio::task::spawn_blocking(move || {
-        // Validate now so an invalid key/certificate cannot break the next
-        // launch after a successful settings save. Never return key contents.
-        transport::load_tls(&s.root, &patch.http)?;
-        config::update(&s.root, |config| {
-            config.http = patch.http;
-            Ok(())
-        })
-    })
-    .await
-    .map_err(|error| ApiError(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
-    .map_err(|error| ApiError(StatusCode::BAD_REQUEST, error.to_string()))?;
-    Ok(Json(json!({"http":config.http,"restart_required":true})))
+async fn not_found(State(state): State<AppState>, request: axum::extract::Request) -> Response {
+    let path = request.uri().path();
+    if path == "/" {
+        let home = builtins::home();
+        if home != "/" {
+            return axum::response::Redirect::to(home).into_response();
+        }
+        if builtins::SECTIONS.is_empty() {
+            return error_response(
+                &state,
+                StatusCode::OK,
+                "No sections are included in this build.",
+            );
+        }
+    }
+    if path.starts_with("/api/") || path.starts_with("/ws/") || path.starts_with("/static/") {
+        return ApiError(StatusCode::NOT_FOUND, "Route not found".into()).into_response();
+    }
+    error_response(
+        &state,
+        StatusCode::NOT_FOUND,
+        "The page may have moved, or this section isn't included. Use the menu to find an available page.",
+    )
 }
-async fn file_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
-    render(&s, "file_manager.html", context! {})
-}
-async fn shell_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
-    render(&s, "shell.html", context! {})
-}
-async fn monitor_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
-    render(&s, "monitor.html", context! {})
-}
-async fn settings_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
-    render(&s, "settings.html", context! {})
-}
-async fn modules_page(State(s): State<AppState>) -> Result<Html<String>, ApiError> {
-    render(&s, "app_modules.html", context! {})
-}
-async fn module_page(
-    State(s): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Html<String>, ApiError> {
-    render(&s, "app_module_detail.html", context! {module_id=>id})
-}
-
 async fn static_file(
     State(_s): State<AppState>,
     Path(path): Path<String>,
@@ -227,27 +283,14 @@ async fn static_file(
 
 fn router(s: AppState) -> Router {
     Router::new()
-        .route("/", get(index))
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", get(auth::logout))
         .route("/static/{*path}", get(static_file))
-        .route("/file_manager", get(file_page))
-        .route("/shell", get(shell_page))
-        .route("/monitor", get(monitor_page))
-        .route("/settings", get(settings_page))
-        .route(
-            "/api/server/settings",
-            get(server_settings).put(save_server_settings),
-        )
-        .route("/app_modules", get(modules_page))
-        .route("/app_modules/{id}", get(module_page))
-        .merge(files::router())
-        .merge(modules::router())
-        .merge(shell::router())
-        .merge(system::router())
-        .merge(remote::router())
+        .merge(builtins::router())
+        .fallback(not_found)
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(s.clone(), auth::guard))
+        .layer(middleware::from_fn_with_state(s.clone(), html_errors))
         .with_state(s)
 }
 
@@ -381,6 +424,7 @@ fn home_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(PathBuf::from(home))
 }
 
+#[cfg(winmng_feature = "shell")]
 fn terminal_home(value: Option<&str>) -> Result<PathBuf, Box<dyn std::error::Error>> {
     let home = home_dir()?;
     let path = match value.filter(|value| !value.trim().is_empty()) {
@@ -421,7 +465,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(id) = opts.agent_session {
+        #[cfg(winmng_feature = "monitor")]
         return remote::agent_main(id, opts.agent_token.ok_or("Agent token required")?).await;
+        #[cfg(not(winmng_feature = "monitor"))]
+        {
+            let _ = id;
+            return Err("Remote desktop is not included in this build".into());
+        }
     }
     let root = data_root(opts.root)?;
     std::fs::create_dir_all(&root)?;
@@ -520,14 +570,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         auth::setup_password_interactive(&root)?;
     }
+    #[cfg(winmng_feature = "modules")]
     std::fs::create_dir_all(root.join("modules"))?;
+    #[cfg(winmng_feature = "shell")]
     let terminal_root = terminal_home(config.terminal_home.as_deref())?;
     let s = AppState {
         auth: Arc::new(auth::AuthState::new(&root)?),
+        #[cfg(winmng_feature = "files")]
         files: Arc::new(files::FilesState::new(&root)),
+        #[cfg(winmng_feature = "modules")]
         modules: Arc::new(modules::ModulesState::new(&root)),
+        #[cfg(winmng_feature = "dashboard")]
         system: Arc::new(system::SystemState::new(&root)),
+        #[cfg(winmng_feature = "shell")]
         shell: Arc::new(shell::ShellState::new(&terminal_root)),
+        #[cfg(winmng_feature = "monitor")]
         remote: Arc::new(remote::RemoteState::new_with_config(
             &root,
             config.remote_desktop.clone(),
@@ -549,6 +606,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 format!("Cannot listen on {bind_host}:{bind_port}: {error}"),
             )
         })?;
+    #[cfg(winmng_feature = "monitor")]
     remote::start_agents(&s.remote);
     let app = router(s.clone());
     // Relay traffic reaches a private HTTP bridge when the public listener is
@@ -593,13 +651,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             listener.local_addr()?
         );
     }
+    #[cfg(winmng_feature = "shell")]
     let shell = s.shell.clone();
+    #[cfg(winmng_feature = "modules")]
     let modules = s.modules.clone();
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let server = transport::serve(listener, app, tls, async move {
         shutdown_signal().await;
+        #[cfg(winmng_feature = "shell")]
         shell.shutdown();
+        #[cfg(winmng_feature = "monitor")]
         remote::stop_agents();
+        #[cfg(winmng_feature = "modules")]
         modules.shutdown().await;
         let _ = shutdown_tx.send(());
     });
@@ -611,6 +674,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 .await.unwrap_or(Ok(()))
         }
     };
+    #[cfg(winmng_feature = "monitor")]
     remote::stop_agents();
     if let Some(bridge) = bridge {
         bridge.abort();
@@ -656,6 +720,355 @@ fn main() {
 }
 
 #[cfg(test)]
+mod ui_tests {
+    use super::*;
+
+    fn state(root: &std::path::Path) -> AppState {
+        AppState {
+            root: root.to_owned(),
+            auth: Arc::new(auth::AuthState::new(root).unwrap()),
+            #[cfg(winmng_feature = "files")]
+            files: Arc::new(files::FilesState::new(root)),
+            #[cfg(winmng_feature = "modules")]
+            modules: Arc::new(modules::ModulesState::new(root)),
+            #[cfg(winmng_feature = "dashboard")]
+            system: Arc::new(system::SystemState::new(root)),
+            #[cfg(winmng_feature = "shell")]
+            shell: Arc::new(shell::ShellState::new(root)),
+            #[cfg(winmng_feature = "monitor")]
+            remote: Arc::new(remote::RemoteState::new(root)),
+            templates: Arc::new(templates().unwrap()),
+        }
+    }
+
+    #[tokio::test]
+    async fn public_pages_errors_and_removed_routes_keep_http_contracts() {
+        let root = std::env::temp_dir().join(format!("winmng-ui-{}", random_id()));
+        std::fs::create_dir_all(root.join("modules")).unwrap();
+        std::fs::write(
+            root.join("pass.hash"),
+            "pbkdf2:sha256:1$salt$120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b",
+        )
+        .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = router(state(&root));
+        let server = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let base = format!("http://{address}");
+        let page = client
+            .get(format!("{base}/login"))
+            .header("accept", "text/html")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        assert_eq!(page.headers()[header::CACHE_CONTROL], "no-store");
+        assert!(page.text().await.unwrap().contains("login-box"));
+        let asset_url = format!("{base}/static/public.css");
+        let asset = client.get(&asset_url).send().await.unwrap();
+        assert_eq!(asset.status(), StatusCode::OK);
+        assert_eq!(
+            asset.headers()[header::CACHE_CONTROL],
+            "private, max-age=0, must-revalidate"
+        );
+        let etag = asset.headers()[header::ETAG].clone();
+        assert!(!asset.bytes().await.unwrap().is_empty());
+        let cached = client
+            .get(&asset_url)
+            .header(header::IF_NONE_MATCH, etag)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            cached.headers()[header::CACHE_CONTROL],
+            "private, max-age=0, must-revalidate"
+        );
+        assert!(cached.bytes().await.unwrap().is_empty());
+        let wrong = client
+            .post(format!("{base}/login"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body("password=incorrect")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::OK);
+        let html = wrong.text().await.unwrap();
+        assert!(html.contains("Incorrect password."));
+        assert!(html.contains("aria-invalid=\"true\""));
+        assert!(!html.contains("value=\"incorrect\""));
+        let login = client
+            .post(format!("{base}/login"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body("password=password")
+            .send()
+            .await
+            .unwrap();
+        let cookie = login.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        for path in ["/missing-page", "/a/%3Cscript%3E"] {
+            let response = client
+                .get(format!("{base}{path}"))
+                .header("accept", "text/html")
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff"
+            );
+            assert!(
+                response
+                    .text()
+                    .await
+                    .unwrap()
+                    .contains("public-error-code\">404")
+            );
+        }
+        for (feature, path, api) in [
+            ("dashboard", "/", "/api/processes"),
+            ("files", "/file_manager", "/api/files/drives"),
+            ("shell", "/shell", "/api/shell/sessions"),
+            ("monitor", "/monitor", "/api/monitor/list"),
+            ("modules", "/app_modules", "/api/modules/list"),
+            ("settings", "/settings", "/api/server/settings"),
+        ] {
+            if builtins::enabled(feature) {
+                continue;
+            }
+            let response = client
+                .get(format!("{base}{path}"))
+                .header("cookie", &cookie)
+                .send()
+                .await
+                .unwrap();
+            if path == "/" {
+                if builtins::SECTIONS.is_empty() {
+                    assert_eq!(response.status(), StatusCode::OK);
+                } else {
+                    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+                    assert_eq!(response.headers()[header::LOCATION], builtins::home());
+                }
+            } else {
+                assert_eq!(response.status(), StatusCode::NOT_FOUND, "{feature}");
+            }
+            let response = client
+                .get(format!("{base}{api}"))
+                .header("cookie", &cookie)
+                .header("accept", "text/html")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{api}");
+            assert_eq!(
+                response.json::<serde_json::Value>().await.unwrap()["error"],
+                "Route not found"
+            );
+        }
+        let denied = client
+            .post(format!("{base}/login"))
+            .header("origin", "https://other.example")
+            .header("accept", "text/html")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        assert!(
+            denied
+                .text()
+                .await
+                .unwrap()
+                .contains("public-error-code\">403")
+        );
+        let invalid = client
+            .post(format!("{base}/login"))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("accept", "text/html")
+            .body(format!("password={}", "x".repeat(4100)))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            invalid
+                .text()
+                .await
+                .unwrap()
+                .contains("public-error-code\">400")
+        );
+        let method = client
+            .delete(format!("{base}/login"))
+            .header("accept", "text/html")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(method.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let allowed = method.headers()[header::ALLOW].to_str().unwrap();
+        assert!(allowed.split(',').any(|method| method.trim() == "GET"));
+        assert!(allowed.split(',').any(|method| method.trim() == "POST"));
+        assert!(
+            method
+                .text()
+                .await
+                .unwrap()
+                .contains("public-error-code\">405")
+        );
+        let api = client
+            .get(format!("{base}/api/unknown"))
+            .header("accept", "text/html")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(api.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            api.json::<serde_json::Value>().await.unwrap()["error"],
+            "Not authenticated"
+        );
+        server.abort();
+        let _ = server.await;
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ui_source_fixtures() {
+        let Ok(directory) = std::env::var("WINMNG_UI_FIXTURE_DIR") else {
+            return;
+        };
+        let output = std::path::Path::new(&directory);
+        std::fs::create_dir_all(output).unwrap();
+        let environment = templates().unwrap();
+        let fixtures = vec![
+            (
+                "login.html",
+                "login.html",
+                context! { setup_required => false, messages => Vec::<String>::new() },
+            ),
+            (
+                "setup.html",
+                "login.html",
+                context! { setup_required => true, messages => Vec::<String>::new() },
+            ),
+            (
+                "wrong-password.html",
+                "login.html",
+                context! { setup_required => false, messages => vec!["Incorrect password.", "<script>alert('unsafe')</script>"] },
+            ),
+            (
+                "error404.html",
+                "error.html",
+                context! { status => 404, title => "We couldn't find that page", message => "The page may have moved. <script>alert('unsafe')</script>", home_url => builtins::home(), action_label => "Go home" },
+            ),
+            (
+                "error500.html",
+                "error.html",
+                context! { status => 500, title => "Something went wrong", message => "The server couldn't finish this request. <img src=x onerror=\"window.__uiEscaped=true\">", home_url => builtins::home(), action_label => "Go home" },
+            ),
+        ];
+        #[cfg(winmng_feature = "monitor")]
+        let fixtures = {
+            let mut fixtures = fixtures;
+            fixtures.push(("monitor.html", "monitor.html", context! {}));
+            fixtures
+        };
+        #[cfg(winmng_feature = "files")]
+        let fixtures = {
+            let mut fixtures = fixtures;
+            fixtures.push(("file_manager.html", "file_manager.html", context! {}));
+            fixtures
+        };
+        for (file, template, data) in fixtures {
+            let html = environment
+                .get_template(template)
+                .unwrap()
+                .render(data)
+                .unwrap();
+            assert!(!html.contains("<script>alert('unsafe')</script>"));
+            std::fs::write(output.join(file), html).unwrap();
+        }
+    }
+
+    #[test]
+    fn feature_registry_matches_templates_and_navigation() {
+        let environment = templates().unwrap();
+        let html = environment
+            .get_template("base.html")
+            .unwrap()
+            .render(context! {})
+            .unwrap();
+        for section in builtins::sections() {
+            assert!(
+                html.contains(&format!("data-section=\"{}\"", section.id))
+                    || html.contains(&format!("data-section-path=\"{}\"", section.path)),
+                "{}",
+                section.id
+            );
+            assert!(builtins::enabled(section.id));
+        }
+        assert!(!builtins::enabled("unknown"));
+        if !builtins::enabled("settings") {
+            assert!(!html.contains("href=\"/settings\""));
+        }
+        for (feature, template, name) in [
+            ("dashboard", "index.html", "Task Manager"),
+            ("files", "file_manager.html", "File Manager"),
+            ("shell", "shell.html", "Console"),
+            ("monitor", "monitor.html", "Monitor"),
+            ("modules", "app_modules.html", "App Modules"),
+            ("modules", "app_module_detail.html", "App Modules"),
+            ("settings", "settings.html", "Settings"),
+        ] {
+            if !builtins::enabled(feature) {
+                assert!(environment.get_template(template).is_err());
+                continue;
+            }
+            let html = environment
+                .get_template(template)
+                .unwrap()
+                .render(context! { module_id => "preview" })
+                .unwrap();
+            assert!(
+                html.contains(&format!("<title>WinMNG {name}</title>")),
+                "{template} title"
+            );
+            assert!(
+                html.contains(&format!(
+                    "title=\"WinMNG {name}\">WinMNG <span class=\"nav-current-section\">{name}</span>"
+                )),
+                "{template} header"
+            );
+            assert!(!html.contains("class=\"brand-mark\""), "{template}");
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    winmng_feature = "dashboard",
+    winmng_feature = "files",
+    winmng_feature = "shell",
+    winmng_feature = "monitor",
+    winmng_feature = "modules",
+    winmng_feature = "settings"
+))]
 mod integration_tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
@@ -672,10 +1085,15 @@ mod integration_tests {
             AppState {
                 root: root.clone(),
                 auth: Arc::new(auth::AuthState::new(root).unwrap()),
+                #[cfg(winmng_feature = "files")]
                 files: Arc::new(files::FilesState::new(root)),
+                #[cfg(winmng_feature = "modules")]
                 modules: Arc::new(modules::ModulesState::new(root)),
+                #[cfg(winmng_feature = "shell")]
                 shell: Arc::new(shell::ShellState::new(root)),
+                #[cfg(winmng_feature = "dashboard")]
                 system: Arc::new(system::SystemState::new(root)),
+                #[cfg(winmng_feature = "monitor")]
                 remote: Arc::new(remote::RemoteState::new(root)),
                 templates: Arc::new(templates().unwrap()),
             }
@@ -922,7 +1340,9 @@ mod integration_tests {
                 .status(),
             StatusCode::UNAUTHORIZED
         );
+        #[cfg(winmng_feature = "shell")]
         shell.shutdown();
+        #[cfg(winmng_feature = "modules")]
         modules.shutdown().await;
         server.abort();
     }

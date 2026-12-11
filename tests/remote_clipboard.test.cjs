@@ -1,10 +1,11 @@
+require('./source_paths.cjs').withSourceTemplates(['monitor.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const test = require('node:test');
 const vm = require('node:vm');
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'monitor.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('monitor.html'), 'utf8');
 const start = html.indexOf('    function createDesktopClipboardSync(');
 const end = html.indexOf('    const clipboardSync =', start);
 assert.ok(start >= 0 && end > start);
@@ -158,4 +159,6 @@ test('HTTP browser without clipboard API shows HTTPS hint and permits explicit l
     f.sync.write('local paste'); await tick();
     assert.equal(f.requests.length, 1);
     f.requests[0].resolve({}); await tick(); f.sync.stop();
+});
+
 });

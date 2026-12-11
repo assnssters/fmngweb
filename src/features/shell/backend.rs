@@ -1,4 +1,11 @@
 //! Native persistent terminals. No Python interpreter or per-WebSocket shell process.
+#[cfg(test)]
+use crate::common::process::COMMAND_OUTPUT_BYTES;
+#[cfg(windows)]
+use crate::common::process::default_shell;
+use crate::common::process::execute_command;
+#[cfg(windows)]
+use crate::common::windows_job;
 use crate::{ApiError, AppState};
 use axum::{
     Json, Router,
@@ -11,11 +18,14 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{
+    Child, ChildKiller, CommandBuilder, MasterPty, PtySize, SlavePty, native_pty_system,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    ffi::OsString,
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
@@ -24,19 +34,14 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{
-    io::{AsyncRead, AsyncReadExt},
-    sync::{broadcast, watch},
-};
+use tokio::sync::{broadcast, watch};
 
 const SCROLLBACK_BYTES: usize = 80_000;
 const MAX_SESSIONS: usize = 32;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
-const COMMAND_OUTPUT_BYTES: usize = 512 * 1024;
 const OUTPUT_WINDOW_BYTES: usize = 64 * 1024;
 const OUTPUT_QUEUE_WINDOW: usize = 16;
 const OUTPUT_ACK_HELLO: &[u8] = b"WMS1";
-static EXEC_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8);
 
 fn error(status: StatusCode, message: impl ToString) -> ApiError {
     ApiError(status, message.to_string())
@@ -45,6 +50,107 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(unix)]
+fn account_shell() -> Option<OsString> {
+    use std::{ffi::CStr, os::unix::ffi::OsStrExt};
+
+    // Services do not always inherit SHELL. Read the current account without
+    // getpwuid's shared static storage, keeping even large NSS records bounded.
+    let mut buffer = vec![0u8; 4096];
+    loop {
+        let mut entry = std::mem::MaybeUninit::<libc::passwd>::uninit();
+        let mut found = std::ptr::null_mut();
+        let status = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                entry.as_mut_ptr(),
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+                &mut found,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < 64 * 1024 {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if status != 0 || found.is_null() {
+            return None;
+        }
+        // A successful lookup initializes entry and leaves its strings valid
+        // inside buffer until the shell name has been copied below.
+        let entry = unsafe { entry.assume_init() };
+        if entry.pw_shell.is_null() {
+            return None;
+        }
+        let shell = unsafe { CStr::from_ptr(entry.pw_shell) }.to_bytes();
+        return (!shell.is_empty()).then(|| std::ffi::OsStr::from_bytes(shell).to_owned());
+    }
+}
+
+#[cfg(not(windows))]
+fn unix_shell_candidates(default: Option<OsString>) -> Vec<OsString> {
+    let default = default.filter(|shell| !shell.is_empty());
+    let plain_sh = default
+        .as_ref()
+        .is_some_and(|shell| Path::new(shell).file_name() == Some(std::ffi::OsStr::new("sh")));
+    let mut candidates = Vec::with_capacity(4);
+    if !plain_sh && let Some(shell) = default.as_ref() {
+        candidates.push(shell.clone());
+    }
+    candidates.push("bash".into());
+    if plain_sh && let Some(shell) = default {
+        candidates.push(shell);
+    }
+    candidates.push("sh".into());
+    let mut unique = Vec::with_capacity(candidates.len());
+    for shell in candidates {
+        if !unique.contains(&shell) {
+            unique.push(shell);
+        }
+    }
+    unique
+}
+
+fn terminal_shell_candidates() -> Vec<OsString> {
+    #[cfg(windows)]
+    {
+        vec![default_shell()]
+    }
+    #[cfg(not(windows))]
+    {
+        let default = std::env::var_os("SHELL").filter(|shell| !shell.is_empty());
+        #[cfg(unix)]
+        let default = default.or_else(account_shell);
+        unix_shell_candidates(default)
+    }
+}
+
+fn spawn_terminal_shell(
+    slave: &dyn SlavePty,
+    root: &Path,
+    candidates: Vec<OsString>,
+) -> Result<Box<dyn Child + Send + Sync>, ApiError> {
+    let mut failures = Vec::with_capacity(candidates.len());
+    for shell in candidates {
+        let mut command = CommandBuilder::new(&shell);
+        #[cfg(not(windows))]
+        {
+            command.arg("-i");
+            command.env("SHELL", &shell);
+        }
+        command.cwd(root);
+        command.env("TERM", "xterm-256color");
+        match slave.spawn_command(command) {
+            Ok(child) => return Ok(child),
+            Err(err) => failures.push(format!("{}: {err}", shell.to_string_lossy())),
+        }
+    }
+    Err(error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!("Cannot start terminal shell: {}", failures.join("; ")),
+    ))
 }
 
 #[derive(Default)]
@@ -244,15 +350,7 @@ impl ShellState {
         let pty = native_pty_system()
             .openpty(PtySize::default())
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        let mut command = CommandBuilder::new(default_shell());
-        #[cfg(not(windows))]
-        command.arg("-i");
-        command.cwd(&self.root);
-        command.env("TERM", "xterm-256color");
-        let mut child = pty
-            .slave
-            .spawn_command(command)
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let mut child = spawn_terminal_shell(&*pty.slave, &self.root, terminal_shell_candidates())?;
         #[cfg(windows)]
         let job = match windows_job::Job::assign(
             child
@@ -283,10 +381,7 @@ impl ShellState {
         let short = id.chars().take(4).collect::<String>();
         let label = if cfg!(windows) { "CMD" } else { "Shell" };
         let session = Arc::new(Session {
-            name: format!(
-                "{label}{} [{short}]",
-                if kind == "admin" { " (Admin)" } else { "" }
-            ),
+            name: format!("{label} [{short}]"),
             id: id.clone(),
             kind,
             master: Mutex::new(pty.master),
@@ -382,19 +477,6 @@ impl ShellState {
 impl Drop for ShellState {
     fn drop(&mut self) {
         self.shutdown();
-    }
-}
-
-fn default_shell() -> std::ffi::OsString {
-    #[cfg(windows)]
-    {
-        std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into())
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var_os("SHELL")
-            .filter(|p| !p.is_empty())
-            .unwrap_or_else(|| "sh".into())
     }
 }
 
@@ -690,229 +772,70 @@ async fn shell_exec(State(state): State<AppState>, Json(data): Json<ExecRequest>
     }
 }
 
-async fn read_capped(
-    mut reader: impl AsyncRead + Unpin,
-    storage: Arc<Mutex<Vec<u8>>>,
-) -> std::io::Result<()> {
-    let mut buffer = [0; 8192];
-    loop {
-        let count = reader.read(&mut buffer).await?;
-        if count == 0 {
-            return Ok(());
-        }
-        let mut data = lock(&storage);
-        let keep = (COMMAND_OUTPUT_BYTES - data.len()).min(count);
-        data.extend_from_slice(&buffer[..keep]);
-    }
-}
-
-/// Runs one command with bounded output and a deadline, shared by module actions.
-pub async fn execute_command(
-    command: &str,
-    cwd: &Path,
-    timeout: Duration,
-) -> Result<Value, ApiError> {
-    let _slot = EXEC_SLOTS.try_acquire().map_err(|_| {
-        error(
-            StatusCode::TOO_MANY_REQUESTS,
-            "At most 8 commands can run concurrently",
-        )
-    })?;
-    if command.trim().is_empty() {
-        return Err(error(StatusCode::BAD_REQUEST, "No command"));
-    }
-    if command.len() > MAX_INPUT_BYTES {
-        return Err(error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Command exceeds 64 KiB",
-        ));
-    }
-    let mut process = tokio::process::Command::new(default_shell());
-    #[cfg(windows)]
-    {
-        process
-            .args(["/D", "/S", "/C", command])
-            .creation_flags(0x08000000);
-    }
-    #[cfg(not(windows))]
-    {
-        process.args(["-c", command]).process_group(0);
-    }
-    process
-        .current_dir(cwd)
-        .kill_on_drop(true)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    let mut child = process.spawn()?;
-    #[cfg(windows)]
-    let _job = {
-        match windows_job::Job::assign(child.raw_handle().expect("newly spawned Windows process")) {
-            Ok(job) => job,
-            Err(err) => {
-                let _ = child.kill().await;
-                let _ = child.wait().await;
-                return Err(err.into());
-            }
-        }
-    };
-    let pid = child.id();
-    let stdout = Arc::new(Mutex::new(Vec::new()));
-    let stderr = Arc::new(Mutex::new(Vec::new()));
-    let mut output_reader = tokio::spawn(read_capped(
-        child.stdout.take().expect("piped stdout"),
-        stdout.clone(),
-    ));
-    let mut error_reader = tokio::spawn(read_capped(
-        child.stderr.take().expect("piped stderr"),
-        stderr.clone(),
-    ));
-    let status = tokio::time::timeout(timeout, child.wait()).await;
-    let (returncode, timed_out) = match status {
-        Ok(status) => (status?.code().unwrap_or(-1), false),
-        Err(_) => {
-            #[cfg(windows)]
-            _job.terminate();
-            #[cfg(unix)]
-            if let Some(pid) = pid {
-                unsafe {
-                    libc::kill(-(pid as i32), libc::SIGKILL);
-                }
-            }
-            let _ = child.kill().await;
-            let _ = child.wait().await;
-            (-1, true)
-        }
-    };
-    // Background descendants may inherit stdout/stderr. Do not wait forever for
-    // those pipes once the requested command itself has completed.
-    if tokio::time::timeout(Duration::from_secs(1), async {
-        let _ = (&mut output_reader).await;
-        let _ = (&mut error_reader).await;
-    })
-    .await
-    .is_err()
-    {
-        #[cfg(windows)]
-        _job.terminate();
-        #[cfg(unix)]
-        if let Some(pid) = pid {
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGKILL);
-            }
-        }
-        output_reader.abort();
-        error_reader.abort();
-    }
-    let stdout = lock(&stdout);
-    let stderr = lock(&stderr);
-    let mut stderr_text = String::from_utf8_lossy(&stderr).into_owned();
-    if timed_out {
-        stderr_text.push_str(&format!("\nCommand timed out ({}s)", timeout.as_secs_f32()));
-    }
-    Ok(json!({
-        "stdout":String::from_utf8_lossy(&stdout), "stderr":stderr_text, "returncode":returncode,
-        "truncated":stdout.len() == COMMAND_OUTPUT_BYTES || stderr.len() == COMMAND_OUTPUT_BYTES,
-        "timed_out":timed_out,
-    }))
-}
-
-/// A native job contains every descendant of a terminal/command. Closing it
-/// terminates remaining processes, including children holding output pipes.
-#[cfg(windows)]
-mod windows_job {
-    use std::{ffi::c_void, io, ptr};
-    type Handle = *mut c_void;
-    #[repr(C)]
-    struct BasicLimits {
-        per_process_time: i64,
-        per_job_time: i64,
-        flags: u32,
-        minimum_working_set: usize,
-        maximum_working_set: usize,
-        active_process_limit: u32,
-        affinity: usize,
-        priority_class: u32,
-        scheduling_class: u32,
-    }
-    #[repr(C)]
-    struct IoCounters {
-        read_operations: u64,
-        write_operations: u64,
-        other_operations: u64,
-        read_bytes: u64,
-        write_bytes: u64,
-        other_bytes: u64,
-    }
-    #[repr(C)]
-    struct ExtendedLimits {
-        basic: BasicLimits,
-        io: IoCounters,
-        process_memory_limit: usize,
-        job_memory_limit: usize,
-        peak_process_memory: usize,
-        peak_job_memory: usize,
-    }
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
-        fn SetInformationJobObject(
-            job: Handle,
-            class: u32,
-            information: *const c_void,
-            length: u32,
-        ) -> i32;
-        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
-        fn TerminateJobObject(job: Handle, exit_code: u32) -> i32;
-        fn CloseHandle(handle: Handle) -> i32;
-    }
-    pub struct Job(Handle);
-    // The owned kernel handle is valid across threads; no borrowed buffers escape.
-    unsafe impl Send for Job {}
-    unsafe impl Sync for Job {}
-    impl Job {
-        pub fn assign(process: Handle) -> io::Result<Self> {
-            let handle = unsafe { CreateJobObjectW(ptr::null_mut(), ptr::null()) };
-            if handle.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let job = Self(handle);
-            let mut limits: ExtendedLimits = unsafe { std::mem::zeroed() };
-            limits.basic.flags = 0x0000_2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if unsafe {
-                SetInformationJobObject(
-                    handle,
-                    9,
-                    (&limits as *const ExtendedLimits).cast(),
-                    size_of::<ExtendedLimits>() as u32,
-                )
-            } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            if unsafe { AssignProcessToJobObject(handle, process) } == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(job)
-        }
-        pub fn terminate(&self) {
-            unsafe {
-                TerminateJobObject(self.0, 1);
-            }
-        }
-    }
-    impl Drop for Job {
-        fn drop(&mut self) {
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn terminal_shell_candidates_prefer_bash_over_plain_sh() {
+        assert_eq!(
+            unix_shell_candidates(Some("/bin/sh".into())),
+            vec![OsString::from("bash"), "/bin/sh".into(), "sh".into()]
+        );
+        assert_eq!(
+            unix_shell_candidates(Some("/usr/bin/fish".into())),
+            vec![OsString::from("/usr/bin/fish"), "bash".into(), "sh".into()]
+        );
+        for default in [
+            None,
+            Some(OsString::new()),
+            Some("sh".into()),
+            Some("bash".into()),
+        ] {
+            assert_eq!(
+                unix_shell_candidates(default),
+                vec![OsString::from("bash"), "sh".into()]
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_shell_spawn_falls_back_after_a_missing_default() {
+        let pty = native_pty_system().openpty(PtySize::default()).unwrap();
+        let root = std::env::current_dir().unwrap();
+        let mut child = spawn_terminal_shell(
+            &*pty.slave,
+            &root,
+            vec!["/winmng-test-missing-shell".into(), "sh".into()],
+        )
+        .unwrap();
+        assert!(child.process_id().is_some());
+        child.kill().unwrap();
+        let _ = child.wait().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn terminal_shell_spawn_reports_all_failures() {
+        let pty = native_pty_system().openpty(PtySize::default()).unwrap();
+        let result = spawn_terminal_shell(
+            &*pty.slave,
+            &std::env::current_dir().unwrap(),
+            vec![
+                "/winmng-test-missing-default".into(),
+                "/winmng-test-missing-fallback".into(),
+            ],
+        );
+        let error = match result {
+            Ok(_) => panic!("missing shells must fail"),
+            Err(error) => error,
+        };
+        assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(error.1.contains("/winmng-test-missing-default"));
+        assert!(error.1.contains("/winmng-test-missing-fallback"));
+    }
     #[tokio::test]
     async fn slow_websocket_sender_has_a_deadline() {
         struct Stalled;
@@ -1029,8 +952,16 @@ mod tests {
     fn native_pty_lifecycle_resize_and_replay() {
         let state = ShellState::new(&std::env::current_dir().unwrap());
         let session = state
-            .create("test-terminal".into(), "user".into(), true)
+            .create("test-terminal".into(), "admin".into(), true)
             .unwrap();
+        assert_eq!(
+            session.name,
+            if cfg!(windows) {
+                "CMD [test]"
+            } else {
+                "Shell [test]"
+            }
+        );
         session.resize("110;30").unwrap();
         assert_eq!(lock(&session.master).get_size().unwrap().cols, 110);
         assert!(session.resize("0;30").is_err());

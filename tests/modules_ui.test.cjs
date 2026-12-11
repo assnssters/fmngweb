@@ -1,6 +1,7 @@
+require('./source_paths.cjs').withSourceTemplates(['app_modules.html', 'app_module_detail.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
+const { sourcePath } = require('./source_paths.cjs');
 const vm = require('node:vm');
 const { test } = require('node:test');
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -8,7 +9,7 @@ const deferred = () => { let resolve, reject; const promise = new Promise((yes,n
 const response = (data,status=200) => ({ok:status>=200&&status<300,status,json:async()=>data});
 
 function environment(filename,fetcher) {
-    const html = fs.readFileSync(path.join(__dirname,'..',filename),'utf8');
+    const html = fs.readFileSync(sourcePath(filename),'utf8');
     const nodes = new Map(), listeners = new Map(), timers = new Map();
     let timerId=0;
     class Element {
@@ -191,4 +192,6 @@ test('output polling pauses outside its tab and when the page becomes hidden',as
     await env.nodes.get('module-tab-output').emit('click');await tick();
     env.context.document.hidden=true;env.listeners.get('document:visibilitychange')();
     assert.equal(Array.from(env.timers.values()).filter(timer=>timer.delay===2500).length,0);
+});
+
 });

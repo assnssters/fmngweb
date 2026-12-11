@@ -1,11 +1,11 @@
-//! Isolated, explicitly created Linux desktops. No process-wide display
+//! Isolated, explicitly created Wayland desktops. No process-wide display
 //! environment is changed, and every child belongs to an owned process group.
 use super::remote_linux::DesktopEnvironment;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     env, fs,
-    io::{Read, Write},
+    io::Read,
     os::fd::AsRawFd,
     os::unix::{ffi::OsStrExt, fs::PermissionsExt, net::UnixStream, process::CommandExt},
     path::{Path, PathBuf},
@@ -35,9 +35,9 @@ fn executable(name: &str) -> bool {
 }
 
 pub fn capabilities() -> Value {
-    json!({"create":true,"x11":executable("Xvfb") && executable("ffmpeg"),
+    json!({"create":true,
         "wayland":executable("sway") && executable("grim"),
-        "detail":"X11 requires Xvfb and ffmpeg. Wayland requires sway, grim, and a native Wayland startup command (for example foot)."})
+        "detail":"Wayland requires sway, grim, and a native Wayland startup command (for example foot)."})
 }
 
 struct Data {
@@ -141,8 +141,8 @@ impl Manager {
         width: u32,
         height: u32,
     ) -> Result<Value, String> {
-        if !matches!(kind, "x11" | "wayland") {
-            return Err("Session type must be x11 or wayland".into());
+        if kind != "wayland" {
+            return Err("Only Wayland desktop sessions can be created".into());
         }
         if startup.trim().is_empty() || startup.len() > 8192 || startup.contains('\0') {
             return Err("Startup command must contain 1–8192 bytes without NUL".into());
@@ -176,6 +176,9 @@ impl Manager {
         let runtime = env::temp_dir().join(format!("winmng-desktop-{id}"));
         let mut environment = DesktopEnvironment {
             backend: kind.into(),
+            display: None,
+            xauthority: None,
+            wayland_display: None,
             runtime_dir: Some(runtime.to_string_lossy().into_owned()),
             dimensions: Some((width, height)),
             ..Default::default()
@@ -185,28 +188,6 @@ impl Manager {
             environment.uid = Some(uid);
             environment.gid = Some(gid);
             environment.home = Some(home);
-        }
-        if kind == "x11" {
-            let display = (100..1000)
-                .find(|n| {
-                    let value = format!(":{n}");
-                    !Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
-                        && !Path::new(&format!("/tmp/.X{n}-lock")).exists()
-                        && !sessions.values().any(|s| {
-                            s.active()
-                                && s.data
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .environment
-                                    .display
-                                    .as_deref()
-                                    == Some(value.as_str())
-                        })
-                })
-                .ok_or("No unused X11 display number is available")?;
-            environment.display = Some(format!(":{display}"));
-            environment.xauthority =
-                Some(runtime.join("Xauthority").to_string_lossy().into_owned());
         }
         let session = Arc::new(Session {
             id: id.clone(),
@@ -493,35 +474,6 @@ fn prepare_dir(path: &Path) -> Result<RuntimeDir, String> {
         .map_err(|e| format!("Secure desktop runtime: {e}"))?;
     Ok(guard)
 }
-fn xauthority(path: &Path, display: &str) -> Result<(), String> {
-    let mut record = Vec::new();
-    record.extend_from_slice(&65535u16.to_be_bytes()); // FamilyWild: local/private display only.
-    let cookie = crate::random_id();
-    let cookie: Vec<u8> = cookie
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .take(16)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap_or("00"), 16).unwrap_or(0))
-        .collect();
-    for field in [
-        b"".as_slice(),
-        display.trim_start_matches(':').as_bytes(),
-        b"MIT-MAGIC-COOKIE-1".as_slice(),
-        cookie.as_slice(),
-    ] {
-        record.extend_from_slice(&(field.len() as u16).to_be_bytes());
-        record.extend_from_slice(field);
-    }
-    let mut options = fs::OpenOptions::new();
-    use std::os::unix::fs::OpenOptionsExt;
-    options.write(true).create_new(true).mode(0o600);
-    options
-        .open(path)
-        .and_then(|mut f| f.write_all(&record))
-        .map_err(|e| format!("Write X11 authentication: {e}"))
-}
 fn apply_environment(command: &mut Command, environment: &DesktopEnvironment) {
     command
         .env_remove("DISPLAY")
@@ -619,12 +571,7 @@ fn run_session(session: Arc<Session>, startup: String, runtime: PathBuf) {
     }
 }
 fn run_session_inner(session: &Arc<Session>, startup: &str, runtime: &Path) -> Result<(), String> {
-    let required = if session.kind == "x11" {
-        ["Xvfb", "ffmpeg"]
-    } else {
-        ["sway", "grim"]
-    };
-    for program in required {
+    for program in ["sway", "grim"] {
         if !executable(program) {
             return Err(format!(
                 "{program} is required to create and capture a {} session",
@@ -639,52 +586,23 @@ fn run_session_inner(session: &Arc<Session>, startup: &str, runtime: &Path) -> R
         .unwrap_or_else(|e| e.into_inner())
         .environment
         .clone();
-    let mut command;
-    if session.kind == "x11" {
-        let display = environment
-            .display
-            .as_deref()
-            .ok_or("Missing X11 display")?;
-        let auth = environment
-            .xauthority
-            .as_deref()
-            .ok_or("Missing X11 authentication path")?;
-        xauthority(Path::new(auth), display)?;
-        if let (Some(uid), Some(gid)) = (environment.uid, environment.gid) {
-            chown_path(Path::new(auth), uid, gid)?;
-        }
-        command = Command::new("Xvfb");
-        command.args([
-            display,
-            "-screen",
-            "0",
-            &format!("{}x{}x24", session.width, session.height),
-            "-nolisten",
-            "tcp",
-            "-noreset",
-            "-auth",
-            auth,
-        ]);
-        session.log(format!("Creating X11 desktop {display}"));
-    } else {
-        let config = runtime.join("sway.conf");
-        fs::write(
-            &config,
-            format!(
-                "xwayland disable\noutput * resolution {}x{}\nseat seat0 fallback true\n",
-                session.width, session.height
-            ),
-        )
-        .map_err(|e| format!("Write headless Wayland configuration: {e}"))?;
-        command = Command::new("sway");
-        command.args(["--unsupported-gpu", "-c"]).arg(config);
-        command
-            .env("WLR_BACKENDS", "headless")
-            .env("WLR_HEADLESS_OUTPUTS", "1")
-            .env("WLR_LIBINPUT_NO_DEVICES", "1")
-            .env("WLR_RENDERER", "pixman");
-        session.log("Creating headless Wayland desktop (sway/wlroots; grim screencopy)");
-    }
+    let config = runtime.join("sway.conf");
+    fs::write(
+        &config,
+        format!(
+            "xwayland disable\noutput * resolution {}x{}\nseat seat0 fallback true\n",
+            session.width, session.height
+        ),
+    )
+    .map_err(|e| format!("Write headless Wayland configuration: {e}"))?;
+    let mut command = Command::new("sway");
+    command.args(["--unsupported-gpu", "-c"]).arg(config);
+    command
+        .env("WLR_BACKENDS", "headless")
+        .env("WLR_HEADLESS_OUTPUTS", "1")
+        .env("WLR_LIBINPUT_NO_DEVICES", "1")
+        .env("WLR_RENDERER", "pixman");
+    session.log("Creating headless Wayland desktop (sway/wlroots; grim screencopy)");
     if let Some(uid) = environment.uid {
         session.log(format!(
             "Running desktop and startup as unprivileged uid {uid}"
@@ -692,15 +610,7 @@ fn run_session_inner(session: &Arc<Session>, startup: &str, runtime: &Path) -> R
         chown_runtime(runtime, &environment)?;
     }
     apply_environment(&mut command, &environment);
-    let mut server = Process::start(
-        command,
-        session,
-        if session.kind == "x11" {
-            "Xvfb"
-        } else {
-            "sway"
-        },
-    )?;
+    let mut server = Process::start(command, session, "sway")?;
     let until = Instant::now() + Duration::from_secs(7);
     loop {
         if session.stop.load(Ordering::Acquire) || super::STOPPING.load(Ordering::Acquire) {
@@ -709,28 +619,19 @@ fn run_session_inner(session: &Arc<Session>, startup: &str, runtime: &Path) -> R
         if let Some(status) = server.exited()? {
             return Err(format!("Desktop server exited before startup ({status})"));
         }
-        let ready = if session.kind == "x11" {
-            let display = environment
-                .display
-                .as_deref()
-                .unwrap_or(":0")
-                .trim_start_matches(':');
-            socket_ready(Path::new(&format!("/tmp/.X11-unix/X{display}")))
-        } else {
-            let socket = fs::read_dir(runtime).ok().and_then(|entries| {
+        let socket =
+            fs::read_dir(runtime).ok().and_then(|entries| {
                 entries.filter_map(Result::ok).find(|entry| {
                     entry.file_name().to_str().is_some_and(|name| {
                         name.starts_with("wayland-") && !name.ends_with(".lock")
                     }) && socket_ready(&entry.path())
                 })
             });
-            if let Some(socket) = socket {
-                environment.wayland_display =
-                    Some(socket.file_name().to_string_lossy().into_owned());
-                true
-            } else {
-                false
-            }
+        let ready = if let Some(socket) = socket {
+            environment.wayland_display = Some(socket.file_name().to_string_lossy().into_owned());
+            true
+        } else {
+            false
         };
         if ready {
             break;
@@ -781,7 +682,7 @@ fn run_session_inner(session: &Arc<Session>, startup: &str, runtime: &Path) -> R
             }
             if !startup.alive() {
                 if began.elapsed() < Duration::from_millis(500) {
-                    return Err("xstartup exited before the desktop became ready; keep the desktop command running (for example exec xterm)".into());
+                    return Err("xstartup exited before the desktop became ready; keep the desktop command running (for example exec foot)".into());
                 }
                 session.log("xstartup finished; stopped created desktop");
                 return Ok(());
@@ -805,5 +706,19 @@ fn run_session_inner(session: &Arc<Session>, startup: &str, runtime: &Path) -> R
             }
         }
         thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removed_x11_creation_cannot_allocate_a_session() {
+        let manager = Manager::new();
+        let error = manager.start("x11", "exec xterm", 640, 480).unwrap_err();
+        assert!(error.contains("Only Wayland"));
+        assert!(manager.list().is_empty());
+        assert!(capabilities().get("x11").is_none());
     }
 }
