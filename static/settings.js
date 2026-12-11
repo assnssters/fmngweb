@@ -6,7 +6,7 @@
         language: 'en', terminalFontSize: 14
     });
     const remoteDefaults = Object.freeze({
-        backend: 'auto', default_xstartup: 'foot', fps: 25, quality: 70, scale: 0.7, allow_input: false
+        backend: 'auto', fps: 25, quality: 70, scale: 0.7, allow_input: false
     });
     const listeners = new Set();
     const originalText = new WeakMap();
@@ -25,9 +25,6 @@
             'settings.fps': 'Khung hình / giây',
             'settings.quality': 'Chất lượng JPEG', 'settings.scale': 'Tỷ lệ màn hình',
             'settings.allowInput': 'Cho phép bàn phím và chuột từ xa',
-            'settings.remoteHint': 'Đặt lệnh khởi động mặc định tại đây. Tạo phiên Wayland trong Cài đặt ngay trong tab Điều khiển từ xa.',
-            'settings.defaultXstartup': 'Lệnh khởi động mặc định',
-            'settings.xstartupHint': 'Chạy trong phiên màn hình mới tạo; được lưu vào config.json của máy này.',
             'settings.serverTransport': 'Kết nối HTTP / HTTPS',
             'settings.transportHint': 'Lưu cấu hình máy này. Khởi động lại WinMNG để áp dụng; đường dẫn tương đối nằm trong thư mục dữ liệu.',
             'settings.protocol': 'Giao thức',
@@ -71,7 +68,6 @@
         };
         return {
             backend: ['auto', 'x11', 'wayland', 'gpu', 'windows'].includes(value.backend) ? value.backend : remoteDefaults.backend,
-            default_xstartup: typeof value.default_xstartup === 'string' && value.default_xstartup.trim() && !value.default_xstartup.includes('\0') ? value.default_xstartup : remoteDefaults.default_xstartup,
             fps: number(value.fps, remoteDefaults.fps, 1, 60, true),
             quality: number(value.quality, remoteDefaults.quality, 10, 100, true),
             scale: number(value.scale, remoteDefaults.scale, 0.1, 1, false),

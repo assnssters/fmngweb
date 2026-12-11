@@ -109,7 +109,6 @@ function keyboardController({ coarse = true, withViewport = true } = {}) {
         focus(options) { this.focusCalls++; this.focusOptions = options; document.activeElement = this; },
         blur() { this.blurCalls++; if (document.activeElement === this) { document.activeElement = null; this.fire('blur'); } }
     });
-    input.setAttribute('readonly', 'readonly');
     const button = target(), viewport = Object.assign(target(), { width: 390, height: 844, scale: 1 });
     const virtualKeyboard = Object.assign(target(), { boundingRect: { height: 0 }, show() { shows++; } });
     const window = { innerWidth: 390, innerHeight: 844, visualViewport: withViewport ? viewport : undefined, matchMedia: () => ({ matches: coarse }) };
@@ -128,8 +127,8 @@ function keyboardController({ coarse = true, withViewport = true } = {}) {
     };
 }
 
-test('keyboard button focuses editable input within its gesture and toggles off once', () => {
-    const { controller, input, button, document, shows } = keyboardController();
+test('desktop keyboard button focuses editable input within its gesture and toggles off once', () => {
+    const { controller, input, button, document, shows } = keyboardController({ coarse: false });
     button.fire('click');
     assert.equal(controller.isOpen(), true);
     assert.equal(document.activeElement, input);
@@ -140,7 +139,7 @@ test('keyboard button focuses editable input within its gesture and toggles off 
     button.fire('click');
     assert.equal(controller.isOpen(), false);
     assert.equal(document.activeElement, null);
-    assert.equal(input.attributes.readonly, 'readonly');
+    assert.equal(input.attributes.readonly, undefined, 'blurring never changes the IME target to readonly');
     assert.equal(button.attributes['aria-pressed'], 'false');
 });
 
@@ -163,6 +162,40 @@ test('retrying a keyboard that did not appear refocuses instead of toggling clos
     assert.equal(controller.isOpen(), true);
     assert.equal(input.focusCalls, 2);
     assert.equal(input.inputMode, 'text');
+});
+
+test('touch release opens keyboard without requiring a compatibility click and ignores its duplicate click', () => {
+    const { controller, input, button, document, resize } = keyboardController();
+    button.fire('pointerdown', { pointerId: 3, pointerType: 'touch', isPrimary: true });
+    assert.equal(input.focusCalls, 0, 'touch pointerdown has no transient activation');
+    button.fire('pointerup', { pointerId: 3, pointerType: 'touch' });
+    assert.equal(document.activeElement, input);
+    assert.equal(controller.isOpen(), true);
+    button.fire('click');
+    assert.equal(input.focusCalls, 1, 'compatibility click does not focus or toggle a second time');
+    resize(500);
+    button.fire('pointerdown', { pointerId: 4, pointerType: 'touch', isPrimary: true });
+    button.fire('pointerup', { pointerId: 4, pointerType: 'touch' });
+    button.fire('click');
+    assert.equal(controller.isOpen(), false, 'a confirmed keyboard closes exactly once on the next tap');
+    assert.equal(document.activeElement, null);
+});
+
+test('quick retry refocuses an unconfirmed touch keyboard and cancelled gestures never open it', () => {
+    const { controller, input, button, advance } = keyboardController();
+    button.fire('pointerdown', { pointerId: 1, pointerType: 'touch' });
+    button.fire('pointercancel');
+    button.fire('pointerup', { pointerId: 1, pointerType: 'touch' });
+    assert.equal(input.focusCalls, 0);
+    for (let id = 2; id <= 3; id++) {
+        button.fire('pointerdown', { pointerId: id, pointerType: 'touch' });
+        button.fire('pointerup', { pointerId: id, pointerType: 'touch' });
+        button.fire('click');
+        advance(100);
+    }
+    assert.equal(input.focusCalls, 2);
+    assert.equal(controller.isOpen(), true, 'retry before 750ms still asks the OS to show its keyboard');
+    assert.equal(input.attributes.readonly, undefined);
 });
 
 test('blur clears keyboard state and rotation does not dismiss a requested IME', () => {

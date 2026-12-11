@@ -121,11 +121,27 @@ async function main() {
         await until(() => evaluate('typeof startWebSocketRDP==="function" && document.getElementById("loading-txt").textContent.includes("No displays")'), 'remote page without a display');
         await pause(1700);
         assert.ok(!failedRequests.some(request => request.includes('/api/clipboard')), `clipboard error spam: ${failedRequests}`);
-        const creation = await evaluate(`(async()=>{const response=await fetch('/api/rdp/capabilities');if(!response.ok)throw new Error(await response.text());return (await response.json()).sessions;})()`);
-        assert.ok(!Object.hasOwn(creation || {}, 'x11'), 'removed X11 creation is not advertised through relay');
+        const capabilities = await evaluate(`(async()=>{const response=await fetch('/api/rdp/capabilities');if(!response.ok)throw new Error(await response.text());return await response.json();})()`);
+        assert.ok(!Object.hasOwn(capabilities, 'sessions'), 'virtual desktop creation is not advertised through relay');
+        const browserCookies = await call('Network.getCookies', { urls: [base + prefix + '/monitor'] });
+        const cookie = browserCookies.cookies.map(item => `${item.name}=${item.value}`).join('; ');
+        for (const type of ['x11', 'wayland', 'other']) {
+            const removed = await fetch(base + prefix + '/api/rdp/sessions', {
+                method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+                body: JSON.stringify({ type, startup: 'exec unavailable-desktop' })
+            });
+            assert.equal(removed.status, 404, `${type} creation route is absent through relay`);
+        }
+        for (const [method, route] of [
+            ['GET', '/api/rdp/sessions'], ['GET', '/api/rdp/sessions/removed'],
+            ['DELETE', '/api/rdp/sessions/removed'], ['PUT', '/api/rdp/sessions/removed']
+        ]) {
+            const removed = await fetch(base + prefix + route, { method, headers: { cookie } });
+            assert.equal(removed.status, 404, `${method} ${route} is absent through relay`);
+        }
         assert.deepEqual(errors, [], 'no JavaScript errors in relay/login/dashboard/settings/remote');
         assert.deepEqual(failedRequests.filter(request => !request.endsWith('/favicon.ico')), [], 'assets and API routes resolve behind relay prefix');
-        console.log('Relay browser smoke passed: web Connect, outbound-only login, embedded assets, metrics WebSocket, HTTPS settings, remote discovery without clipboard errors and removed X11 creation.');
+        console.log('Relay browser smoke passed: web Connect, outbound-only login, embedded assets, metrics WebSocket, HTTPS settings, remote discovery without clipboard errors and absent virtual desktop creation routes.');
     } catch (error) {
         if (evaluateBrowser) {
             console.error(await evaluateBrowser('({url:location.href,title:document.title,text:document.body?.innerText.slice(0,2500),scripts:[...document.scripts].map(x=>x.src),settings:!!window.WinMNGSettings})').catch(() => 'Browser unavailable'));

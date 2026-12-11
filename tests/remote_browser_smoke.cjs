@@ -119,7 +119,7 @@ async function main() {
         // Settings and monitor discovery finish asynchronously after the page
         // script exists. Wait for the intercepted empty monitor list to reach
         // its idle state before replacing that overlay with our canvas fixture.
-        await until(() => evaluate('rdpSwitchToken > 0 && !rdpRunning && document.getElementById("loading-txt").textContent === remoteText("No displays available. Start a desktop on this machine or create a Wayland session in settings.")'), 'isolated monitor discovery settled');
+        await until(() => evaluate('rdpSwitchToken > 0 && !rdpRunning && document.getElementById("loading-txt").textContent === remoteText("No displays available. Start a desktop on this machine.")'), 'isolated monitor discovery settled');
         await evaluate(`(() => {
             canvas.width=1600;canvas.height=900;
             ctx.fillStyle='#182438';ctx.fillRect(0,0,1600,900);

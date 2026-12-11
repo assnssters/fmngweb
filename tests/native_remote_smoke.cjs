@@ -379,11 +379,11 @@ async function main() {
         assert.equal(capabilities.input_ws, true); assert.equal(capabilities.frame_ack, true);
         await until(() => desktop.messages.some(message => message.opcode === 2), 'actual X11 desktop frame');
         mark = events.length;
-        desktop.send({ type: 'input', id: 1, data: { action: 'text', text: typed, monitor: 1, session_id: null, desktop_session: null } });
+        desktop.send({ type: 'input', id: 1, data: { action: 'text', text: typed, monitor: 1, session_id: null } });
         const acknowledged = await until(() => socketJson().find(message => message.type === 'input_ack' && message.id === 1), 'WebSocket Unicode input acknowledgement');
         assert.equal(acknowledged.ok, true, JSON.stringify(acknowledged));
         await until(() => events.slice(mark).filter(event => event.kind === 'key').map(event => Buffer.from(event.hex, 'hex').toString()).join('') === typed, 'WebSocket Unicode reaches actual X client');
-        desktop.send({ type: 'input', id: 2, data: { action: 'mousemove', x_percent: .8, y_percent: .2, monitor: 1, session_id: null, desktop_session: null } });
+        desktop.send({ type: 'input', id: 2, data: { action: 'mousemove', x_percent: .8, y_percent: .2, monitor: 1, session_id: null } });
         await until(() => socketJson().some(message => message.type === 'input_ack' && message.id === 2 && message.ok), 'WebSocket pointer input acknowledgement');
         await pause(250);
         assert.equal(desktop.messages.filter(message => message.opcode === 2).length, 1, 'frame delivery waits for browser decode acknowledgement');
@@ -436,11 +436,11 @@ async function main() {
         }
         assert.equal(control.messages.filter(message => message.opcode === 2).length, 0, 'control connection carries no video frames');
         desktop.send({ type: 'frame_ack' });
-        desktop.send({ type: 'input', id: 3, data: { action: 'text', text: 'wrong target', desktop_session: 'unavailable' } });
+        desktop.send({ type: 'input', id: 3, data: { action: 'text', text: 'wrong target', monitor: 2 } });
         const rejected = await until(() => socketJson().find(message => message.type === 'input_ack' && message.id === 3), 'mismatched desktop rejected');
         assert.equal(rejected.ok, false); assert.equal(rejected.status, 409);
         mark = events.length;
-        desktop.send({ type: 'input', id: 4, data: { action: 'mousedown', button: 'left', x_percent: .4, y_percent: .3, monitor: 1, desktop_session: null } });
+        desktop.send({ type: 'input', id: 4, data: { action: 'mousedown', button: 'left', x_percent: .4, y_percent: .3, monitor: 1 } });
         await until(() => socketJson().some(message => message.type === 'input_ack' && message.id === 4 && message.ok), 'held button acknowledged');
         await until(() => events.slice(mark).some(event => event.kind === 'button' && event.down), 'held button reaches X client');
         desktop.socket.destroy(); desktop = null;
@@ -507,17 +507,24 @@ async function main() {
         assert.ok(!blockedVideo.messages.some(message => message.opcode === 8), 'video recovered without reconnecting');
         blockedVideo.socket.destroy(); blockedVideo = null;
         control.socket.destroy(); control = null;
-        const rejectedCreation = await fetch(base + '/api/rdp/sessions', {
-            method: 'POST', headers: { cookie, 'content-type': 'application/json' },
-            body: JSON.stringify({ type: 'x11', startup: 'exec xmessage test', width: 640, height: 480 })
-        });
-        assert.equal(rejectedCreation.status, 400, 'creating a new X11 desktop is removed');
-        assert.match((await rejectedCreation.json()).error, /Only Wayland/);
-        assert.deepEqual(await request('/api/rdp/sessions'), [], 'rejected X11 creation retains no session');
-        assert.ok(!Object.hasOwn((await request('/api/rdp/capabilities')).sessions, 'x11'), 'X11 creation is not advertised');
+        for (const type of ['x11', 'wayland', 'other']) {
+            const removed = await fetch(base + '/api/rdp/sessions', {
+                method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+                body: JSON.stringify({ type, startup: 'exec unavailable-desktop', width: 640, height: 480 })
+            });
+            assert.equal(removed.status, 404, `${type} desktop creation route is absent`);
+        }
+        for (const [method, route] of [
+            ['GET', '/api/rdp/sessions'], ['GET', '/api/rdp/sessions/removed'],
+            ['DELETE', '/api/rdp/sessions/removed'], ['PUT', '/api/rdp/sessions/removed']
+        ]) {
+            const removed = await fetch(base + route, { method, headers: { cookie } });
+            assert.equal(removed.status, 404, `${method} ${route} is absent`);
+        }
+        assert.ok(!Object.hasOwn(await request('/api/rdp/capabilities'), 'sessions'), 'virtual desktop creation is not advertised');
         assert.equal(await fs.readFile(trace, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }), '', 'no xdotool or xclip invocation');
         assert.doesNotMatch(serverOutput, /xdotool timed out|xclip is required|panicked/);
-        console.log(`Native X11 smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}: click/key/Unicode over HTTP/WS, independent control at ~1 FPS ${JSON.stringify(slowFrames)}, actual TCP video blocked ${Math.round(blockedMs)} ms/${blockedSendBytes} queued bytes with input ${JSON.stringify(blockedInputTimes)} ms and same-socket fresh recovery, disconnect release, clipboard both directions, existing-display capture and removed X11 creation; input p95 ${p95.toFixed(1)} ms (${timings.length} samples), fresh frame ${resumedMs.toFixed(1)} ms.`);
+        console.log(`Native X11 smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}: click/key/Unicode over HTTP/WS, independent control at ~1 FPS ${JSON.stringify(slowFrames)}, actual TCP video blocked ${Math.round(blockedMs)} ms/${blockedSendBytes} queued bytes with input ${JSON.stringify(blockedInputTimes)} ms and same-socket fresh recovery, disconnect release, clipboard both directions, existing-display capture and absent virtual desktop creation routes; input p95 ${p95.toFixed(1)} ms (${timings.length} samples), fresh frame ${resumedMs.toFixed(1)} ms.`);
     } catch (error) {
         const recent = events.slice(-12).map(event => ({ ...event, ...(event.hex ? { hex: event.hex.slice(0, 128) } : {}) }));
         const video = blockedVideo ? {

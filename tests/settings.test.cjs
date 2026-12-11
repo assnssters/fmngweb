@@ -71,9 +71,6 @@ test('saved terminal touch and scrollback overrides cannot disable fixed behavio
     assert.deepEqual(JSON.parse(JSON.stringify(api.get())), { language: 'vi', terminalFontSize: 18 });
     api.set({ terminalScrollback: 1000000, terminalTouchMouse: false });
     assert.deepEqual(JSON.parse(stored.get('winmng.settings')), { language: 'vi', terminalFontSize: 18 });
-    assert.equal(api.getRemoteDesktop().default_xstartup, 'foot');
-    api.setRemoteDesktop({ default_xstartup: 'my-existing-command' });
-    assert.equal(api.getRemoteDesktop().default_xstartup, 'my-existing-command');
 });
 
 test('live subscriptions and cross-tab updates deliver independent settings objects', () => {
@@ -157,10 +154,29 @@ test('capture backend survives API loading, saving and browser reload without un
     assert.deepEqual(JSON.parse(requests[1].options.body), { backend: 'gpu' });
     const restarted = environment(Object.fromEntries(stored));
     assert.equal(restarted.api.getRemoteDesktop().backend, 'gpu');
-    assert.equal(restarted.api.getRemoteDesktop().default_xstartup, 'my-wayland-command');
+    assert.equal(restarted.api.getRemoteDesktop().default_xstartup, undefined);
     for (const backend of ['auto', 'x11', 'wayland', 'gpu', 'windows']) {
         assert.equal(api.setRemoteDesktop({ backend }).backend, backend);
     }
     assert.equal(api.setRemoteDesktop({ backend: 'unsupported' }).backend, 'auto');
     assert.equal(api.setRemoteDesktop({ backend: null }).backend, 'auto');
+});
+
+test('obsolete virtual desktop startup values never enter capture settings API patches', async () => {
+    const saved = { backend: 'wayland', default_xstartup: 'keep-user-configuration-on-server',
+        fps: 30, quality: 80, scale: 0.8, allow_input: true };
+    const { api, window, stored } = environment({ 'winmng.remoteDesktop': JSON.stringify(saved) });
+    assert.equal(api.getRemoteDesktop().backend, 'wayland', 'existing Wayland capture remains available');
+    assert.equal(api.getRemoteDesktop().default_xstartup, undefined);
+    const requests = [];
+    window.fetch = async (url, options) => {
+        requests.push({ url, options });
+        return { ok: true, json: async () => ({ ...saved, backend: 'x11' }) };
+    };
+    const loaded = await api.loadRemoteDesktop();
+    assert.equal(loaded.backend, 'x11');
+    assert.equal(loaded.default_xstartup, undefined, 'legacy server fields are ignored by the client');
+    await api.saveRemoteDesktop({ backend: 'gpu', default_xstartup: 'do-not-send' });
+    assert.deepEqual(JSON.parse(requests[1].options.body), { backend: 'gpu' }, 'capture update cannot rewrite legacy startup config');
+    assert.equal(JSON.parse(stored.get('winmng.remoteDesktop')).default_xstartup, undefined);
 });

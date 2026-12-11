@@ -483,3 +483,37 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   mục dữ liệu tạm, HTTP login/CSS 200 và hash process trùng `./winmng`.
   Không thay đổi dữ liệu thật. Chưa kiểm chứng thiết bị Android, runtime
   Windows/ARM64 hoặc tạo Wayland thực tế (máy thiếu sway/grim/foot).
+
+## Sửa mở bàn phím Remote, thu nhỏ phím và bỏ tạo màn hình ảo — 2026-12-11
+
+- Tiếp tục thay đổi đang dở của session trước. `monitor.html`: giữ textarea
+  nhận IME luôn editable; focus ngay trong thao tác nhả touch/pen có user
+  activation và chặn click tương thích để không bật/tắt hai lần. Khi bàn
+  phím chưa xuất hiện, chạm lại sẽ thử focus lại; giữ xử lý đóng bằng Android
+  Back, blur, xoay/zoom và đường click cho chuột/accessibility.
+- Hai hàng phím dưới trở về chiều cao 30 px, font 11 px và nút gọn; giữ hàng
+  điều khiển trên, Up ngay trên Down, khoảng cách hai cạnh 12 px, trạng thái
+  Ctrl/Alt/Shift và nhấn giữ phím điều hướng.
+- `src/features/monitor/{backend,remote_linux}.rs`, `src/config.rs`: xoá
+  hoàn toàn manager tạo desktop, `remote_session.rs`, API session, metadata
+  desktop ảo và lệnh startup. Bỏ UI tạo phiên/log/startup khỏi Remote và
+  Settings, đồng bộ `static/settings.js`, README và test. Capture/input/
+  clipboard desktop X11/Wayland có sẵn và Windows session vẫn hoạt động.
+  Trường cấu hình startup/extension cũ được giữ nguyên khi tải hoặc cập nhật
+  `config.json`; cấu hình mặc định và API mới không còn trường startup.
+- Kiểm chứng cục bộ: fmt, Clippy `-D warnings`, **113 test Rust** và **147
+  test Node** đạt. Chromium từ MiniJinja thật kiểm tra trusted touch release
+  và click chuột, tiếng Việt/emoji ngay khi không có display, giữ focus sau
+  lỗi capture, một toggle mỗi chạm, phím gọn, modifier/nhấn giữ và viewport.
+- Build release Linux x64 musl thành công; ELF static PIE stripped
+  **10.619.368 byte**, không có interpreter hoặc thư viện `NEEDED`, chép ra
+  `./winmng` ngoài Git. Standalone, Chromium mobile tổng thể, Remote Chromium,
+  HTTPS và relay browser smoke đạt bằng chính binary mới; API tạo X11/
+  Wayland và quản lý session đều trả 404, capabilities không quảng bá sessions.
+  Native X11 trực tiếp và qua outbound relay đạt capture/input/Unicode/
+  clipboard, nhả nút khi ngắt và điều khiển khi video TCP nghẽn hơn 6 giây.
+- Đã khởi động lại bản kiểm tra tại `http://127.0.0.1:8767` bằng cùng thư
+  mục dữ liệu tạm; login/CSS/settings JS trả HTTP 200, hash process trùng
+  binary release và `./winmng`. Không thay đổi dữ liệu/cấu hình thật. Chưa
+  kiểm chứng bàn phím Android trên thiết bị thật, runtime Windows/ARM64 hoặc
+  CI đa target trong lượt này.

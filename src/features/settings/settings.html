@@ -36,16 +36,6 @@
 Hello, terminal!</div>
     </section>
     {% endif %}
-    {% if builtin_enabled('monitor') %}
-    <section class="settings-card" aria-labelledby="settings-remote-title">
-        <h2 id="settings-remote-title" data-i18n="settings.remoteDesktop">Remote desktop</h2>
-        <p class="settings-description" data-i18n="settings.remoteHint">Set the default startup command here. Create Wayland sessions from Settings inside the Remote desktop tab.</p>
-        <div class="settings-row">
-            <label for="settings-rdp-xstartup"><span data-i18n="settings.defaultXstartup">Default startup command</span><small data-i18n="settings.xstartupHint">Runs in newly created desktop sessions; saved in this agent's config.json.</small></label>
-            <textarea id="settings-rdp-xstartup" rows="3" maxlength="8192" spellcheck="false" autocapitalize="off" autocomplete="off">foot</textarea>
-        </div>
-    </section>
-    {% endif %}
     <section class="settings-card" aria-labelledby="settings-transport-title">
         <h2 id="settings-transport-title" data-i18n="settings.serverTransport">HTTP / HTTPS connection</h2>
         <p class="settings-description" data-i18n="settings.transportHint">Save this machine's server configuration. Restart WinMNG to apply; relative paths use the data directory.</p>
@@ -81,7 +71,6 @@ Hello, terminal!</div>
     const fontValue = document.getElementById('settings-terminal-font-value');
     const preview = document.getElementById('settings-terminal-preview');
     const status = document.getElementById('settings-save-status');
-    const xstartup = document.getElementById('settings-rdp-xstartup');
     const protocol = document.getElementById('settings-server-protocol');
     const cert = document.getElementById('settings-server-cert');
     const key = document.getElementById('settings-server-key');
@@ -115,20 +104,6 @@ Hello, terminal!</div>
     function saved() {
         status.textContent = preferences.t('settings.saved', 'Preferences saved.');
     }
-    function renderRemote(value) {
-        if (xstartup) xstartup.value = value.default_xstartup;
-    }
-    xstartup?.addEventListener('change', async () => {
-        xstartup.disabled = true;
-        try {
-            renderRemote(await preferences.saveRemoteDesktop({ default_xstartup: xstartup.value }));
-            saved();
-        } catch (error) {
-            status.textContent = error.message || preferences.t('settings.saveFailed', 'Could not save preferences.');
-        } finally {
-            xstartup.disabled = false;
-        }
-    });
     language.addEventListener('change', () => { preferences.set({ language: language.value }); saved(); });
     theme.addEventListener('change', () => { preferences.setTheme(theme.value); saved(); });
     font?.addEventListener('input', () => { preferences.set({ terminalFontSize: font.value }); saved(); });
@@ -136,8 +111,6 @@ Hello, terminal!</div>
     preferences.subscribe(render);
     window.addEventListener('winmng:theme', () => { theme.value = preferences.getTheme(); });
     render(preferences.get());
-    renderRemote(preferences.getRemoteDesktop());
-    if (xstartup) preferences.loadRemoteDesktop().then(renderRemote).catch(error => { status.textContent = error.message; });
     preferences.loadServerSettings().then(value => { renderServer(value); serverSave.disabled = false; }).catch(error => { serverStatus.textContent = error.message; });
 })();
 </script>

@@ -36,28 +36,10 @@ window.WinMNGSettings?.registerTranslations({
         "Connection is slow. Wait before typing again.": "Kết nối chậm. Hãy chờ trước khi nhập tiếp.",
         "Capture backend": "Bộ capture",
         "Allow remote keyboard and mouse": "Cho phép bàn phím và chuột từ xa",
-        "New Wayland session": "Tạo phiên Wayland mới",
-        "Startup command": "Lệnh khởi động",
-        "Create session": "Tạo phiên",
-        "Open log": "Mở log",
-        "Startup log": "Log khởi động",
-        "Copy all": "Sao chép tất cả",
         "Close": "Đóng",
-        "Last 90 lines · live": "90 dòng gần nhất · trực tiếp",
-        "Only sessions created here have a startup log.": "Chỉ phiên tạo tại đây có log khởi động.",
-        "Creating session…": "Đang tạo phiên…",
-        "Startup failed": "Khởi động thất bại",
-        "Log copied.": "Đã sao chép log.",
-        "Copy failed. Select and copy the log text.": "Không sao chép được. Hãy chọn và sao chép nội dung log.",
-        "No displays available. Start a desktop on this machine or create a Wayland session in settings.": "Chưa có màn hình. Hãy mở desktop trên máy này hoặc tạo phiên Wayland trong cài đặt.",
-        "Session running": "Phiên đang chạy",
-        "Session stopped": "Phiên đã dừng",
-        "Could not load desktop sessions.": "Không tải được các phiên màn hình.",
-        "Could not create desktop session.": "Không tạo được phiên màn hình.",
-        "Saved.": "Đã lưu.",
-        "Startup command is required.": "Cần nhập lệnh khởi động.",
-        "Startup command exceeds 8192 bytes.": "Lệnh khởi động vượt quá 8192 byte.",
-        "Session created, but its status is unavailable.": "Đã tạo phiên nhưng không tải được trạng thái."
+        "No displays available. Start a desktop on this machine.": "Chưa có màn hình. Hãy mở desktop trên máy này.",
+        "Could not load displays.": "Không tải được danh sách màn hình.",
+        "Saved.": "Đã lưu."
     }
 });
 </script>
@@ -168,12 +150,12 @@ window.WinMNGSettings?.registerTranslations({
     #view-controls-btn { font-size: 13.75px !important; }
     #remote-view-controls {
         position: absolute;
-        bottom: calc(var(--remote-controls-height, 130px) + 4px);
+        bottom: calc(var(--remote-controls-height, 115px) + 4px);
         right: 12px;
         z-index: 102;
         box-sizing: border-box;
         width: min(260px, calc(100% - 24px));
-        max-height: calc(100% - var(--remote-controls-height, 130px) - 8px);
+        max-height: calc(100% - var(--remote-controls-height, 115px) - 8px);
         overflow: auto;
         padding: 12px;
         border: 1px solid var(--card-border);
@@ -195,7 +177,6 @@ window.WinMNGSettings?.registerTranslations({
     .remote-zoom-buttons button { flex: 1; min-height: 36px; touch-action: manipulation; }
 
     #rdp-settings-modal,
-    #rdp-log-modal,
     #tutorial-modal {
         position: fixed;
         inset: 0;
@@ -280,22 +261,6 @@ window.WinMNGSettings?.registerTranslations({
         cursor: default;
     }
 
-    #rdp-log-modal { z-index: 1201; }
-    #rdp-startup-log {
-        box-sizing: border-box;
-        width: 100%;
-        height: min(260px, 45dvh);
-        overflow: auto;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-        background: var(--bg-color);
-        border: 1px solid var(--card-border);
-        border-radius: 4px;
-        padding: 10px;
-        font-size: 12px;
-        user-select: text;
-    }
-
     #screen-canvas {
         display: block;
         max-width: none !important;
@@ -305,8 +270,8 @@ window.WinMNGSettings?.registerTranslations({
 
     #remote-keybar {
         display: grid;
-        grid-template-columns: repeat(8, minmax(42px, 1fr));
-        grid-template-rows: repeat(2, 37.5px);
+        grid-template-columns: repeat(8, minmax(max-content, 1fr));
+        grid-template-rows: repeat(2, 30px);
         align-items: center;
         gap: 4px;
         overflow-x: auto;
@@ -318,14 +283,14 @@ window.WinMNGSettings?.registerTranslations({
     #remote-keybar[hidden] { display: none; }
 
     .remote-key {
-        min-width: 42px;
-        height: 37.5px;
-        padding: 3.75px 2px;
+        min-width: 28px;
+        height: 30px;
+        padding: 3px 5px;
         border: 1px solid var(--card-border);
         border-radius: 4px;
         background: var(--bg-color);
         color: var(--text-color);
-        font: 600 12.5px/1 system-ui, sans-serif;
+        font: 600 11px/1 system-ui, sans-serif;
         touch-action: pan-x;
         user-select: none;
         -webkit-user-select: none;
@@ -373,7 +338,7 @@ window.WinMNGSettings?.registerTranslations({
                 Connecting to WebSocket...</div>
             <textarea id="hidden-input"
                 style="position: absolute; z-index: -1; width: 1px; height: 1px; top: 0; left: 0; opacity: 0; pointer-events: none; border: none; outline: none; font-size: 16px;"
-                autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" readonly></textarea>
+                autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" inputmode="text"></textarea>
 
             <div id="rdp-settings-modal" role="dialog" aria-modal="true" aria-labelledby="rdp-settings-title" style="display:none;">
                 <div class="rdp-dialog" tabindex="-1">
@@ -426,34 +391,7 @@ window.WinMNGSettings?.registerTranslations({
                         <label class="rdp-toggle"><span data-i18n="Server → Client">Server → Client</span><input type="checkbox" id="setting-clip-s2c" onchange="onClipSettingChange()"></label>
                         <p id="rdp-clipboard-status" class="rdp-status" role="status" aria-live="polite"></p>
                     </section>
-                    <section id="rdp-session-controls" class="rdp-section">
-                        <h4 data-i18n="New Wayland session">New Wayland session</h4>
-                        <label for="setting-startup" class="rdp-label" data-i18n="Startup command">Startup command</label>
-                        <textarea id="setting-startup" class="rdp-field" rows="3" maxlength="8192" spellcheck="false" autocomplete="off"></textarea>
-                        <div class="rdp-dialog-footer">
-                            <button id="rdp-open-log" type="button" class="rdp-button rdp-secondary" onclick="openStartupLog()" disabled data-i18n="Open log">Open log</button>
-                            <button id="rdp-create-session" type="button" class="rdp-button" onclick="createDesktopSession()" data-i18n="Create session">Create session</button>
-                        </div>
-                        <p id="rdp-session-status" class="rdp-status" role="status" aria-live="polite"></p>
-                        <small class="rdp-help" data-i18n="Only sessions created here have a startup log.">Only sessions created here have a startup log.</small>
-                    </section>
                     <div class="rdp-dialog-footer"><button type="button" class="rdp-button" onclick="toggleSettingsModalRDP()" data-i18n="Done">Done</button></div>
-                </div>
-            </div>
-            <div id="rdp-log-modal" role="dialog" aria-modal="true" aria-labelledby="rdp-log-title" style="display:none;">
-                <div class="rdp-dialog" style="width:560px;" tabindex="-1">
-                    <div class="rdp-dialog-header">
-                        <h3 id="rdp-log-title" data-i18n="Startup log">Startup log</h3>
-                        <button type="button" class="close-btn" onclick="closeStartupLog()" aria-label="Close" data-i18n-aria-label="Close">&times;</button>
-                    </div>
-                    <p class="rdp-help" data-i18n="Last 90 lines · live">Last 90 lines · live</p>
-                    <p id="rdp-log-state" class="rdp-status" role="status" aria-live="polite"></p>
-                    <pre id="rdp-startup-log" tabindex="0"></pre>
-                    <p id="rdp-log-copy-status" class="rdp-status" role="status" aria-live="polite"></p>
-                    <div class="rdp-dialog-footer">
-                        <button type="button" class="rdp-button rdp-secondary" onclick="copyStartupLog()" data-i18n="Copy all">Copy all</button>
-                        <button type="button" class="rdp-button" onclick="closeStartupLog()" data-i18n="Close">Close</button>
-                    </div>
                 </div>
             </div>
         </div>
@@ -507,17 +445,10 @@ window.WinMNGSettings?.registerTranslations({
 
     const RDP_STORAGE_KEY = 'rdp_config_v2';
     const remoteText = (key) => window.WinMNGSettings?.t(key, key) || key;
-    let remoteControls = window.WinMNGSettings?.getRemoteDesktop() || { backend: 'auto', allow_input: false, default_xstartup: 'foot' };
+    let remoteControls = window.WinMNGSettings?.getRemoteDesktop() || { backend: 'auto', allow_input: false };
     let remoteSave = Promise.resolve();
-    let lastCreatedSession = null;
-    let startupLogSession = null;
-    let startupLogTimer = null;
-    let startupLogAbort = null;
-    let startupLogGeneration = 0;
-    let creatingSession = false;
     let leavingRemote = false;
-    const sessionSnapshots = new Map();
-    const remoteDialogIds = ['rdp-settings-modal', 'rdp-log-modal', 'tutorial-modal'];
+    const remoteDialogIds = ['rdp-settings-modal', 'tutorial-modal'];
     const remoteDialogFocus = new WeakMap();
     function activeRemoteDialog() {
         return [...remoteDialogIds].reverse().map(id => document.getElementById(id))
@@ -544,8 +475,7 @@ window.WinMNGSettings?.registerTranslations({
         if (event.key === 'Escape') {
             event.preventDefault();
             event.stopImmediatePropagation();
-            if (modal.id === 'rdp-log-modal') closeStartupLog();
-            else showRemoteDialog(modal.id, false);
+            showRemoteDialog(modal.id, false);
         } else if (event.key === 'Tab') {
             const controls = [...modal.querySelectorAll('button, input, textarea, select, [tabindex="0"]')]
                 .filter(control => !control.disabled && control.getClientRects().length);
@@ -627,7 +557,7 @@ window.WinMNGSettings?.registerTranslations({
         if (event.target.closest('button')) event.preventDefault();
     });
     remoteViewport.addEventListener('pointerdown', event => {
-        if (!event.target.closest('#rdp-settings-modal, #rdp-log-modal, #tutorial-modal')) {
+        if (!event.target.closest('#rdp-settings-modal, #tutorial-modal')) {
             viewControls.hidden = true;
             viewControlsButton.setAttribute('aria-expanded', 'false');
         }
@@ -676,7 +606,6 @@ window.WinMNGSettings?.registerTranslations({
             const value = await response.json();
             if (!response.ok) {
                 const error = new Error(value.error || response.statusText);
-                error.snapshot = value.id ? value : null;
                 throw error;
             }
             return value;
@@ -687,8 +616,6 @@ window.WinMNGSettings?.registerTranslations({
         remoteControls = { ...remoteControls, ...value };
         document.getElementById('setting-backend').value = remoteControls.backend;
         document.getElementById('setting-allow-input').checked = !!remoteControls.allow_input;
-        const startup = document.getElementById('setting-startup');
-        if (!startup.dataset.edited) startup.value = remoteControls.default_xstartup || 'foot';
         if (applyQuality) {
             for (const name of ['fps', 'quality', 'scale']) {
                 const number = name === 'scale' ? Math.round(remoteControls.scale * 100) : remoteControls[name];
@@ -736,154 +663,6 @@ window.WinMNGSettings?.registerTranslations({
         } catch (_) { /* Status is shown beside the controls. */ }
     }
 
-    function selectedCreatedSession() {
-        const select = document.getElementById('setting-monitor');
-        return select.options[select.selectedIndex]?.dataset.desktopSession || null;
-    }
-
-    function updateStartupLogButton() {
-        document.getElementById('rdp-open-log').disabled = !(selectedCreatedSession() || lastCreatedSession);
-    }
-
-    function sessionStateText(snapshot) {
-        if (snapshot.error) return remoteText('Startup failed') + ': ' + snapshot.error;
-        if (snapshot.state === 'failed') return remoteText('Startup failed');
-        if (snapshot.state === 'starting') return remoteText('Creating session…');
-        if (snapshot.state === 'running') return remoteText('Session running');
-        return remoteText('Session stopped');
-    }
-
-    function rememberSession(snapshot) {
-        if (!snapshot || typeof snapshot.id !== 'string') return;
-        sessionSnapshots.set(snapshot.id, snapshot);
-        while (sessionSnapshots.size > 32) sessionSnapshots.delete(sessionSnapshots.keys().next().value);
-        if (snapshot.id === lastCreatedSession) document.getElementById('rdp-session-status').textContent = sessionStateText(snapshot);
-        if (snapshot.id !== startupLogSession) return;
-        const output = document.getElementById('rdp-startup-log');
-        const atBottom = output.scrollHeight - output.clientHeight - output.scrollTop < 36;
-        const text = Array.isArray(snapshot.lines) ? snapshot.lines.slice(-90).join('\n') : '';
-        if (output.textContent !== text) {
-            output.textContent = text;
-            if (atBottom) output.scrollTop = output.scrollHeight;
-        }
-        document.getElementById('rdp-log-state').textContent = sessionStateText(snapshot);
-    }
-
-    async function pollStartupLog() {
-        if (leavingRemote || !startupLogSession || document.getElementById('rdp-log-modal').style.display === 'none') return;
-        const id = startupLogSession;
-        const generation = startupLogGeneration;
-        const controller = new AbortController();
-        startupLogAbort = controller;
-        const timeout = setTimeout(() => controller.abort(), 12000);
-        try {
-            const snapshot = await remoteJson('/api/rdp/sessions/' + encodeURIComponent(id), { signal: controller.signal });
-            if (generation === startupLogGeneration) rememberSession(snapshot);
-        } catch (error) {
-            if (generation === startupLogGeneration && error.name !== 'AbortError') document.getElementById('rdp-log-state').textContent = error.message;
-        } finally {
-            clearTimeout(timeout);
-            if (startupLogAbort === controller) startupLogAbort = null;
-            if (!leavingRemote && generation === startupLogGeneration && document.getElementById('rdp-log-modal').style.display !== 'none') startupLogTimer = setTimeout(pollStartupLog, 700);
-        }
-    }
-
-    async function waitForDesktopSession(id) {
-        // The create endpoint returns once it has allocated the session ID.
-        // Keep the log dialog polling independently while this checks readiness.
-        while (!leavingRemote) {
-            const snapshot = await remoteJson('/api/rdp/sessions/' + encodeURIComponent(id));
-            rememberSession(snapshot);
-            if (snapshot.state !== 'starting') return snapshot;
-            await new Promise(resolve => setTimeout(resolve, 700));
-        }
-        return null;
-    }
-
-    function openStartupLog(id) {
-        closeStartupLog();
-        startupLogSession = typeof id === 'string' ? id : selectedCreatedSession() || lastCreatedSession;
-        if (!startupLogSession) return;
-        document.getElementById('rdp-startup-log').textContent = '';
-        document.getElementById('rdp-log-copy-status').textContent = '';
-        document.getElementById('rdp-log-state').textContent = '';
-        showRemoteDialog('rdp-log-modal', true);
-        if (sessionSnapshots.has(startupLogSession)) rememberSession(sessionSnapshots.get(startupLogSession));
-        pollStartupLog();
-    }
-
-    function closeStartupLog() {
-        startupLogGeneration++;
-        clearTimeout(startupLogTimer);
-        startupLogTimer = null;
-        startupLogSession = null;
-        startupLogAbort?.abort();
-        startupLogAbort = null;
-        showRemoteDialog('rdp-log-modal', false);
-    }
-
-    async function copyStartupLog() {
-        const status = document.getElementById('rdp-log-copy-status');
-        const output = document.getElementById('rdp-startup-log');
-        try {
-            if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-            await navigator.clipboard.writeText(output.textContent);
-            status.textContent = remoteText('Log copied.');
-        } catch (_) {
-            const selection = window.getSelection();
-            const range = document.createRange();
-            range.selectNodeContents(output);
-            selection.removeAllRanges(); selection.addRange(range);
-            let copied = false;
-            try { copied = document.execCommand('copy'); } catch (_) {}
-            status.textContent = remoteText(copied ? 'Log copied.' : 'Copy failed. Select and copy the log text.');
-        }
-    }
-
-    async function createDesktopSession() {
-        if (creatingSession) return;
-        const startup = document.getElementById('setting-startup').value;
-        const status = document.getElementById('rdp-session-status');
-        if (!startup.trim()) { status.textContent = remoteText('Startup command is required.'); return; }
-        if (new TextEncoder().encode(startup).byteLength > 8192) { status.textContent = remoteText('Startup command exceeds 8192 bytes.'); return; }
-        creatingSession = true;
-        document.getElementById('rdp-create-session').disabled = true;
-        status.textContent = remoteText('Creating session…');
-        const resolution = document.getElementById('setting-resolution').value.match(/^(\d+)x(\d+)$/);
-        let createdId = null;
-        try {
-            const snapshot = await remoteJson('/api/rdp/sessions', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ type: 'wayland', startup, width: resolution ? Number(resolution[1]) : 1280, height: resolution ? Number(resolution[2]) : 720 })
-            }, 30000);
-            if (typeof snapshot.id !== 'string' || !snapshot.id) throw new Error(remoteText('Could not create desktop session.'));
-            createdId = snapshot.id;
-            lastCreatedSession = snapshot.id;
-            rememberSession(snapshot);
-            updateStartupLogButton();
-            openStartupLog(snapshot.id);
-            const ready = snapshot.state === 'starting' ? await waitForDesktopSession(snapshot.id) : snapshot;
-            if (!ready || ready.state !== 'running' || ready.error) {
-                if (ready) rememberSession(ready);
-                return;
-            }
-            if (!await populateMonitorList(snapshot.id)) return;
-            saveRDPConfig();
-            await startWebSocketRDP(getCurrentCfg());
-        } catch (error) {
-            if (error.snapshot) {
-                lastCreatedSession = error.snapshot.id;
-                rememberSession(error.snapshot);
-                updateStartupLogButton();
-                openStartupLog(lastCreatedSession);
-            }
-            status.textContent = (createdId ? remoteText('Session created, but its status is unavailable.') : remoteText('Could not create desktop session.')) + ' ' + error.message;
-        } finally {
-            creatingSession = false;
-            document.getElementById('rdp-create-session').disabled = false;
-        }
-    }
-    document.getElementById('setting-startup').addEventListener('input', event => { event.target.dataset.edited = 'true'; });
     function saveRDPConfig() {
         const sel = document.getElementById('setting-monitor');
         const opt = sel.options[sel.selectedIndex];
@@ -924,13 +703,11 @@ window.WinMNGSettings?.registerTranslations({
             quality: parseInt(document.getElementById('setting-quality').value),
             monitor: monitorIdx,
             session_id: sessionId,
-            desktop_session: opt?.dataset.desktopSession || null,
             resolution: document.getElementById('setting-resolution').value
         };
     }
     async function updateRDPConfig() {
         saveRDPConfig();
-        updateStartupLogButton();
         try {
             await saveRemoteControls();
             await startWebSocketRDP(getCurrentCfg());
@@ -962,7 +739,7 @@ window.WinMNGSettings?.registerTranslations({
         startClipS2C();
         if (!document.getElementById('setting-monitor').options.length) {
             rdpRunning = false;
-            document.getElementById('loading-txt').textContent = remoteText('No displays available. Start a desktop on this machine or create a Wayland session in settings.');
+            document.getElementById('loading-txt').textContent = remoteText('No displays available. Start a desktop on this machine.');
             document.getElementById('loading-txt').style.display = '';
             return;
         }
@@ -1199,7 +976,7 @@ window.WinMNGSettings?.registerTranslations({
     let desktopHttpRequest = Promise.resolve();
     let desktopHttpPending = 0;
     function desktopActionTarget(config) {
-        return JSON.stringify([config.monitor, config.session_id ?? null, config.desktop_session ?? null]);
+        return JSON.stringify([config.monitor, config.session_id ?? null]);
     }
     function configureDesktopInputSocket(socket, config) {
         clearDesktopInputSocket(desktopInputSocket);
@@ -1305,7 +1082,7 @@ window.WinMNGSettings?.registerTranslations({
             if (!pointerButtons.has(button)) return;
             config = pointerButtons.get(button);
         }
-        const payload = { action, type: pointerType, monitor: config.monitor, session_id: config.session_id, desktop_session: config.desktop_session, ...coords };
+        const payload = { action, type: pointerType, monitor: config.monitor, session_id: config.session_id, ...coords };
         if (action === 'key' || action === 'text') {
             const bytes = (payload.text?.length || 0) * 2 + 256;
             // Editing a long composed line can legitimately enqueue thousands
@@ -1320,7 +1097,7 @@ window.WinMNGSettings?.registerTranslations({
             keyboardRequest = keyboardRequest.then(send, send);
             return keyboardRequest;
         }
-        const target = JSON.stringify([config.monitor, config.session_id, config.desktop_session, pointerType]);
+        const target = JSON.stringify([config.monitor, config.session_id, pointerType]);
         const last = pointerQueue.at(-1);
         if (last?.target === target && last.body.action === action) {
             if (action === 'mousemove') { last.body = payload; return; }
@@ -1335,7 +1112,7 @@ window.WinMNGSettings?.registerTranslations({
         if (action !== 'mouseup' && pointerQueue.length >= 30) return;
         if (action === 'mousedown') {
             if (pointerButtons.has(button) || pointerButtons.size >= 2) return;
-            pointerButtons.set(button, { monitor: config.monitor, session_id: config.session_id, desktop_session: config.desktop_session });
+            pointerButtons.set(button, { monitor: config.monitor, session_id: config.session_id });
         } else if (action === 'mouseup') {
             pointerButtons.delete(button);
         }
@@ -1597,7 +1374,7 @@ window.WinMNGSettings?.registerTranslations({
     remoteCursorLayer.style.cssText = 'position:absolute;inset:0;overflow:hidden;z-index:20;pointer-events:none;';
     remoteCursorLayer.appendChild(remoteCursor);
     monitorBox.appendChild(remoteCursorLayer);
-    const isRemoteSurface = event => !event.target.closest('button, input, textarea, select, #rdp-settings-modal, #rdp-log-modal, #tutorial-modal');
+    const isRemoteSurface = event => !event.target.closest('button, input, textarea, select, #rdp-settings-modal, #tutorial-modal');
     for (const [eventName, method] of [['touchstart', 'start'], ['touchmove', 'move'], ['touchend', 'end'], ['touchcancel', 'cancel']]) {
         remoteViewport.addEventListener(eventName, event => {
             if (!isRemoteSurface(event)) return;
@@ -1901,26 +1678,25 @@ window.WinMNGSettings?.registerTranslations({
         }
     }
 
-    async function populateMonitorList(preferredCreatedSession) {
+    async function populateMonitorList() {
         try {
             const data = await remoteJson('/api/monitor/list?backend=' + encodeURIComponent(document.getElementById('setting-backend').value || 'auto'));
             const select = document.getElementById('setting-monitor');
             let saved = {};
             try { saved = JSON.parse(localStorage.getItem(RDP_STORAGE_KEY) || '{}'); } catch (_) {}
-            const currKey = preferredCreatedSession ? 'created:' + preferredCreatedSession : select.options[select.selectedIndex]?.dataset.key || saved.monitorKey || '';
-            if (!Array.isArray(data)) throw new Error(remoteText('Could not load desktop sessions.'));
+            const currKey = select.options[select.selectedIndex]?.dataset.key || saved.monitorKey || '';
+            if (!Array.isArray(data)) throw new Error(remoteText('Could not load displays.'));
             select.replaceChildren();
 
             data.forEach((m, i) => {
                 const opt = document.createElement('option');
-                const key = m.desktop_session ? 'created:' + m.desktop_session : (m.session_id !== null && m.session_id !== undefined)
+                const key = (m.session_id !== null && m.session_id !== undefined)
                     ? `session:${m.session_id}:monitor:${m.monitor !== undefined ? m.monitor : 1}`
                     : `local:${m.monitor !== undefined ? m.monitor : (i + 1)}`;
                 opt.value = key;
                 opt.textContent = m.label || `Display ${i + 1}`;
                 opt.dataset.key = key;
                 opt.dataset.sessionId = m.session_id !== null && m.session_id !== undefined ? String(m.session_id) : '';
-                opt.dataset.desktopSession = typeof m.desktop_session === 'string' ? m.desktop_session : '';
                 opt.dataset.monitorIdx = m.monitor !== undefined ? String(m.monitor) : '1';
                 opt.dataset.type = m.type || 'local';
                 if (key === currKey) opt.selected = true;
@@ -1929,25 +1705,10 @@ window.WinMNGSettings?.registerTranslations({
 
             if (select.options.length > 0 && select.selectedIndex < 0)
                 select.selectedIndex = 0;
-            updateStartupLogButton();
-            return !preferredCreatedSession || select.options[select.selectedIndex]?.dataset.desktopSession === preferredCreatedSession;
+            return select.options.length > 0;
         } catch (error) {
             document.getElementById('rdp-settings-status').textContent = error.message;
             return false;
-        }
-    }
-
-    async function loadCreatedSessions() {
-        try {
-            const snapshots = await remoteJson('/api/rdp/sessions');
-            if (!Array.isArray(snapshots)) return;
-            snapshots.filter(snapshot => snapshot.created && typeof snapshot.id === 'string').forEach(snapshot => {
-                if (!lastCreatedSession) lastCreatedSession = snapshot.id;
-                rememberSession(snapshot);
-            });
-            updateStartupLogButton();
-        } catch (error) {
-            document.getElementById('rdp-session-status').textContent = error.message;
         }
     }
 
@@ -1957,7 +1718,6 @@ window.WinMNGSettings?.registerTranslations({
         if (modal.style.display === 'flex') {
             loadRemoteControls().catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; });
             populateMonitorList();
-            loadCreatedSessions();
         }
     }
     function toggleTutorialModal() {
@@ -1967,14 +1727,14 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     function createRemoteKeyboardController(input, button, viewport = window.visualViewport) {
-        let requested = false, visible = false, confirmed = false, openedAt = 0;
+        let requested = false, visible = false, confirmed = false;
+        let pointerGesture = null, lastPointerActivation = -Infinity;
         let baseline = viewport?.height || window.innerHeight;
         let width = viewport?.width || window.innerWidth, scale = viewport?.scale || 1;
         const coarse = () => window.matchMedia?.('(pointer: coarse)').matches;
         function paint() { button.setAttribute('aria-pressed', String(requested)); }
         function close() {
             requested = visible = confirmed = false;
-            input.setAttribute('readonly', 'readonly');
             input.blur(); paint();
         }
         function sync() {
@@ -1998,8 +1758,7 @@ window.WinMNGSettings?.registerTranslations({
             // Re-focus synchronously inside the user's gesture. An already
             // focused textarea may otherwise fail to reopen an OS-dismissed IME.
             if (document.activeElement === input) input.blur();
-            requested = true; openedAt = Date.now();
-            input.removeAttribute('readonly');
+            requested = true;
             input.inputMode = 'text';
             input.focus({ preventScroll: true });
             try { navigator.virtualKeyboard?.show(); } catch (_) {}
@@ -2007,13 +1766,32 @@ window.WinMNGSettings?.registerTranslations({
         }
         function toggle(event) {
             event?.preventDefault(); event?.stopPropagation();
-            if (requested && document.activeElement === input && !(coarse() && !confirmed && !visible && Date.now() - openedAt > 750)) close();
+            if (requested && document.activeElement === input && (!coarse() || confirmed || visible)) close();
             else open();
         }
-        button.addEventListener('pointerdown', event => event.preventDefault());
-        // One trusted click path works for touch, mouse and accessibility;
-        // a separate touchend handler used to toggle twice or lose activation.
-        button.addEventListener('click', toggle);
+        button.addEventListener('pointerdown', event => {
+            event.preventDefault();
+            if (event.isPrimary !== false && (event.pointerType === 'touch' || event.pointerType === 'pen')) pointerGesture = event.pointerId;
+        });
+        button.addEventListener('pointercancel', () => { pointerGesture = null; });
+        button.addEventListener('pointerleave', () => { pointerGesture = null; });
+        button.addEventListener('pointerup', event => {
+            if (pointerGesture === null || event.pointerId !== pointerGesture) return;
+            pointerGesture = null;
+            // Android grants transient activation at touch/pen release. Focus
+            // here instead of waiting for a compatibility click which canceled
+            // pointerdown may suppress. Keep the editable target stable so the
+            // browser can start its IME during this trusted gesture.
+            lastPointerActivation = Date.now();
+            toggle(event);
+        });
+        button.addEventListener('click', event => {
+            if (Date.now() - lastPointerActivation < 750) {
+                event.preventDefault(); event.stopPropagation();
+                return;
+            }
+            toggle(event);
+        });
         input.addEventListener('blur', () => { requested = visible = confirmed = false; paint(); });
         viewport?.addEventListener('resize', sync);
         navigator.virtualKeyboard?.addEventListener('geometrychange', sync);
@@ -2026,7 +1804,6 @@ window.WinMNGSettings?.registerTranslations({
         if (!remoteKeyboard.isOpen() && event.pointerType === 'touch') {
             hiddenInput.blur();
         } else if (event.pointerType !== 'touch' && !window.matchMedia?.('(pointer: coarse)').matches) {
-            hiddenInput.removeAttribute('readonly');
             hiddenInput.focus({ preventScroll: true });
         }
     }, true);
@@ -2041,7 +1818,7 @@ window.WinMNGSettings?.registerTranslations({
         let delay = 1500, lastServerClip = null;
         const selectedTarget = () => {
             const config = options.config();
-            return { monitor: config.monitor, session_id: config.session_id ?? null, desktop_session: config.desktop_session ?? null };
+            return { monitor: config.monitor, session_id: config.session_id ?? null };
         };
         const ready = () => !stopped && options.ready();
         function cancelTimer() { if (timer !== null) clearTimeout(timer); timer = null; }
@@ -2175,15 +1952,10 @@ window.WinMNGSettings?.registerTranslations({
     loadRDPConfig();
     applyRemoteControls(remoteControls);
     loadRemoteControls(true).catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; }).then(() => populateMonitorList()).then(() => startWebSocketRDP(getCurrentCfg())).catch(error => console.error(error));
-    remoteJson('/api/rdp/capabilities').then(value => {
-        document.getElementById('rdp-session-controls').hidden = value.platform !== 'linux';
-        if (value.platform === 'linux') loadCreatedSessions();
-    }).catch(() => {});
     window.addEventListener('pagehide', () => {
         leavingRemote = true;
         rdpRunning = false;
         rdpSwitchToken++;
-        closeStartupLog();
         if (stopDesktopRenderer) stopDesktopRenderer();
         if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
         cancelNativeMove();

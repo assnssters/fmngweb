@@ -95,7 +95,7 @@ async function main() {
         const original = {
             host: '127.0.0.1', port: 0, relay_port: 0,
             custom_operator_setting: { preserve: 'Tiếng Việt' },
-            remote_desktop: { default_xstartup: 'exec xmessage test', allow_input: false },
+            remote_desktop: { fps: 23, allow_input: false },
             relay: { token: 'isolated-test-registration-token' }
         };
         await fs.writeFile(path.join(root, 'config.json'), JSON.stringify(original));
@@ -142,7 +142,8 @@ async function main() {
         assert.equal(saved.http.protocol, 'https');
         assert.deepEqual(saved.custom_operator_setting, original.custom_operator_setting);
         assert.equal(saved.relay.token, original.relay.token);
-        assert.equal(saved.remote_desktop.default_xstartup, original.remote_desktop.default_xstartup);
+        assert.equal(saved.remote_desktop.fps, original.remote_desktop.fps);
+        assert.equal(saved.remote_desktop.allow_input, original.remote_desktop.allow_input);
         assert.equal((await fetch(base + '/api/rdp/settings', {
             method: 'PUT', headers: authHeaders, body: JSON.stringify({ fps: 17 })
         })).status, 200);
@@ -161,6 +162,23 @@ async function main() {
         const settings = await trustedRequest(base + '/api/server/settings', ca, { headers: { cookie } });
         assert.equal(settings.status, 200);
         assert.ok(!settings.body.includes('BEGIN PRIVATE KEY'));
+        const capabilities = await trustedRequest(base + '/api/rdp/capabilities', ca, { headers: { cookie } });
+        assert.equal(capabilities.status, 200);
+        assert.ok(!Object.hasOwn(JSON.parse(capabilities.body), 'sessions'), 'HTTPS capabilities omit virtual desktop creation');
+        for (const type of ['x11', 'wayland', 'other']) {
+            const removed = await trustedRequest(base + '/api/rdp/sessions', ca, {
+                method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+                body: JSON.stringify({ type, startup: 'exec unavailable-desktop' })
+            });
+            assert.equal(removed.status, 404, `${type} desktop creation route is absent over HTTPS`);
+        }
+        for (const [method, route] of [
+            ['GET', '/api/rdp/sessions'], ['GET', '/api/rdp/sessions/removed'],
+            ['DELETE', '/api/rdp/sessions/removed'], ['PUT', '/api/rdp/sessions/removed']
+        ]) {
+            const removed = await trustedRequest(base + route, ca, { method, headers: { cookie } });
+            assert.equal(removed.status, 404, `${method} ${route} is absent over HTTPS`);
+        }
         for (const route of ['/monitor', '/settings', '/static/settings.js', '/static/style.css']) {
             assert.equal((await trustedRequest(base + route, ca, { headers: { cookie } })).status, 200, route);
         }

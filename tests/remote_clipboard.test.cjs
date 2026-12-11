@@ -15,7 +15,7 @@ function fixture() {
     const timers = new Map(), requests = [], writes = [], statuses = [];
     let timerId = 0, now = 0, active = 0, peak = 0;
     const state = {
-        config: { monitor: 2, session_id: null, desktop_session: 'desktopA' },
+        config: { monitor: 2, session_id: 7 },
         ready: true, receive: true, send: true, canWrite: true, denyWrite: false
     };
     const sandbox = vm.createContext({
@@ -98,15 +98,16 @@ test('clipboard polls serialize slow requests and timeout with bounded backoff',
 test('clipboard query and upload retain selected session and avoid stale results after switching', async () => {
     const f = fixture(); f.sync.refresh(); await f.advance(1500);
     const query = new URL(f.requests[0].url, 'http://localhost').searchParams;
-    assert.equal(query.get('desktop_session'), 'desktopA');
+    assert.equal(query.has('desktop_session'), false);
+    assert.equal(query.get('session_id'), '7');
     assert.equal(query.get('monitor'), '2');
-    f.state.config = { monitor: 3, session_id: 8, desktop_session: null };
+    f.state.config = { monitor: 3, session_id: 8 };
     f.sync.refresh();
     assert.equal(f.requests[0].options.signal.aborted, true);
     f.requests[0].resolve({ text: 'obsolete desktop' }); await tick();
     assert.deepEqual(f.writes, []);
     f.sync.write('Việt 🎉'); await tick();
-    assert.deepEqual(JSON.parse(f.requests.at(-1).options.body), { monitor: 3, session_id: 8, desktop_session: null, text: 'Việt 🎉' });
+    assert.deepEqual(JSON.parse(f.requests.at(-1).options.body), { monitor: 3, session_id: 8, text: 'Việt 🎉' });
     f.requests.at(-1).resolve({ status: 'ok' }); await tick();
     f.sync.stop();
 });

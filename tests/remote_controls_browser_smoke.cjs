@@ -26,6 +26,7 @@ async function main() {
     }
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-controls-source-'));
     let chrome, socket, server, fixtures;
+    const apiRequests = [];
     try {
         fixtures = await sourceFixtures();
         const html = await fs.readFile(path.join(fixtures.directory, 'monitor.html'), 'utf8');
@@ -40,8 +41,9 @@ async function main() {
                     response.writeHead(200, { 'content-type': type }).end(bytes);
                 } catch (_) { response.writeHead(404).end(); }
             } else if (pathname.startsWith('/api/')) {
-                const value = pathname === '/api/monitor/list' || pathname === '/api/rdp/sessions' ? []
-                    : pathname === '/api/rdp/settings' ? { backend: 'auto', allow_input: true, default_xstartup: 'foot', fps: 25, quality: 70, scale: 0.7 }
+                apiRequests.push(pathname);
+                const value = pathname === '/api/monitor/list' ? []
+                    : pathname === '/api/rdp/settings' ? { backend: 'auto', allow_input: true, fps: 25, quality: 70, scale: 0.7 }
                         : pathname === '/api/rdp/capabilities' ? { platform: 'test' } : {};
                 response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
             } else { response.writeHead(200, { 'content-type': 'text/html' }).end(html); }
@@ -97,6 +99,10 @@ async function main() {
             const viewport=new EventTarget();Object.assign(viewport,{width:innerWidth,height:innerHeight,offsetTop:0,offsetLeft:0,scale:1});
             viewport.resize=(width,height,offsetTop=0,offsetLeft=0,scale=1)=>{Object.assign(viewport,{width,height,offsetTop,offsetLeft,scale});viewport.dispatchEvent(new Event('resize'));};
             Object.defineProperty(window,'visualViewport',{value:viewport});window.__testViewport=viewport;
+            window.__imeFocus=[];window.__lastInputGesture=null;
+            for(const type of ['pointerup','click']) window.addEventListener(type,event=>{window.__lastInputGesture={type:event.type,trusted:event.isTrusted,active:navigator.userActivation.isActive};},true);
+            const textareaFocus=HTMLTextAreaElement.prototype.focus;
+            HTMLTextAreaElement.prototype.focus=function(...args){if(this.id==='hidden-input')window.__imeFocus.push({...window.__lastInputGesture,active:navigator.userActivation.isActive,editable:!this.readOnly});return textareaFocus.apply(this,args);};
             window.__remoteActions=[];const nativeFetch=fetch.bind(window);
             window.fetch=(input,options)=>{
                 const url=new URL(typeof input==='string'?input:input.url,location.href);
@@ -107,7 +113,7 @@ async function main() {
         const url = `http://127.0.0.1:${server.address().port}/monitor`;
         await call('Page.navigate', { url });
         await until(() => evaluate('typeof remoteKeyboard!=="undefined" && rdpSwitchToken>0 && !rdpRunning'), 'remote source initialization');
-        await evaluate('__testViewport.resize(innerWidth,innerHeight);canvas.width=1600;canvas.height=900;setZoom(1);document.getElementById("loading-txt").style.display="none";true');
+        await evaluate('__testViewport.resize(innerWidth,innerHeight);true');
         await settle();
         const geometry = () => evaluate(`(() => {
             const rect=id=>{const r=document.getElementById(id).getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom,right:r.right};};
@@ -118,26 +124,45 @@ async function main() {
         })()`);
         let boxes = await geometry();
         assert.equal(boxes.keyRows.length, 2, 'shortcut keys use exactly two rows below the controls');
-        assert.ok(boxes.keys.height >= 79 && boxes.keys.height <= 90, 'both enlarged key rows reserve desktop space');
+        assert.ok(boxes.keys.height >= 64 && boxes.keys.height <= 74, 'the two shortcut rows use their original compact size');
         assert.equal(boxes.up.x, boxes.down.x, 'Up stays directly above Down');
         assert.ok(boxes.up.y < boxes.down.y);
         assert.equal(boxes.tool.width, 45, 'toolbar buttons are 25% wider');
         assert.equal(boxes.tool.height, 37.5, 'toolbar buttons are 25% taller');
-        assert.equal(boxes.up.height, 37.5, 'shortcut keys are 25% taller');
-        assert.ok(boxes.up.width >= 35, 'shortcut keys are at least 25% wider');
+        assert.equal(boxes.up.height, 30, 'only lower shortcut keys return to their original height');
+        const keyStyle = await evaluate(`(() => {const style=getComputedStyle(document.querySelector('.remote-key'));return {minWidth:style.minWidth,fontSize:style.fontSize,padding:style.padding};})()`);
+        assert.deepEqual(keyStyle, { minWidth: '28px', fontSize: '11px', padding: '3px 5px' }, 'lower keys restore their original dimensions');
         assert.deepEqual(await evaluate('[...document.querySelectorAll(".remote-key")].filter(key=>key.scrollWidth>key.clientWidth).map(key=>({key:key.textContent,width:key.clientWidth,content:key.scrollWidth}))'), [], 'key labels fit their buttons');
         assert.equal(boxes.dock.x, 12, 'left viewport gap is 12px');
         assert.equal(390 - boxes.dock.right, 12, 'right viewport gap is 12px');
         assert.ok(boxes.dock.y >= boxes.viewport.bottom - 1, 'dock never overlays the remote desktop');
         assert.ok(boxes.dock.right <= 391 && boxes.dock.bottom <= 845 && boxes.pageWidth <= 391, 'controls do not overflow the mobile page');
         assert.equal(await evaluate('document.querySelectorAll(".quick-tabs").length'), 0, 'header has no duplicate navigation row');
+        assert.equal(await evaluate('hiddenInput.readOnly'), false, 'the remote IME target stays editable before user activation');
+        assert.equal(await evaluate('!rdpRunning && document.getElementById("loading-txt").style.display!=="none"'), true, 'keyboard activation is tested while no display is available');
         await tap('#keyboard-btn');
         assert.equal(await evaluate('document.activeElement===hiddenInput && !hiddenInput.readOnly && remoteKeyboard.isOpen()'), true, 'trusted tap focuses editable input synchronously');
+        assert.deepEqual(await evaluate('__imeFocus'), [{ type: 'pointerup', trusted: true, active: true, editable: true }], 'real browser focus runs within the trusted touch release that grants Android keyboard activation');
+        await call('Input.insertText', { text: 'Việt 👩🏽‍💻' });
+        await until(() => evaluate('__remoteActions.some(action=>action.action==="text"&&action.text==="Việt 👩🏽‍💻")'), 'trusted browser Unicode input reaches the remote');
         await evaluate('__testViewport.resize(390,500);true'); await settle();
         boxes = await geometry();
         assert.ok(boxes.dock.bottom <= 501, 'all three controls rows stay above the simulated Android keyboard');
         assert.ok(boxes.viewport.bottom <= boxes.dock.y + 1, 'remote desktop shrinks above all three rows');
         assert.ok(boxes.viewport.height > 100, 'remote desktop remains usable above the keyboard');
+        await tap('#keyboard-btn');
+        assert.equal(await evaluate('remoteKeyboard.isOpen() || document.activeElement===hiddenInput'), false, 'touch release and its compatibility click close a confirmed keyboard once');
+        await evaluate('__testViewport.resize(390,844);true'); await settle();
+        await tap('#keyboard-btn');
+        assert.equal(await evaluate('__imeFocus.length'), 2, 'one subsequent touch release refocuses once');
+        await evaluate('__testViewport.resize(390,500);true'); await settle();
+        await evaluate(`(() => {
+            const renderer=createDesktopFrameRenderer(canvas,ctx,()=>true,()=>{});
+            renderer.push(JSON.stringify({error:'Capture unavailable for keyboard regression'}));
+            renderer.stop();
+        })()`);
+        assert.equal(await evaluate('document.activeElement===hiddenInput && remoteKeyboard.isOpen()'), true, 'capture failure preserves the requested IME and its input focus');
+        await evaluate('canvas.width=1600;canvas.height=900;setZoom(1);document.getElementById("loading-txt").style.display="none";true'); await settle();
         if (process.env.REMOTE_SCREENSHOT) { const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(process.env.REMOTE_SCREENSHOT,Buffer.from(shot.data,'base64')); }
         await tap('[data-remote-modifier="ctrlKey"]');
         await tap('[data-remote-modifier="altKey"]');
@@ -176,10 +201,9 @@ async function main() {
         await evaluate('toggleSettingsModalRDP();true'); await settle();
         assert.equal(await evaluate('document.getElementById("rdp-settings-modal").contains(document.activeElement)'), true, 'settings receive focus');
         assert.equal(await evaluate('document.getElementById("setting-backend").value'), 'auto', 'capture backend retains its current selection');
-        await evaluate(`const startup=document.getElementById('setting-startup');startup.focus();startup.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true,data:'Vie'}));startup.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',isComposing:true}));startup.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',keyCode:229}));startup.value='Việt 👩🏽‍💻';startup.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:startup.value}));true`);
+        await evaluate(`const settings=document.getElementById('rdp-settings-modal');settings.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',isComposing:true}));settings.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',keyCode:229}));true`);
         assert.equal(await evaluate('document.getElementById("rdp-settings-modal").style.display'), 'flex', 'IME Escape and keyCode 229 keep settings open');
-        assert.equal(await evaluate('document.getElementById("setting-startup").value'), 'Việt 👩🏽‍💻', 'startup command keeps composed Vietnamese and emoji');
-        assert.equal(await evaluate('document.getElementById("setting-session-type")===null'), true, 'X11 creation selector is removed');
+        assert.equal(await evaluate('document.querySelectorAll("#rdp-session-controls,#rdp-log-modal,#setting-startup,#setting-session-type").length'), 0, 'all virtual desktop creation and startup log UI is removed');
         for (const dark of [false, true]) {
             await evaluate(`document.body.classList.toggle('dark-theme',${dark});true`);
             await settle();
@@ -229,8 +253,20 @@ async function main() {
         boxes = await geometry();
         assert.ok(await evaluate('document.getElementById("remote-keybar").scrollLeft>0'), 'narrow zoomed viewport scrolls the shortcut keys');
         assert.equal(boxes.up.x, boxes.down.x, 'Up stays directly above Down while horizontally scrolled');
+        // A physical mouse uses the trusted click path rather than touch release.
+        await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+        await call('Emulation.setTouchEmulationEnabled', { enabled: false });
+        await call('Page.reload');
+        await until(() => evaluate('typeof remoteKeyboard!=="undefined" && rdpSwitchToken>0 && !rdpRunning'), 'desktop reload without displays');
+        await settle();
+        const keyboardPoint=await evaluate(`(() => {const r=document.getElementById('keyboard-btn').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+        for (const type of ['mousePressed','mouseReleased']) await call('Input.dispatchMouseEvent', { type, x: keyboardPoint.x, y: keyboardPoint.y, button: 'left', clickCount: 1 });
+        assert.deepEqual(await evaluate('__imeFocus'), [{ type: 'click', trusted: true, active: true, editable: true }], 'physical mouse focuses the editable IME target in its trusted click');
+        await call('Input.insertText', { text: 'Desktop tiếng Việt 👩🏽‍💻' });
+        await until(() => evaluate('__remoteActions.some(action=>action.action==="text"&&action.text==="Desktop tiếng Việt 👩🏽‍💻")'), 'desktop Unicode input without a captured screen');
         assert.deepEqual(errors, [], errors.join('\n'));
-        console.log('Remote controls source Chromium smoke passed: three rows, 25% larger buttons, aligned Up/Down, 12px side gaps, themed dialogs/focus, keyboard focus, sticky shortcuts, held-key cleanup, settings persistence, keyboard resize, rotation and viewport zoom. Android OS keyboard itself requires a device.');
+        assert.equal(apiRequests.some(url => url.startsWith('/api/rdp/sessions')), false, 'page initialization and settings never call removed desktop session APIs');
+        console.log('Remote controls source Chromium smoke passed: trusted touch and desktop IME activation with Unicode input even without displays or after capture failure, one toggle per tap, compact lower keys, enlarged top controls, three rows, aligned Up/Down, 12px side gaps, removed desktop creation, themed dialogs/focus, sticky shortcuts, held-key cleanup, keyboard resize, rotation and zoom. Android OS keyboard itself requires a device.');
     } finally {
         await fixtures?.cleanup();
         socket?.close();

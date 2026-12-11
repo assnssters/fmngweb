@@ -67,8 +67,6 @@ impl HttpConfig {
 pub struct RemoteDesktopConfig {
     /// Capture provider: `auto`, `x11`, `wayland`, `gpu`, or `windows`.
     pub backend: String,
-    /// Default startup command when creating a new Wayland desktop session.
-    pub default_xstartup: String,
     /// Requested frame rate, bounded to 1..=60.
     pub fps: u32,
     /// JPEG quality, bounded to 10..=100.
@@ -83,7 +81,6 @@ impl Default for RemoteDesktopConfig {
     fn default() -> Self {
         Self {
             backend: "auto".into(),
-            default_xstartup: "foot".into(),
             fps: 25,
             quality: 70,
             scale: 0.7,
@@ -101,15 +98,6 @@ impl RemoteDesktopConfig {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "remote_desktop.backend must be auto, x11, wayland, gpu, or windows",
-            ));
-        }
-        if self.default_xstartup.trim().is_empty()
-            || self.default_xstartup.len() > 8192
-            || self.default_xstartup.contains('\0')
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "remote_desktop.default_xstartup must contain 1–8192 bytes without NUL",
             ));
         }
         if !(1..=60).contains(&self.fps) {
@@ -383,7 +371,9 @@ mod tests {
         let root = root();
         assert_eq!(load(&root).unwrap().port, 8765);
         assert_eq!(load(&root).unwrap().remote_desktop.backend, "auto");
-        assert_eq!(load(&root).unwrap().remote_desktop.default_xstartup, "foot");
+        let defaults: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+        assert!(defaults["remote_desktop"].get("default_xstartup").is_none());
         let custom = br#"{"port":12345,"server":"https://relay.example"}"#;
         fs::write(root.join("config.json"), custom).unwrap();
         let config = load(&root).unwrap();
@@ -395,15 +385,22 @@ mod tests {
     }
 
     #[test]
-    fn preserves_existing_startup_command_when_wayland_default_changes() {
+    fn ignores_removed_startup_setting_and_preserves_legacy_configuration() {
         let root = root();
-        let custom = br#"{"remote_desktop":{"default_xstartup":"exec custom-desktop"}}"#;
+        let custom = br#"{"remote_desktop":{"default_xstartup":"","old_extension":42}}"#;
         fs::write(root.join("config.json"), custom).unwrap();
-        assert_eq!(
-            load(&root).unwrap().remote_desktop.default_xstartup,
-            "exec custom-desktop"
-        );
+        assert!(load(&root).is_ok());
         assert_eq!(fs::read(root.join("config.json")).unwrap(), custom);
+        update(&root, |config| {
+            config.remote_desktop.quality = 89;
+            Ok(())
+        })
+        .unwrap();
+        let document: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+        assert_eq!(document["remote_desktop"]["default_xstartup"], "");
+        assert_eq!(document["remote_desktop"]["old_extension"], 42);
+        assert_eq!(document["remote_desktop"]["quality"], 89);
         let _ = fs::remove_dir_all(root);
     }
 

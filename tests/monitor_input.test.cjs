@@ -241,7 +241,7 @@ test('dedicated desktop control socket negotiates independently, retries and rel
         acknowledgeDesktopInput: message => acknowledgements.push(message)
     });
     vm.runInContext(section('    function createDesktopControlSocket(', '    function createDesktopFrameRenderer('), sandbox);
-    const config = { monitor: 2, session_id: 7, desktop_session: 'isolated-test' };
+    const config = { monitor: 2, session_id: 7 };
     const stop = sandbox.createDesktopControlSocket(config, () => true);
     assert.equal(connections[0].url, 'wss://relay.invalid/winmng/test/wsp/ws/rdp/input');
     connections[0].onopen();

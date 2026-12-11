@@ -15,7 +15,7 @@ function queue() {
     const timers = new Map(); let nextTimer = 0;
     const socket = { readyState: 1, bufferedAmount: 0, send(packet) { socketSent.push(JSON.parse(packet)); }, close() { this.readyState = 3; } };
     let active = 0, peak = 0;
-    let config = { monitor: 1, session_id: 7, desktop_session: 'temporary-desktop' };
+    let config = { monitor: 1, session_id: 7 };
     const sandbox = vm.createContext({
         AbortController,
         setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; },
@@ -111,12 +111,12 @@ test('queued packets preserve destination metadata captured at enqueue', async (
     q.send('mousemove', point(0.1));
     await tick();
     q.send('click', point(0.2));
-    q.setConfig({ monitor: 2, session_id: 8, desktop_session: 'other-temporary-desktop' });
+    q.setConfig({ monitor: 2, session_id: 8 });
     q.send('mousemove', point(0.3));
     await q.drain();
     assert.equal(q.sent[1].monitor, 1);
     assert.equal(q.sent[1].session_id, 7);
-    assert.equal(q.sent[1].desktop_session, 'temporary-desktop');
+    assert.equal(Object.hasOwn(q.sent[1], 'desktop_session'), false);
     assert.equal(q.sent[2].monitor, 2);
     assert.equal(q.sent[2].session_id, 8);
 });
@@ -125,13 +125,13 @@ test('drag release returns to the desktop that received its press after switchin
     const q = queue();
     q.send('mousedown', point(0.2));
     await tick();
-    q.setConfig({ monitor: 2, session_id: 8, desktop_session: 'other-temporary-desktop' });
+    q.setConfig({ monitor: 2, session_id: 8 });
     q.send('mouseup', point(0.8));
     await q.drain();
     assert.deepEqual(q.sent.map(item => item.action), ['mousedown', 'mouseup']);
     assert.equal(q.sent[1].monitor, 1);
     assert.equal(q.sent[1].session_id, 7);
-    assert.equal(q.sent[1].desktop_session, 'temporary-desktop');
+    assert.equal(Object.hasOwn(q.sent[1], 'desktop_session'), false);
     assert.equal(q.sent[1].x_percent, 0.8);
 });
 
@@ -333,10 +333,12 @@ test('socket reconnect never replays uncertain text or clicks through HTTP', asy
 test('release after a desktop switch uses HTTP for the original destination', async () => {
     const q = queue(); q.connect();
     q.send('mousedown', point(0.2)); await tick(); await q.ack(0);
-    q.setConfig({ monitor: 2, session_id: 8, desktop_session: 'new-desktop' });
+    q.setConfig({ monitor: 2, session_id: 8 });
     q.connect(); q.send('mouseup', point(0.8)); await tick();
     assert.equal(q.sent[0].action, 'mouseup');
-    assert.equal(q.sent[0].desktop_session, 'temporary-desktop');
+    assert.equal(q.sent[0].monitor, 1);
+    assert.equal(q.sent[0].session_id, 7);
+    assert.equal(Object.hasOwn(q.sent[0], 'desktop_session'), false);
     assert.equal(q.socketSent.length, 1, 'new desktop socket cannot receive the old release');
     await q.drain(); q.disconnect();
 });

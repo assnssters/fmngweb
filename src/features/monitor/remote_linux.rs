@@ -1,7 +1,7 @@
 //! Linux desktop capture and input adapters.
 //!
 //! X11 input and clipboard use a persistent native protocol connection.
-//! Capture and Wayland adapters use bounded helpers with per-session environment.
+//! Capture and Wayland adapters use bounded helpers with the current desktop environment.
 use super::{MAX_CAPTURE_PIXELS, Monitor};
 use serde_json::Value;
 use std::{
@@ -30,9 +30,6 @@ pub struct DesktopEnvironment {
     pub wayland_display: Option<String>,
     pub runtime_dir: Option<String>,
     pub xauthority: Option<String>,
-    pub dimensions: Option<(u32, u32)>,
-    pub uid: Option<u32>,
-    pub gid: Option<u32>,
     pub home: Option<String>,
 }
 
@@ -44,9 +41,6 @@ impl Default for DesktopEnvironment {
             wayland_display: env::var("WAYLAND_DISPLAY").ok().filter(|v| !v.is_empty()),
             runtime_dir: env::var("XDG_RUNTIME_DIR").ok().filter(|v| !v.is_empty()),
             xauthority: env::var("XAUTHORITY").ok().filter(|v| !v.is_empty()),
-            dimensions: None,
-            uid: None,
-            gid: None,
             home: env::var("HOME").ok().filter(|v| !v.is_empty()),
         }
     }
@@ -78,25 +72,6 @@ impl DesktopEnvironment {
                 command.env_remove("DISPLAY").env_remove("XAUTHORITY");
             }
             _ => {}
-        }
-        if let (Some(uid), Some(gid)) = (self.uid, self.gid) {
-            // Run capture/input helpers as the desktop owner so wlroots
-            // socket permissions work when winmng itself is a service/root.
-            unsafe {
-                command.pre_exec(move || {
-                    let current_uid = libc::geteuid();
-                    if current_uid == 0 && libc::setgroups(0, std::ptr::null()) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if libc::getegid() != gid && libc::setgid(gid) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    if current_uid != uid && libc::setuid(uid) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
         }
     }
 }
@@ -288,17 +263,6 @@ fn parse_offset(value: &str) -> (i32, i32) {
 }
 
 fn x11_monitors(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, String> {
-    if let Some((width, height)) = environment.dimensions {
-        if width == 0 || height == 0 || width as u64 * height as u64 > MAX_CAPTURE_PIXELS {
-            return Err("Invalid desktop session dimensions".into());
-        }
-        return Ok(vec![Monitor {
-            left: 0,
-            top: 0,
-            width,
-            height,
-        }]);
-    }
     native_x11::monitors(environment)
 }
 

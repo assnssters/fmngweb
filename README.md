@@ -82,7 +82,6 @@ Khi chạy với thư mục dữ liệu mới, server tự tạo `config.json` n
   },
   "remote_desktop": {
     "backend": "auto",
-    "default_xstartup": "foot",
     "fps": 25,
     "quality": 70,
     "scale": 0.7,
@@ -122,8 +121,8 @@ với trình duyệt và máy kết nối tới relay.
 `windows`); bàn phím, chuột và clipboard dùng cùng phiên/backend capture.
 FPS, JPEG quality và scale được giới hạn khi đọc cấu hình. `allow_input`
 mặc định là `false`. Chỉnh capture, input và chất lượng trong hộp bánh răng
-ngay trong tab **Remote desktop**; trang **Settings** chung chỉ đặt lệnh
-`default_xstartup`. Các tùy chọn này được lưu vào `config.json`.
+ngay trong tab **Remote desktop**. Các tùy chọn này được lưu vào `config.json`;
+các trường cấu hình cũ không còn dùng vẫn được giữ trong file đã có.
 
 Trên điện thoại, vùng Remote hoạt động như bàn rê chuột: kéo một ngón để rê,
 chạm một ngón để click trái, chạm hai ngón để click phải, kéo hai ngón
@@ -133,8 +132,8 @@ Chạm hai lần rồi giữ và kéo để kéo thả bằng chuột trái.
 
 Thanh điều khiển dưới vùng Remote có ba hàng: Settings/Audio/Keyboard/
 Zoom/Fullscreen và hai hàng phím tắt. Phím lên nằm ngay trên phím xuống;
-các nút lớn hơn, thanh có khoảng cách 12 px với hai cạnh màn hình. Cuộn ngang
-vùng phím để dùng các phím bổ sung.
+hai hàng phím dưới dùng nút gọn, thanh có khoảng cách 12 px với hai cạnh
+màn hình. Cuộn ngang vùng phím để dùng các phím bổ sung.
 Ctrl/Alt/Shift giữ trạng thái tới lần bấm tiếp theo để ghép với phím khác;
 phím điều hướng, Delete và Backspace hỗ trợ nhấn giữ. Các nút điều khiển
 không tự mở/đóng bàn phím ảo. Nút Keyboard điều khiển bàn phím; khung Remote
@@ -144,21 +143,14 @@ co lại để giữ cả ba hàng phía trên bàn phím. Trong Settings của 
 `relay.token` là token đăng ký tùy chọn dùng chung giữa relay và agent;
 không đưa token thật vào Git.
 
-Remote desktop không tạo desktop X11 mới. Để tạo phiên **Wayland**, nhập
-lệnh startup và bấm **Create session** trong hộp cài đặt. Wayland cần
-`sway` (backend headless wlroots) và `grim`.
+Remote desktop capture và điều khiển màn hình có sẵn trên máy; không tạo
+màn hình ảo X11, Wayland hoặc chạy lệnh startup. Trên Linux, chạy manager
+trong môi trường có `DISPLAY` hoặc `WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR`
+của desktop cần truy cập. Capture Wayland dùng `grim` khi compositor hỗ trợ.
 Chuột, bàn phím và clipboard X11 dùng giao thức X11/XTEST trực tiếp bằng Rust,
 không cần `xdotool` hoặc `xclip`. Server X11 phải bật extension XTEST và cho
 phép tài khoản chạy manager truy cập display/Xauthority. Wayland vẫn tuân theo
 quyền của compositor và các công cụ `wtype`, `wl-copy`/`wl-paste` khi có.
-Lệnh startup phải giữ ứng dụng/desktop chạy, ví dụ `exec foot` cho Wayland
-khi đã cài ứng dụng tương ứng. Phiên tạo thành
-công xuất hiện trong danh sách màn hình. **Open log** mở hộp realtime giữ
-90 dòng cuối, có **Copy all**; chỉ các phiên tạo ở đây mới có log này.
-Nếu server màn hình, lệnh startup hoặc capture khởi động lỗi, tiến trình
-của phiên mới được dừng và log lỗi vẫn còn để xem.
-Khi manager chạy bằng root, desktop và startup chạy dưới người gọi `sudo`
-nếu có; nếu không, chúng chạy dưới `nobody` với home tạm `/tmp`.
 
 Để tiếp tục dùng mật khẩu, ID và module của project cũ, chỉ định cùng thư mục
 dữ liệu cho mọi lệnh, ví dụ `./winmng --root /path/to/fmngweb --port 8765`.

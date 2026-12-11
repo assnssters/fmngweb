@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
     body::{Body, Bytes},
     extract::{
-        Path as RoutePath, Query, State, WebSocketUpgrade,
+        Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
@@ -29,9 +29,6 @@ mod remote_gpu;
 #[cfg(not(windows))]
 #[path = "remote_linux.rs"]
 mod remote_linux;
-#[cfg(not(windows))]
-#[path = "remote_session.rs"]
-mod remote_session;
 const MAX_CAPTURE_PIXELS: u64 = 8_388_608;
 const MAX_JPEG_BYTES: usize = 24 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 4096;
@@ -75,8 +72,6 @@ pub struct RemoteState {
     stream_client: reqwest::Client,
     pub desktop_config: Mutex<config::RemoteDesktopConfig>,
     settings_write: Mutex<()>,
-    #[cfg(not(windows))]
-    sessions: remote_session::Manager,
 }
 impl RemoteState {
     pub fn new(root: &Path) -> Self {
@@ -113,8 +108,6 @@ impl RemoteState {
                 .expect("Streaming HTTP client"),
             desktop_config: Mutex::new(desktop_config),
             settings_write: Mutex::new(()),
-            #[cfg(not(windows))]
-            sessions: remote_session::Manager::new(),
         }
     }
 }
@@ -134,14 +127,6 @@ pub fn router() -> Router<AppState> {
             get(rdp_settings).put(update_rdp_settings),
         )
         .route("/api/rdp/capabilities", get(rdp_capabilities))
-        .route(
-            "/api/rdp/sessions",
-            get(desktop_sessions).post(create_desktop_session),
-        )
-        .route(
-            "/api/rdp/sessions/{id}",
-            get(desktop_session).delete(stop_desktop_session),
-        )
 }
 fn err(status: StatusCode, s: impl Into<String>) -> ApiError {
     ApiError(status, s.into())
@@ -176,7 +161,6 @@ struct CaptureConfig {
     scale: f64,
     session_id: Option<u32>,
     backend: String,
-    desktop_session: Option<String>,
     #[cfg(not(windows))]
     environment: remote_linux::DesktopEnvironment,
     allow_input: bool,
@@ -191,7 +175,6 @@ impl Default for CaptureConfig {
             scale: 0.7,
             session_id: None,
             backend: "auto".into(),
-            desktop_session: None,
             #[cfg(not(windows))]
             environment: remote_linux::DesktopEnvironment::default(),
             allow_input: false,
@@ -220,14 +203,6 @@ impl CaptureConfig {
         if let Some(n) = v.get("scale").and_then(number).filter(|n| n.is_finite()) {
             self.scale = n.clamp(0.1, 1.)
         }
-        if let Some(s) = v.get("desktop_session") {
-            self.desktop_session = s
-                .as_str()
-                .filter(|s| {
-                    !s.is_empty() && s.len() <= 64 && s.bytes().all(|c| c.is_ascii_alphanumeric())
-                })
-                .map(str::to_owned);
-        }
         if let Some(s) = v.get("session_id") {
             self.session_id = s
                 .as_u64()
@@ -236,7 +211,7 @@ impl CaptureConfig {
         }
     }
     fn json(&self) -> Value {
-        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"backend":self.backend,"session_id":self.session_id,"desktop_session":self.desktop_session,"allow_input":self.allow_input,"frame_ack":self.frame_ack})
+        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"backend":self.backend,"session_id":self.session_id,"allow_input":self.allow_input,"frame_ack":self.frame_ack})
     }
 }
 fn capture_config(state: &RemoteState) -> CaptureConfig {
@@ -252,10 +227,12 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         monitor: 1,
         scale: c.scale.clamp(0.1, 1.0),
         session_id: None,
-        backend: c.backend,
-        desktop_session: None,
         #[cfg(not(windows))]
-        environment: remote_linux::DesktopEnvironment::default(),
+        environment: remote_linux::DesktopEnvironment {
+            backend: c.backend.clone(),
+            ..Default::default()
+        },
+        backend: c.backend,
         allow_input: c.allow_input,
         frame_ack: false,
     }
@@ -289,6 +266,10 @@ fn selection(state: &RemoteState, headers: &HeaderMap) -> CaptureConfig {
                 let mut cfg = cfg.clone();
                 cfg.backend = defaults.backend;
                 cfg.allow_input = defaults.allow_input;
+                #[cfg(not(windows))]
+                {
+                    cfg.environment = defaults.environment;
+                }
                 cfg
             })
         })
@@ -301,14 +282,12 @@ fn request_selection(
 ) -> CaptureConfig {
     let mut cfg = selection(state, headers);
     let mut fields = serde_json::Map::new();
-    for name in ["monitor", "session_id", "desktop_session"] {
+    for name in ["monitor", "session_id"] {
         if let Some(value) = query.get(name) {
             fields.insert(
                 name.into(),
                 if value.is_empty() || value == "null" {
                     Value::Null
-                } else if name == "desktop_session" {
-                    json!(value)
                 } else {
                     value.parse::<u64>().map(Value::from).unwrap_or(Value::Null)
                 },
@@ -360,10 +339,7 @@ fn socket_input(value: &Value, cfg: &CaptureConfig) -> Result<(u64, Value), ApiE
     validate_action(&data)?;
     let mut target = cfg.clone();
     target.update(&data);
-    if target.monitor != cfg.monitor
-        || target.session_id != cfg.session_id
-        || target.desktop_session != cfg.desktop_session
-    {
+    if target.monitor != cfg.monitor || target.session_id != cfg.session_id {
         return Err(err(
             StatusCode::CONFLICT,
             "Input destination differs from this desktop connection",
@@ -478,7 +454,7 @@ async fn monitor_list(
             Ok(monitors) => {
                 for (index, monitor) in monitors.into_iter().enumerate() {
                     items.push(json!({
-                        "session_id":null,"desktop_session":null,"monitor":index+1,
+                        "session_id":null,"monitor":index+1,
                         "label":format!("[Local] Display {} ({}x{})",index+1,monitor.width,monitor.height),
                         "width":monitor.width,"height":monitor.height,
                         "left":monitor.left,"top":monitor.top,"type":"local"
@@ -488,8 +464,6 @@ async fn monitor_list(
             }
             Err(error) => Some(error),
         };
-        #[cfg(not(windows))]
-        items.extend(remote.sessions.monitors());
         #[cfg(windows)]
         let headless = false;
         if items.is_empty() && !headless && let Some(error) = error {
@@ -501,35 +475,6 @@ async fn monitor_list(
     .map_err(|e| desktop_error(e.to_string()))?
     .map_err(desktop_error)?;
     Ok(Json(json!(items)))
-}
-fn resolve_desktop(state: &RemoteState, cfg: CaptureConfig) -> Result<CaptureConfig, ApiError> {
-    #[cfg(not(windows))]
-    {
-        let mut cfg = cfg;
-        cfg.environment = if let Some(id) = &cfg.desktop_session {
-            state.sessions.environment(id).map_err(desktop_error)?
-        } else {
-            remote_linux::DesktopEnvironment {
-                backend: cfg.backend.clone(),
-                ..Default::default()
-            }
-        };
-        if cfg.desktop_session.is_some() {
-            cfg.backend = cfg.environment.backend.clone();
-            cfg.session_id = None;
-        }
-        Ok(cfg)
-    }
-    #[cfg(windows)]
-    {
-        let _ = state;
-        if cfg.desktop_session.is_some() {
-            return Err(desktop_error(
-                "Created desktop sessions require Linux".into(),
-            ));
-        }
-        Ok(cfg)
-    }
 }
 async fn rdp(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
     let key = browser_key(&headers);
@@ -569,17 +514,6 @@ async fn rdp_input_socket(mut socket: WebSocket, state: Arc<RemoteState>, local_
     if local_only {
         cfg.allow_input = value["allow_input"].as_bool().unwrap_or(false);
     }
-    let cfg = match resolve_desktop(&state, cfg) {
-        Ok(cfg) => cfg,
-        Err(error) => {
-            let _ = send_socket(
-                &mut socket,
-                Message::Text(json!({"error":error.1}).to_string().into()),
-            )
-            .await;
-            return;
-        }
-    };
     if !local_only
         && let Some(sid) = cfg
             .session_id
@@ -674,17 +608,6 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
             cfg.allow_input = v["allow_input"].as_bool().unwrap_or(false);
         }
     }
-    cfg = match resolve_desktop(&state, cfg) {
-        Ok(cfg) => cfg,
-        Err(e) => {
-            let _ = send_socket(
-                &mut socket,
-                Message::Text(json!({"error":e.1}).to_string().into()),
-            )
-            .await;
-            return;
-        }
-    };
     remember(&state, &key, &cfg);
     let Ok(permit) = state.captures.clone().try_acquire_owned() else {
         let _ = send_socket(
@@ -762,9 +685,9 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
                         },
                         _=>{
                             let mut cfg=config_tx.borrow().clone();
-                            let old_session=(cfg.session_id,cfg.desktop_session.clone());
+                            let old_session=cfg.session_id;
                             cfg.update(&v);
-                            if (cfg.session_id,cfg.desktop_session.clone())!=old_session{break}
+                            if cfg.session_id!=old_session{break}
                             remember(&state,&key,&cfg);config_tx.send_replace(cfg);
                         }
                     }
@@ -1139,7 +1062,7 @@ async fn screenshot_for_state(
             "Maximum two desktop captures at once",
         )
     })?;
-    let cfg = resolve_desktop(&state, selection(&state, &headers))?;
+    let cfg = selection(&state, &headers);
     if let Some(sid) = cfg
         .session_id
         .filter(|s| *s != crate::windows_agent::own_session_id())
@@ -1366,7 +1289,6 @@ async fn action(
         )
         .await;
     }
-    let cfg = resolve_desktop(&state.remote, cfg)?;
     execute_desktop_input(state.remote, cfg, data, false).await?;
     Ok(Json(json!({"status":"ok"})).into_response())
 }
@@ -1425,7 +1347,6 @@ async fn rdp_settings(State(state): State<AppState>) -> Result<Json<Value>, ApiE
     })?;
     Ok(Json(json!({
         "backend": c.backend,
-        "default_xstartup": c.default_xstartup,
         "fps": c.fps,
         "quality": c.quality,
         "scale": c.scale,
@@ -1458,12 +1379,6 @@ async fn update_rdp_settings(
         &mut cfg.remote_desktop.backend,
         &["auto", "x11", "wayland", "gpu", "windows"],
     )?;
-    if let Some(startup) = value.get("default_xstartup") {
-        cfg.remote_desktop.default_xstartup = startup
-            .as_str()
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "default_xstartup must be a string"))?
-            .to_owned();
-    }
     if let Some(n) = value.get("fps").and_then(number) {
         if !n.is_finite() {
             return Err(err(StatusCode::BAD_REQUEST, "fps must be finite"));
@@ -1505,158 +1420,20 @@ async fn update_rdp_settings(
         *current = cfg.remote_desktop.clone();
     }
     Ok(Json(
-        json!({"status":"ok","backend":cfg.remote_desktop.backend,"default_xstartup":cfg.remote_desktop.default_xstartup,"fps":cfg.remote_desktop.fps,"quality":cfg.remote_desktop.quality,"scale":cfg.remote_desktop.scale,"allow_input":cfg.remote_desktop.allow_input}),
+        json!({"status":"ok","backend":cfg.remote_desktop.backend,"fps":cfg.remote_desktop.fps,"quality":cfg.remote_desktop.quality,"scale":cfg.remote_desktop.scale,"allow_input":cfg.remote_desktop.allow_input}),
     ))
 }
 
-async fn desktop_sessions(State(state): State<AppState>) -> Json<Value> {
-    #[cfg(not(windows))]
-    {
-        Json(json!(state.remote.sessions.list()))
-    }
-    #[cfg(windows)]
-    {
-        let _ = state;
-        Json(json!([]))
-    }
-}
-async fn create_desktop_session(
-    State(state): State<AppState>,
-    Json(value): Json<Value>,
-) -> Result<Json<Value>, ApiError> {
-    #[cfg(not(windows))]
-    {
-        let kind = value
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or("wayland")
-            .to_owned();
-        if kind != "wayland" {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Only Wayland desktop sessions can be created",
-            ));
-        }
-        let startup = match value.get("startup") {
-            Some(value) => value
-                .as_str()
-                .ok_or_else(|| err(StatusCode::BAD_REQUEST, "startup must be a string"))?
-                .to_owned(),
-            None => state
-                .remote
-                .desktop_config
-                .lock()
-                .map_err(|_| {
-                    err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "Remote settings lock poisoned",
-                    )
-                })?
-                .default_xstartup
-                .clone(),
-        };
-        if startup.trim().is_empty() || startup.len() > 8192 || startup.contains('\0') {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "startup must contain 1–8192 bytes without NUL",
-            ));
-        }
-        let dimension = |key: &str, default| -> Result<u32, ApiError> {
-            match value.get(key) {
-                None => Ok(default),
-                Some(value) => value
-                    .as_u64()
-                    .filter(|n| (320..=4096).contains(n))
-                    .map(|n| n as u32)
-                    .ok_or_else(|| {
-                        err(
-                            StatusCode::BAD_REQUEST,
-                            format!("{key} must be between 320 and 4096"),
-                        )
-                    }),
-            }
-        };
-        let width = dimension("width", 1280)?;
-        let height = dimension("height", 720)?;
-        if u64::from(width) * u64::from(height) > MAX_CAPTURE_PIXELS {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Session exceeds the 8 megapixel capture limit",
-            ));
-        }
-        let result = tokio::task::spawn_blocking(move || {
-            state.remote.sessions.start(&kind, &startup, width, height)
-        })
-        .await
-        .map_err(|e| desktop_error(e.to_string()))?
-        .map_err(|e| err(StatusCode::TOO_MANY_REQUESTS, e))?;
-        Ok(Json(result))
-    }
-    #[cfg(windows)]
-    {
-        let _ = (state, value);
-        Err(desktop_error(
-            "Creating desktop sessions requires Linux".into(),
-        ))
-    }
-}
-async fn desktop_session(
-    State(state): State<AppState>,
-    RoutePath(id): RoutePath<String>,
-) -> Result<Json<Value>, ApiError> {
-    #[cfg(not(windows))]
-    {
-        state
-            .remote
-            .sessions
-            .get(&id)
-            .map(Json)
-            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Created desktop session not found"))
-    }
-    #[cfg(windows)]
-    {
-        let _ = (state, id);
-        Err(err(
-            StatusCode::NOT_FOUND,
-            "Created desktop session not found",
-        ))
-    }
-}
-async fn stop_desktop_session(
-    State(state): State<AppState>,
-    RoutePath(id): RoutePath<String>,
-) -> Result<Json<Value>, ApiError> {
-    #[cfg(not(windows))]
-    {
-        tokio::task::spawn_blocking(move || state.remote.sessions.stop(&id))
-            .await
-            .map_err(|e| desktop_error(e.to_string()))?
-            .map(Json)
-            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Created desktop session not found"))
-    }
-    #[cfg(windows)]
-    {
-        let _ = (state, id);
-        Err(err(
-            StatusCode::NOT_FOUND,
-            "Created desktop session not found",
-        ))
-    }
-}
 async fn rdp_capabilities(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    let cfg = resolve_desktop(
-        &state.remote,
-        request_selection(&state.remote, &headers, &query),
-    )?;
+    let cfg = request_selection(&state.remote, &headers, &query);
     #[cfg(not(windows))]
     {
         let value = tokio::task::spawn_blocking(move || {
             let mut value = remote_linux::capabilities_in(&cfg.environment);
-            value["sessions"] = remote_session::capabilities();
             value["input_ws"] = json!(true);
             value["frame_ack"] = json!(true);
             value
@@ -1698,10 +1475,7 @@ async fn clipboard_get(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
-    let cfg = resolve_desktop(
-        &state.remote,
-        request_selection(&state.remote, &headers, &query),
-    )?;
+    let cfg = request_selection(&state.remote, &headers, &query);
     if let Some(sid) = cfg
         .session_id
         .filter(|s| *s != crate::windows_agent::own_session_id())
@@ -1738,7 +1512,6 @@ async fn clipboard_set(
 ) -> Result<Response, ApiError> {
     let mut cfg = selection(&state.remote, &headers);
     cfg.update(&data);
-    let cfg = resolve_desktop(&state.remote, cfg)?;
     if let Some(sid) = cfg
         .session_id
         .filter(|s| *s != crate::windows_agent::own_session_id())
@@ -1890,8 +1663,6 @@ pub fn start_agents(state: &Arc<RemoteState>) {
 }
 pub fn stop_agents() {
     STOPPING.store(true, Ordering::Release);
-    #[cfg(not(windows))]
-    remote_session::shutdown_all();
     crate::windows_agent::stop_agents()
 }
 /// Agent mode intentionally has its own loopback router and never serves the
@@ -2975,22 +2746,22 @@ mod tests {
     fn socket_actions_keep_the_connection_destination_and_pointer_type() {
         let cfg = CaptureConfig {
             monitor: 3,
-            desktop_session: Some("created123".into()),
+            session_id: Some(42),
             ..Default::default()
         };
         let input = json!({"type":"input","id":1,"data":{
             "action":"mousedown","type":"touch","button":"left",
-            "monitor":3,"session_id":null,"desktop_session":"created123"
+            "monitor":3,"session_id":42
         }});
         let (id, data) = socket_input(&input, &cfg).unwrap();
         assert_eq!(id, 1);
         assert_eq!(data["type"], "touch");
-        for field in ["monitor", "desktop_session"] {
+        for field in ["monitor", "session_id"] {
             let mut wrong = input.clone();
             wrong["data"][field] = if field == "monitor" {
                 json!(4)
             } else {
-                json!("other")
+                json!(43)
             };
             assert!(matches!(
                 socket_input(&wrong, &cfg),
@@ -3034,7 +2805,7 @@ mod tests {
         assert!(held.is_empty());
     }
     #[test]
-    fn clipboard_query_can_clear_an_old_created_session() {
+    fn clipboard_query_can_clear_an_old_windows_session() {
         let state = RemoteState::with_config(config::RemoteDesktopConfig::default());
         let headers = HeaderMap::new();
         remember(
@@ -3042,7 +2813,6 @@ mod tests {
             &browser_key(&headers),
             &CaptureConfig {
                 monitor: 2,
-                desktop_session: Some("old123".into()),
                 session_id: Some(42),
                 ..Default::default()
             },
@@ -3052,13 +2822,33 @@ mod tests {
             &headers,
             &HashMap::from([
                 ("monitor".into(), "1".into()),
-                ("desktop_session".into(), "".into()),
                 ("session_id".into(), "null".into()),
             ]),
         );
         assert_eq!(cfg.monitor, 1);
-        assert_eq!(cfg.desktop_session, None);
         assert_eq!(cfg.session_id, None);
+    }
+    #[cfg(not(windows))]
+    #[test]
+    fn remembered_display_uses_current_capture_backend_and_permission() {
+        let state = RemoteState::with_config(config::RemoteDesktopConfig {
+            backend: "x11".into(),
+            ..Default::default()
+        });
+        let headers = HeaderMap::new();
+        let mut remembered = capture_config(&state);
+        remembered.monitor = 2;
+        remember(&state, &browser_key(&headers), &remembered);
+        {
+            let mut settings = state.desktop_config.lock().unwrap();
+            settings.backend = "wayland".into();
+            settings.allow_input = true;
+        }
+        let cfg = selection(&state, &headers);
+        assert_eq!(cfg.monitor, 2);
+        assert_eq!(cfg.backend, "wayland");
+        assert_eq!(cfg.environment.backend, "wayland");
+        assert!(cfg.allow_input);
     }
     #[tokio::test]
     async fn disabled_socket_input_cannot_override_permission_and_operations_are_bounded() {
