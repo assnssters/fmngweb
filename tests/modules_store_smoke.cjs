@@ -71,6 +71,7 @@ async function main() {
             fs.writeFile(path.join(repository, 'one.zip'), first),
             fs.writeFile(path.join(repository, 'two.zip'), second),
             fs.writeFile(path.join(repository, 'alien.zip'), zip({ 'manifest.json': JSON.stringify(manifest('3.0.0', 'alien')) })),
+            fs.writeFile(path.join(repository, 'escape.zip'), zip({ 'manifest.json': JSON.stringify(manifest('6.0.0')), '../escape.txt': 'outside' })),
             fs.writeFile(path.join(repository, 'manifest.json'), JSON.stringify(manifest('1.0.0', 'direct_module'))),
             fs.writeFile(path.join(repository, 'broken.json'), '{broken'),
             fs.writeFile(path.join(repository, 'oversized.json'), ' '.repeat(2 * 1024 * 1024 + 1))
@@ -80,7 +81,9 @@ async function main() {
                 { version: '2.0.0', url: 'two.zip', sha256: crypto.createHash('sha256').update(second).digest('hex') },
                 { version: '1.0.0', url: 'one.zip' },
                 { version: '3.0.0', url: 'alien.zip' },
-                { version: '4.0.0', url: 'two.zip', sha256: '0'.repeat(64) }
+                { version: '4.0.0', url: 'two.zip', sha256: '0'.repeat(64) },
+                { version: '5.0.0', url: 'two.zip' },
+                { version: '6.0.0', url: 'escape.zip' }
             ] }] };
         await fs.writeFile(path.join(repository, 'index.json'), JSON.stringify(catalog));
         await fs.writeFile(path.join(repository, 'worker'), JSON.stringify(catalog));
@@ -165,6 +168,9 @@ async function main() {
         await install('1.0.0', '2.0.0', 409);
         await install('3.0.0', '2.0.0', 400);
         await install('4.0.0', '2.0.0', 400);
+        await install('5.0.0', '2.0.0', 400);
+        await install('6.0.0', '2.0.0', 400);
+        await assert.rejects(fs.stat(path.join(data, 'modules', 'escape.txt')), { code: 'ENOENT' });
         assert.equal((await api('/api/modules/detail?id=' + id)).manifest.version, '2.0.0', 'rejected packages leave live version intact');
         assert.equal(await fs.readFile(path.join(directory, 'main.txt'), 'utf8'), 'second');
         assert.equal(await fs.readFile(path.join(directory, 'module_config.json'), 'utf8'), config);
