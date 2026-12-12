@@ -140,7 +140,7 @@ chuyển relay. Không đưa token, mật khẩu hoặc dữ liệu riêng vào 
 | File Manager (`/file_manager`) | Duyệt, sửa, upload/download, nén/giải nén; hỗ trợ Unicode và HTTP Range |
 | Console (`/shell`) | Terminal PTY/ConPTY, tab độc lập, phím phụ và bàn phím mobile |
 | Remote Desktop (`/monitor`) | Xem/điều khiển desktop đang có, clipboard và âm thanh khi nền tảng hỗ trợ |
-| App Modules (`/app_modules`) | Cài manifest JSON/gói ZIP, mở GUI và chạy hành động của module |
+| Module Store (`/module_store`) | Duyệt repository, chọn phiên bản, cài/gỡ module thành tab trên drawer; vẫn nhận JSON/ZIP |
 | Settings (`/settings`) | Ngôn ngữ, sáng/tối, cỡ chữ terminal và cấu hình HTTP/HTTPS |
 
 Ngôn ngữ, theme và cỡ chữ 8–32 px lưu riêng trong trình duyệt. File Manager
@@ -214,6 +214,18 @@ lưu cấu hình hiện có; hủy không đổi giá trị. HTML GUI cũng có 
 `module_config.json`, dữ liệu đã có trong `data/` và file cũ không có trong
 gói mới; nên lưu dữ liệu lâu dài trong `data/`. Gói lỗi hoặc module có
 symlink/file đặc biệt bị từ chối cập nhật.
+
+**Module Store:** dán URL repository vào ô tìm kiếm rồi tải danh mục.
+Repository có thể là HTTP(S) static site, Cloudflare Worker, file JSON trực
+tiếp hoặc URL GitHub được hỗ trợ. Danh mục và package được tải bởi server,
+không cần CORS ở repository. Danh sách nguồn lưu riêng trong trình duyệt.
+Chọn phiên bản trước khi cài/cập nhật; server kiểm tra ID, phiên bản gói và
+phiên bản hiện đang cài để từ chối thao tác cũ/xung đột. Cập nhật giữ dữ liệu
+như Update ZIP. Sau khi cài, module xuất hiện dưới nhóm tab động trong drawer;
+nhóm mặc định luôn giữ Terminal, Remote, Task Manager và các mục tích hợp.
+Có thể kéo cạnh drawer hoặc dùng phím mũi tên trên tay nắm để đổi chiều rộng.
+`/app_modules` và các API cũ tiếp tục hoạt động. Xem [modules/README.md](modules/README.md)
+về định dạng repository và module QEMU cài riêng.
 
 ## Build từ source
 

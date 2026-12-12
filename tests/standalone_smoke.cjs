@@ -80,7 +80,7 @@ async function main() {
         });
         assert.ok([302, 303].includes(auth.status), `login redirect: ${auth.status}`);
         const cookie = auth.headers.get('set-cookie').split(';')[0];
-        for (const route of ['/', '/file_manager', '/shell', '/monitor', '/app_modules', '/settings']) {
+        for (const route of ['/', '/file_manager', '/shell', '/monitor', '/app_modules', '/module_store', '/settings']) {
             const response = await fetch(base + route, { headers: { cookie } });
             assert.equal(response.status, 200, route);
             assert.ok(!(await response.text()).includes('{%'), route);
