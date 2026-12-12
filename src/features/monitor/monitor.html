@@ -1028,9 +1028,11 @@ window.WinMNGSettings?.registerTranslations({
         const opt = sel.options[sel.selectedIndex];
         const sessionId = opt && opt.dataset.sessionId !== '' ? parseInt(opt.dataset.sessionId) : null;
         const monitorIdx = opt ? parseInt(opt.dataset.monitorIdx || '1') : 1;
+        const codec = document.getElementById('setting-codec').value;
+        const encoder = document.getElementById('setting-encoder').value;
         return {
-            codec: document.getElementById('setting-codec').value,
-            encoder: document.getElementById('setting-encoder').value,
+            codec,
+            encoder: encoder === 'auto' ? (desktopCodecInfos.find(info => info.codec === codec)?.encoder || 'auto') : encoder,
             preset: document.getElementById('setting-preset').value,
             decoder: document.getElementById('setting-decoder').value,
             fps: parseInt(document.getElementById('setting-fps').value),

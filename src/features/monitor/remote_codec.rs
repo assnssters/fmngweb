@@ -1242,7 +1242,12 @@ mod tests {
             else {
                 continue;
             };
-            for (preset, quality) in info.presets.iter().map(|preset| (*preset, 70)).chain([(info.default_preset, 100)]) {
+            for (preset, quality) in info
+                .presets
+                .iter()
+                .map(|preset| (*preset, 70))
+                .chain([(info.default_preset, 100)])
+            {
                 let mut encoder =
                     Encoder::new(codec, 64, 64, 10, quality, info.encoder, preset).unwrap();
                 let pid = encoder.child.id();

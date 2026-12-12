@@ -80,7 +80,8 @@ test('legacy and invalid encoder preferences use automatic safe defaults', async
     for (const saved of [{ codec: 'h264' }, { codec: 'h264', encoder: 'fake -i secret', preset: '<img src=x onerror=alert(1)>' }]) {
         const f = codecFixture({ saved, infos: [cpu()] });
         f.sandbox.loadRDPConfig(); await f.sandbox.loadDesktopCodecOptions();
-        assert.equal(f.value().encoder, 'auto');
+        assert.equal(f.fields['setting-encoder'].value, 'auto');
+        assert.equal(f.value().encoder, 'libx264');
         assert.equal(f.value().preset, 'auto');
         assert.equal(f.value().codec, 'h264');
     }
@@ -93,7 +94,8 @@ test('changing encoders or codecs clears incompatible presets and builtin format
     assert.equal(f.value().preset, 'auto');
     f.fields['setting-preset'].value = 'slow'; await f.sandbox.updateDesktopCodec('preset');
     f.fields['setting-codec'].value = 'av1'; await f.sandbox.updateDesktopCodec('codec');
-    assert.equal(f.value().encoder, 'auto'); assert.equal(f.value().preset, 'auto');
+    assert.equal(f.fields['setting-encoder'].value, 'auto'); assert.equal(f.value().preset, 'auto');
+    assert.equal(f.value().encoder, 'libaom-av1');
     f.fields['setting-codec'].value = 'raw'; await f.sandbox.updateDesktopCodec('codec');
     assert.equal(f.fields['setting-encoder'].disabled, true); assert.equal(f.fields['setting-preset'].disabled, true);
     assert.equal(f.value().encoder, 'auto'); assert.equal(f.value().preset, 'auto');
@@ -104,8 +106,21 @@ test('codec support tests each profile and retains a codec when only one encoder
     f.sandbox.loadRDPConfig(); await f.sandbox.loadDesktopCodecOptions();
     assert.equal(f.fields['setting-codec'].options.find(option => option.value === 'h264').disabled, false);
     assert.deepEqual(f.fields['setting-encoder'].options.map(option => option.value), ['auto', 'libx264']);
-    assert.equal(f.value().encoder, 'auto');
+    assert.equal(f.fields['setting-encoder'].value, 'auto');
+    assert.equal(f.value().encoder, 'libx264');
     assert.equal(f.probes.length, 2);
+});
+
+test('automatic encoding selects the first browser-compatible profile when earlier CPU profiles cannot decode', async () => {
+    const f = codecFixture({ saved: { codec: 'h264' }, infos: [cpu(), gpu()], support: config => config.codec.endsWith('-gpu') });
+    f.sandbox.loadRDPConfig(); await f.sandbox.loadDesktopCodecOptions();
+    assert.deepEqual(f.fields['setting-encoder'].options.map(option => option.value), ['auto', 'h264_nvenc']);
+    assert.equal(f.fields['setting-encoder'].value, 'auto');
+    assert.equal(f.value().encoder, 'h264_nvenc');
+    assert.match(f.fields['setting-encoder'].options[0].textContent, /GPU NVIDIA/);
+    assert.deepEqual(f.fields['setting-preset'].options.map(option => option.value), ['auto', ...gpu().presets]);
+    f.sandbox.saveRDPConfig();
+    assert.equal(JSON.parse(f.storage.get('rdp_config_v2')).encoder, 'auto');
 });
 
 test('missing WebCodecs, missing capabilities or offline server returns saved video selection to JPEG', async () => {
