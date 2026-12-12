@@ -87,3 +87,16 @@ test('refresh ignores obsolete replies and pagehide aborts pending request',asyn
     first.resolve(response({modules:[{id:'old',name:'Old'}]}));await tick();assert.equal(f.list.children[0].dataset.moduleId,'latest');
     const last=f.window.WinMNGNavigation.refreshModules();f.events.get('pagehide')();assert.equal(f.requests.at(-1).init.signal.aborted,true);await last;assert.equal(f.timers.size,0);
 });
+test('module label and version refresh keeps saved ID order, including Unicode rename',async()=>{
+    let renamed=false;
+    const f=fixture(async()=>response({modules:[{id:'one',name:renamed?'Đổi tên 😀':'One',version:renamed?'2':'1'},{id:'two',name:'Two'}]}));await tick();
+    f.list.children[1].children[0].emit('keydown',{key:'Home'});renamed=true;await f.window.WinMNGNavigation.refreshModules();
+    assert.deepEqual(f.list.children.map(row=>row.dataset.moduleId),['two','one']);assert.match(f.list.children[1].textContent,/Đổi tên 😀2/);
+});
+test('leaving the page aborts an uninstall request and cannot trigger navigation after it completes',async()=>{
+    const mutation=deferred();
+    const f=fixture(async url=>url.endsWith('/delete')?mutation.promise:response({modules:[{id:'qemu',name:'QEMU'}]}),{current:'/app_modules/qemu'});await tick();
+    const remove=f.list.children[0].children[2],pending=remove.emit('click'),signal=f.requests.at(-1).init.signal;
+    f.events.get('pagehide')();assert.equal(signal.aborted,true);mutation.resolve(response({status:'ok'}));await pending;
+    assert.equal(f.location.href,'https://relay.invalid/app_modules/qemu');assert.equal(f.timers.size,0);
+});

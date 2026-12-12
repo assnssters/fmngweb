@@ -100,7 +100,7 @@
     }
     if (moduleList && typeof window.fetch === 'function') {
         let items = [], controller = null, closed = false, dragging = null;
-        const busy = new Set();
+        const busy = new Set(), mutations = new Set();
         const status = document.getElementById('drawer-module-status');
         const refreshButton = document.getElementById('drawer-module-refresh');
         function notice(message, error = false) { if (status) { status.textContent = message; status.dataset.error = String(error); } }
@@ -147,7 +147,7 @@
                 remove.addEventListener('click', async () => {
                     if (busy.has(item.id) || !window.confirm(text('nav.uninstallConfirm','Uninstall this module and delete its files?') + '\n' + item.name)) return;
                     busy.add(item.id); remove.disabled = true; grip.disabled = true;
-                    const abort = new AbortController(), timer = setTimeout(() => abort.abort(), 20000);
+                    const abort = new AbortController(), timer = setTimeout(() => abort.abort(), 20000); mutations.add(abort);
                     try {
                         const response = await window.fetch('/api/modules/delete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:item.id}),signal:abort.signal});
                         const data = await response.json().catch(() => ({})); if (!response.ok || data.error) throw new Error(data.error || 'HTTP ' + response.status);
@@ -155,7 +155,7 @@
                         window.dispatchEvent(new CustomEvent('winmng:modules-changed'));
                         if (link.getAttribute('aria-current') === 'page') location.href = storeBase || '/module_store';
                     } catch (error) { if (!closed) notice(String(error.message || error), true); }
-                    finally { clearTimeout(timer); busy.delete(item.id); remove.disabled = false; grip.disabled = false; }
+                    finally { clearTimeout(timer); mutations.delete(abort); busy.delete(item.id); remove.disabled = false; grip.disabled = false; }
                 });
                 row.append(grip, link, remove); fragment.append(row);
             }
@@ -177,7 +177,7 @@
         }
         refreshButton?.addEventListener('click', refreshModules);
         window.addEventListener?.('winmng:modules-changed', refreshModules);
-        window.addEventListener?.('pagehide', () => { closed = true; controller?.abort(); });
+        window.addEventListener?.('pagehide', () => { closed = true; controller?.abort(); for (const mutation of mutations) mutation.abort(); });
         window.WinMNGNavigation = {refreshModules}; refreshModules();
     }
     document.addEventListener('keydown', event => {
