@@ -12,11 +12,11 @@
     <Property Id="DATADIR" Secure="yes" />
     <Property Id="INSTALLSERVICE" Secure="yes" />
     <Property Id="ADDTOPATH" Secure="yes" />
-    <Property Id="PREVIOUSINSTALLFOLDER"><RegistrySearch Id="FindInstallFolder" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="InstallFolder" Type="raw" Bitness="always64" /></Property>
-    <Property Id="PREVIOUSDATADIR"><RegistrySearch Id="FindDataFolder" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="DataFolder" Type="raw" Bitness="always64" /></Property>
-    <Property Id="PREVIOUSSERVICE"><RegistrySearch Id="FindServiceChoice" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="Service" Type="raw" Bitness="always64" /></Property>
-    <Property Id="PREVIOUSPATH"><RegistrySearch Id="FindPathChoice" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="Path" Type="raw" Bitness="always64" /></Property>
-    <Property Id="OTHERARCHINSTALLFOLDER"><RegistrySearch Id="FindOtherArchitecture" Root="HKLM" Key="Software\WinMNG\$(var.OtherArchitecture)" Name="InstallFolder" Type="raw" Bitness="always64" /></Property>
+    <Property Id="PREVIOUSINSTALLFOLDER" Secure="yes"><RegistrySearch Id="FindInstallFolder" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="InstallFolder" Type="raw" Bitness="always64" /></Property>
+    <Property Id="PREVIOUSDATADIR" Secure="yes"><RegistrySearch Id="FindDataFolder" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="DataFolder" Type="raw" Bitness="always64" /></Property>
+    <Property Id="PREVIOUSSERVICE" Secure="yes"><RegistrySearch Id="FindServiceChoice" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="Service" Type="raw" Bitness="always64" /></Property>
+    <Property Id="PREVIOUSPATH" Secure="yes"><RegistrySearch Id="FindPathChoice" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="Path" Type="raw" Bitness="always64" /></Property>
+    <Property Id="OTHERARCHINSTALLFOLDER" Secure="yes"><RegistrySearch Id="FindOtherArchitecture" Root="HKLM" Key="Software\WinMNG\$(var.OtherArchitecture)" Name="InstallFolder" Type="raw" Bitness="always64" /></Property>
     <!-- FirstSequence preserves an unchecked UI choice when execute sequence starts.
          Separate search properties allow explicit command-line values, including 0. -->
     <!-- Maintenance keeps component keypaths and the service root together.
