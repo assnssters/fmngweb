@@ -1230,3 +1230,25 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
 - Giới hạn còn lại: FPS trên WAN vẫn theo RTT của flow một frame chờ ACK;
   chưa chạy GPU encoder vật lý, AVI rollover dài, Android thật, Windows/
   ARM64 runtime hoặc hosted CI. Không lấy cross-build làm runtime test.
+
+## Module Store: kho module, drawer động và QEMU — 2026-12-13
+
+- Worker chỉ lấy dòng dash đầu UTODO: Store thay nhãn App Modules, giữ route cũ;
+  không sửa UTODO và không lấy tác vụ kế tiếp. Backend tải danh mục HTTP(S),
+  static/Worker/GitHub/raw và manifest trực tiếp, giới hạn bộ nhớ/kích thước/
+  tác vụ; stage package trước khi swap. Kiểm tra ID/version/SHA và expected
+  installed version, từ chối nguồn khác, ghi metadata nguồn cùng stage.
+- Client Store tìm/lưu nguồn, chọn phiên bản, cài/cập nhật/gỡ; drawer chia
+  builtin cố định và tab module động có kéo sắp xếp, kéo đổi rộng, bàn phím
+  và mobile. Tên Unicode được gán qua DOM. Loại bỏ phản hồi cũ khi đang
+  mutation và đồng bộ sau gỡ/cài, giữ JSON/ZIP và manifest action hiện có.
+- Module QEMU là package ngoài modules/qemu, không nhúng hay tự tạo module.
+  Adapter Rust dò x64/ARM/PowerPC, CPU/machine/accel và chạy process có giới
+  hạn, chọn port VNC loopback khả dụng, WebSocket có xác thực/hai viewer.
+  GUI riêng raw RFB, chuột/phím ASCII/mobile/fullscreen; cấu hình CPU feature,
+  RAM, disk/cache, kernel/initrd, mạng/audio/USB/virtio/VGA/EGL VirGL.
+- Kiểm chứng đang hoàn tất: GNU release đã build/chạy; Rust155, Node232,
+  Clippy, store HTTP qua python3 -m http.server, store Chromium direct/relay,
+  standalone/module package/HTTPS/relay đạt. QEMU thật TCG khởi động BIOS
+  và phản hồi bàn phím qua RFB; viewer Chromium và review cuối đang làm.
+  Kết quả/giới hạn cuối sẽ được bổ sung trong mục này trước khi kết thúc.
