@@ -73,7 +73,7 @@ async function main() {
             fs.writeFile(path.join(repository, 'alien.zip'), zip({ 'manifest.json': JSON.stringify(manifest('3.0.0', 'alien')) })),
             fs.writeFile(path.join(repository, 'manifest.json'), JSON.stringify(manifest('1.0.0', 'direct_module'))),
             fs.writeFile(path.join(repository, 'broken.json'), '{broken'),
-            fs.writeFile(path.join(repository, 'oversized.json'), ' '.repeat(1024 * 1024 + 1))
+            fs.writeFile(path.join(repository, 'oversized.json'), ' '.repeat(2 * 1024 * 1024 + 1))
         ]);
         const catalog = { name: 'Kho module tiếng Việt', modules: [{ id, name: title,
             description: 'Repository URL / worker / static-page compatibility', versions: [
