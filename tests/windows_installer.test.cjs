@@ -60,6 +60,29 @@ test('repair restores installed roots and choices while fresh installs accept ex
   assert.match(ui, /Type="PathEdit"[^>]*Property="INSTALLFOLDER"/);
 });
 
+test('elevated execution retains searched installation state after the full UI sequence', { skip: !powershell }, () => {
+  // AppSearch runs only once for a full-UI installation. Its previous-state
+  // properties must cross to the elevated execute session alongside the user's
+  // choices, where restoration and maintenance guards still reference them.
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "[xml]$xml = Get-Content -LiteralPath installer/windows/Product.wxs -Raw",
+    "$ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)",
+    "$ns.AddNamespace('w', 'http://wixtoolset.org/schemas/v4/wxs')",
+    "@($xml.SelectNodes('//w:Property[w:RegistrySearch]', $ns) | ForEach-Object { @{ Id = $_.Id; Secure = $_.Secure } }) | ConvertTo-Json -Compress",
+  ].join('\n');
+  const parsed = cp.spawnSync(powershell, ['-NoProfile', '-Command', script], { cwd: root, encoding: 'utf8' });
+  assert.equal(parsed.status, 0, parsed.stdout + parsed.stderr);
+  const searches = JSON.parse(parsed.stdout);
+  assert.deepEqual(searches.map(property => property.Id).sort(), [
+    'OTHERARCHINSTALLFOLDER', 'PREVIOUSDATADIR', 'PREVIOUSINSTALLFOLDER', 'PREVIOUSPATH', 'PREVIOUSSERVICE',
+  ]);
+  for (const property of searches) {
+    assert.match(property.Id, /^[A-Z][A-Z0-9_]*$/, 'searched state must use a public MSI property');
+    assert.equal(property.Secure, 'yes', property.Id + ' must survive elevated UI-to-execute transfer');
+  }
+});
+
 test('maintenance rejects changed choices in UI and quiet execution before component costing', { skip: !powershell }, () => {
   const script = [
     "$ErrorActionPreference = 'Stop'",
