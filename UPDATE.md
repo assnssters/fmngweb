@@ -1,5 +1,48 @@
 # Nhật ký cập nhật
 
+## Remote: encoder CPU/GPU và preset theo encoder — 2026-12-13
+
+- Worker chỉ xử lý dòng `- ` đầu hiện tại của UTODO: mở rộng encode
+  Remote Desktop. Giữ nguyên thay đổi UTODO/BLOCKED có sẵn từ đầu lượt;
+  không lấy tác vụ kế tiếp. Chia agent theo codec, client, native test và
+  review độc lập. Checkpoint: `0e8aa3c`, `cd67283`, `795d86b`.
+- `src/features/monitor/remote_codec.rs`: giữ CPU H.264/H.265/AV1 qua
+  libx264/libx265/libaom-av1, thêm NVENC, QSV, AMF và Linux VAAPI. Capability
+  kèm thiết bị, preset chuẩn và mặc định. Encoder/preset được allowlist;
+  VAAPI chỉ dò giới hạn render node, dùng preset driver mặc định vì dải
+  tốc độ phụ thuộc driver. Không thêm dependency; giữ giới hạn process,
+  luồng, pipe và hàng đợi.
+- `backend.rs`: truyền encoder/preset có giới hạn qua WebSocket/proxy,
+  reset lựa chọn không tương thích khi đổi codec, thay encoder khi đổi
+  preset và gửi metadata encoder/preset thực tế từng frame. `monitor.html`
+  thêm hai select, lưu trong browser, Auto chọn encoder đầu tương thích
+  WebCodecs. Lỗi encoder/decoder chuyển JPEG và hiển thị lý do.
+- Sửa renderer từ chối delta sau frame trước đã giải mã; chỉ yêu cầu
+  keyframe lúc khởi tạo decoder hoặc đổi cấu hình/kích thước. Sửa CRF0
+  không hợp baseline H.264 ở quality98–100 và deadlock mutex khi writer
+  nghẽn nhận lỗi encoder. README cập nhật điều kiện CPU/GPU và preset.
+- `tests/remote_encoder.test.cjs`: 11 regression về capability nhiều
+  encoder, preset, lưu/khôi phục/reset, profile browser, JPEG fallback
+  và key/delta/ACK. Rust chạy thật **32 tổ hợp preset/chất lượng CPU**,
+  kiểm key/delta/timestamp, thu hồi process và lỗi writer có giới hạn.
+  `native_remote_smoke.cjs` thêm chế độ codec: encode X11 thật 640×480,
+  giải mã độc lập FFmpeg cả ba codec, đổi preset trong cùng socket, từ
+  chối preset sai và phục hồi JPEG, trực tiếp và qua relay.
+- Kiểm chứng cuối: fmt, Clippy `-D warnings`, **141 test Rust**, **191
+  test Node** không skip, release GNU/x64 musl, standalone cả hai binary,
+  HTTPS/WSS và codec X11 trực tiếp/relay cả hai binary đều đạt. Full X11
+  input/Unicode/clipboard/backpressure đạt trên release đầu cùng lượt;
+  input vẫn đáp ứng khi video TCP nghẽn sáu giây. ELF musl static PIE
+  stripped, không có interpreter/NEEDED; binary giữ ngoài Git.
+- Windows GNU chỉ type-check, còn hai cảnh báo cfg import có sẵn. Browser
+  smoke và source-controls smoke timeout CDP Page.navigate trước assertion;
+  chưa xác nhận WebCodecs browser thật, GPU phần cứng hoặc Windows/ARM64
+  runtime. GPU capability chỉ là hỗ trợ được biên dịch trong FFmpeg.
+- Release musl mới chạy ở `http://127.0.0.1:8767`, PID 3671633, cùng root
+  tạm `/tmp/fmngweb-build-preview-g6Py8I/data`; login/CSS/settings JS 200,
+  SHA process trùng release/`./winmng`, config tạm giữ nguyên. Không sửa
+  dữ liệu thật. STATUS gộp dưới 100 dòng và giữ blocker MSI cũ.
+
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
 ## Review installer: output Linux và quyền executable service — 2026-12-13
