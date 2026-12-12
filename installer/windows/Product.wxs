@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="WinMNG" Manufacturer="WinMNG" Version="$(var.Version)"
+           UpgradeCode="{57E9B911-2C44-49B3-A1E5-9CC639865016}" Scope="perMachine"
+           InstallerVersion="500" Compressed="yes" Language="1033">
+    <MajorUpgrade Schedule="afterInstallInitialize" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer WinMNG is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="mszip" />
+    <Launch Condition="Privileged" Message="Administrator permission is required to install WinMNG." />
+    <Launch Condition="Installed OR NOT OTHERARCHINSTALLFOLDER" Message="Uninstall the other WinMNG architecture before installing this package. Your data will be preserved." />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="DATADIR" Secure="yes" />
+    <Property Id="INSTALLSERVICE" Secure="yes" />
+    <Property Id="ADDTOPATH" Secure="yes" />
+    <Property Id="PREVIOUSINSTALLFOLDER"><RegistrySearch Id="FindInstallFolder" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="InstallFolder" Type="raw" Bitness="always64" /></Property>
+    <Property Id="PREVIOUSDATADIR"><RegistrySearch Id="FindDataFolder" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="DataFolder" Type="raw" Bitness="always64" /></Property>
+    <Property Id="PREVIOUSSERVICE"><RegistrySearch Id="FindServiceChoice" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="Service" Type="raw" Bitness="always64" /></Property>
+    <Property Id="PREVIOUSPATH"><RegistrySearch Id="FindPathChoice" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="Path" Type="raw" Bitness="always64" /></Property>
+    <Property Id="OTHERARCHINSTALLFOLDER"><RegistrySearch Id="FindOtherArchitecture" Root="HKLM" Key="Software\WinMNG\$(var.OtherArchitecture)" Name="InstallFolder" Type="raw" Bitness="always64" /></Property>
+    <!-- FirstSequence preserves an unchecked UI choice when execute sequence starts.
+         Separate search properties allow explicit command-line values, including 0. -->
+    <SetProperty Id="INSTALLFOLDER" Value="[PREVIOUSINSTALLFOLDER]" After="AppSearch" Sequence="first" Condition="NOT INSTALLFOLDER AND PREVIOUSINSTALLFOLDER" />
+    <SetProperty Id="DATADIR" Action="RestoreDataDirectory" Value="[PREVIOUSDATADIR]" After="SetINSTALLFOLDER" Sequence="first" Condition="NOT DATADIR AND PREVIOUSDATADIR" />
+    <SetProperty Id="DATADIR" Action="DefaultDataDirectory" Value="[CommonAppDataFolder]WinMNG" After="RestoreDataDirectory" Sequence="first" Condition="NOT DATADIR" />
+    <SetProperty Id="INSTALLSERVICE" Action="RestoreServiceChoice" Value="[PREVIOUSSERVICE]" After="DefaultDataDirectory" Sequence="first" Condition="NOT INSTALLSERVICE AND PREVIOUSSERVICE" />
+    <SetProperty Id="INSTALLSERVICE" Action="DefaultServiceChoice" Value="1" After="RestoreServiceChoice" Sequence="first" Condition="NOT INSTALLSERVICE" />
+    <SetProperty Id="ADDTOPATH" Action="RestorePathChoice" Value="[PREVIOUSPATH]" After="DefaultServiceChoice" Sequence="first" Condition="NOT ADDTOPATH AND PREVIOUSPATH" />
+    <SetProperty Id="ADDTOPATH" Action="DefaultPathChoice" Value="1" After="RestorePathChoice" Sequence="first" Condition="NOT ADDTOPATH" />
+    <StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALLFOLDER" Name="WinMNG" /></StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder"><Directory Id="DATADIR" Name="WinMNG" /></StandardDirectory>
+
+    <!-- Mutually exclusive file components give ServiceInstall the real executable
+         as keypath; no wrapper process or shell custom action is installed. -->
+    <Component Id="ServiceBinary" Directory="INSTALLFOLDER" Guid="$(var.ServiceGuid)" Condition="INSTALLSERVICE = &quot;1&quot;">
+      <File Id="ServiceExe" Source="$(var.Binary)" Name="winmng.exe" KeyPath="yes" />
+      <ServiceInstall Id="InstallWinMNGService" Name="WinMNG" DisplayName="WinMNG Remote Manager"
+        Description="WinMNG web manager. Data is retained when uninstalled." Type="ownProcess"
+        Start="auto" Account="LocalSystem" ErrorControl="normal" Vital="yes"
+        Arguments="--windows-service --root &quot;[DATADIR].&quot;" />
+      <ServiceControl Id="ControlWinMNGService" Name="WinMNG" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+    </Component>
+    <Component Id="ConsoleBinary" Directory="INSTALLFOLDER" Guid="$(var.ConsoleGuid)" Condition="INSTALLSERVICE &lt;&gt; &quot;1&quot;">
+      <File Id="ConsoleExe" Source="$(var.Binary)" Name="winmng.exe" KeyPath="yes" />
+    </Component>
+    <Component Id="SystemPath" Directory="INSTALLFOLDER" Guid="$(var.PathGuid)" Condition="ADDTOPATH = &quot;1&quot;">
+      <RegistryValue Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="PathComponent" Type="integer" Value="1" KeyPath="yes" />
+      <Environment Id="WinMNGSystemPath" Name="PATH" Value="[INSTALLFOLDER]" Action="set" Part="last" System="yes" />
+    </Component>
+    <Component Id="InstallChoices" Directory="INSTALLFOLDER" Guid="$(var.ChoicesGuid)">
+      <RegistryKey Root="HKLM" Key="Software\WinMNG\$(var.Architecture)">
+        <RegistryValue Name="InstallFolder" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RegistryValue Name="DataFolder" Type="string" Value="[DATADIR]" />
+        <RegistryValue Name="Service" Type="string" Value="[INSTALLSERVICE]" />
+        <RegistryValue Name="Path" Type="string" Value="[ADDTOPATH]" />
+      </RegistryKey>
+    </Component>
+    <!-- Only the directory ACL belongs to the MSI. No config, hash, module, ID
+         or log is an MSI resource, and no wildcard removal is scheduled. -->
+    <Component Id="PrivateServiceData" Directory="DATADIR" Guid="$(var.DataGuid)" Condition="INSTALLSERVICE = &quot;1&quot;" Permanent="yes">
+      <CreateFolder><PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" /></CreateFolder>
+    </Component>
+    <Feature Id="WinMNG" Title="WinMNG" Level="1">
+      <ComponentRef Id="ServiceBinary" /><ComponentRef Id="ConsoleBinary" /><ComponentRef Id="SystemPath" />
+      <ComponentRef Id="InstallChoices" /><ComponentRef Id="PrivateServiceData" />
+    </Feature>
+    <UIRef Id="WinMNGUI" />
+  </Package>
+</Wix>

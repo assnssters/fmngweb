@@ -1,18 +1,44 @@
-# WinMNG Windows installer
+# Windows MSI
 
-Build a Windows release (`cargo build --release --target x86_64-pc-windows-msvc`) and run `install-service.ps1` from an elevated PowerShell. The script is idempotent: it removes a previous `WinMNG` service, creates the data directory, restricts its ACL, configures service recovery, and starts the manager.
+Download the x64 or ARM64 MSI from the separate Build installers GitHub Actions
+workflow. Windows Installer presents one compact page with an install folder
+chooser and two options, both enabled initially:
 
-An administrator install first requests the built-in `LocalSystem` account so the manager can create agents for every interactive session. If the local policy rejects that account, the script asks for an administrator credential and retries under that account. A regular user can pass `-UserMode` to install a logon scheduled task running under that user's profile; this avoids claiming service privileges that the account does not have.
+- Add the executable folder to the system PATH. Open a new terminal to use it.
+- Install and start the automatic WinMNG Windows service under LocalSystem.
 
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\install-service.ps1 -Binary .\winmng.exe -OpenFirewall
-```
+Installation requires administrator elevation. The MSI embeds only the
+standalone winmng.exe; no source, examples, configuration or private data
+is packaged. Windows Installer handles stop/start, repair, uninstall and major
+version upgrades. Installing the other architecture requires uninstalling the
+current package first.
 
-`-OpenFirewall` is opt-in and only adds a rule for TCP ports 8765 and 8766 on domain/private profiles. Uninstall removes the service/task and firewall rule while preserving `%USERPROFILE%\.winmng` data:
+The service uses %ProgramData%\WinMNG, explicitly passed with --root. Its
+directory is restricted to SYSTEM and Administrators. Manage the service
+password from an elevated terminal using the same root, then restart it:
 
-```powershell
-.\uninstall-service.ps1
-```
+    winmng --root "$env:ProgramData\WinMNG" --setpass "YOUR_NEW_PASSWORD"
+    Restart-Service WinMNG
 
-`package.ps1` creates a zip containing only the executable and these scripts. It never packages password hashes, `config.json`, source, or user data.
+A normal console invocation continues to use %USERPROFILE%\.winmng; it
+shares service settings only when passed the same --root. Uninstall removes
+the executable, service and managed PATH entry while retaining configuration,
+modules, passwords, IDs and other data. No firewall rule is added automatically.
+
+Unattended installation supports INSTALLFOLDER, DATADIR, ADDTOPATH=0|1
+and INSTALLSERVICE=0|1. Paths and choices are restored for repair/upgrades;
+explicit command-line values take precedence. For example:
+
+    msiexec /i .\winmng-windows-x64.msi /qn ADDTOPATH=1 INSTALLSERVICE=0 /l*v install.log
+    msiexec /x .\winmng-windows-x64.msi /qn /l*v uninstall.log
+
+Build with the .NET 8 SDK on Windows, after producing a release binary:
+
+    .\installer\windows\build.ps1 -Binary .\target\x86_64-pc-windows-msvc\release\winmng.exe -Architecture x64 -Version 2.0.0 -Output .\artifacts\winmng-windows-x64.msi
+
+build.ps1 validates the PE architecture, installs pinned WiX 5.0.2 tools in a
+temporary directory, and emits only the MSI. package.ps1 is a convenience
+entry point using a built Cargo target. install-service.ps1 and
+uninstall-service.ps1 remain legacy manual tools for existing deployments;
+use one installation method at a time. Their scheduled task mode keeps the
+interactive user's data root and their optional firewall flag remains opt-in.

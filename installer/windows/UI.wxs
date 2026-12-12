@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Fragment>
+    <UI Id="WinMNGUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Segoe UI" Size="12" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+      <DialogRef Id="BrowseDlg" /><DialogRef Id="DiskCostDlg" /><DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" /><DialogRef Id="FilesInUse" /><DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" /><DialogRef Id="ProgressDlg" /><DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" /><DialogRef Id="ExitDialog" />
+      <Dialog Id="WinMNGInstallDlg" Width="370" Height="250" Title="WinMNG setup">
+        <Control Id="Title" Type="Text" X="20" Y="16" Width="330" Height="25" Text="{\WixUI_Font_Title}Install WinMNG" />
+        <Control Id="FolderLabel" Type="Text" X="20" Y="55" Width="330" Height="14" Text="Install folder" />
+        <Control Id="Folder" Type="PathEdit" X="20" Y="73" Width="258" Height="19" Property="INSTALLFOLDER" />
+        <Control Id="Browse" Type="PushButton" X="285" Y="73" Width="65" Height="19" Text="Browse...">
+          <Publish Property="_BrowseProperty" Value="INSTALLFOLDER" Order="1" />
+          <Publish Event="SpawnDialog" Value="BrowseDlg" Order="2" />
+        </Control>
+        <Control Id="PathOption" Type="CheckBox" X="20" Y="108" Width="330" Height="18" Property="ADDTOPATH" CheckBoxValue="1" Text="Add WinMNG to the system PATH" />
+        <Control Id="ServiceOption" Type="CheckBox" X="20" Y="134" Width="330" Height="18" Property="INSTALLSERVICE" CheckBoxValue="1" Text="Run automatically as a Windows service" />
+        <Control Id="ServiceInfo" Type="Text" X="20" Y="164" Width="330" Height="36" Text="Administrator permission is required. Service data is stored in [DATADIR] and kept after uninstall." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="212" Width="370" Height="0" />
+        <Control Id="Install" Type="PushButton" X="215" Y="224" Width="65" Height="18" Default="yes" ElevationShield="yes" Text="Install">
+          <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="1" />
+          <Publish Property="ADDTOPATH" Value="0" Condition="NOT ADDTOPATH" Order="2" />
+          <Publish Property="INSTALLSERVICE" Value="0" Condition="NOT INSTALLSERVICE" Order="3" />
+          <Publish Event="EndDialog" Value="Return" Order="4" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="287" Y="224" Width="65" Height="18" Cancel="yes" Text="Cancel"><Publish Event="SpawnDialog" Value="CancelDlg" /></Control>
+      </Dialog>
+      <Dialog Id="WinMNGMaintenanceDlg" Width="370" Height="180" Title="WinMNG setup">
+        <Control Id="Title" Type="Text" X="20" Y="20" Width="330" Height="25" Text="{\WixUI_Font_Title}Maintain WinMNG" />
+        <Control Id="Description" Type="Text" X="20" Y="58" Width="330" Height="40" Text="Repair this installation or uninstall WinMNG. Uninstall keeps your configuration and user data." />
+        <Control Id="Repair" Type="PushButton" X="85" Y="138" Width="80" Height="18" Default="yes" ElevationShield="yes" Text="Repair">
+          <Publish Property="REINSTALL" Value="ALL" Order="1" /><Publish Property="REINSTALLMODE" Value="amus" Order="2" /><Publish Event="EndDialog" Value="Return" Order="3" />
+        </Control>
+        <Control Id="Remove" Type="PushButton" X="175" Y="138" Width="80" Height="18" ElevationShield="yes" Text="Uninstall">
+          <Publish Property="REMOVE" Value="ALL" Order="1" /><Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="265" Y="138" Width="80" Height="18" Cancel="yes" Text="Cancel"><Publish Event="EndDialog" Value="Exit" /></Control>
+      </Dialog>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+      <InstallUISequence>
+        <Show Dialog="WinMNGInstallDlg" After="CostFinalize" Condition="NOT Installed" />
+        <Show Dialog="WinMNGMaintenanceDlg" After="WinMNGInstallDlg" Condition="Installed AND NOT RESUME AND NOT Preselected" />
+      </InstallUISequence>
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

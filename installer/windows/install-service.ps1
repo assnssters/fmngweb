@@ -48,7 +48,7 @@ New-Item -ItemType Directory -Force -Path $InstallRoot, $DataRoot | Out-Null
 if (-not (Test-Administrator) -and -not $UserMode) { $UserMode = $true }
 
 $arguments = "--root " + (Quote-CommandLine $DataRoot)
-$serviceBinaryPath = (Quote-CommandLine $Binary) + " " + $arguments
+$serviceBinaryPath = (Quote-CommandLine $Binary) + " --windows-service " + $arguments
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($existing) {
     if ($existing.Status -ne "Stopped") { Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue }
