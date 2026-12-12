@@ -7,6 +7,7 @@ mod logging;
 mod relay;
 mod transport;
 mod windows_agent;
+mod windows_service;
 include!(concat!(env!("OUT_DIR"), "/feature_modules.rs"));
 #[cfg(winmng_feature = "dashboard")]
 use dashboard as system;
@@ -309,6 +310,7 @@ struct Options {
     setpass: Option<String>,
     password_file: Option<PathBuf>,
     admin: bool,
+    windows_service: bool,
     agent_session: Option<u32>,
     agent_token: Option<String>,
     state_file: Option<PathBuf>,
@@ -320,8 +322,12 @@ struct Options {
     help: bool,
 }
 fn options() -> Result<Options, String> {
+    options_from(std::env::args().skip(1))
+}
+
+fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
     let mut opts = Options::default();
-    let mut args = std::env::args().skip(1);
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => opts.help = true,
@@ -344,6 +350,7 @@ fn options() -> Result<Options, String> {
             }
             "--reset-id" => opts.reset_id = true,
             "--admin" => opts.admin = true,
+            "--windows-service" => opts.windows_service = true,
             "--host" => opts.host = Some(args.next().ok_or("--host requires an address")?),
             "--port" => {
                 opts.port = Some(
@@ -405,6 +412,24 @@ fn options() -> Result<Options, String> {
             _ => return Err(format!("Unknown option: {arg}. Use --help.")),
         }
     }
+    if opts.windows_service && !opts.help {
+        if !cfg!(windows) {
+            return Err("--windows-service requires Windows".into());
+        }
+        if opts.admin
+            || opts.relay
+            || opts.reset_id
+            || opts.setpass.is_some()
+            || opts.password_file.is_some()
+            || opts.agent_session.is_some()
+            || opts.agent_token.is_some()
+        {
+            return Err("--windows-service cannot be combined with admin, relay, credentials, ID reset or session-agent commands".into());
+        }
+        if !opts.root.as_ref().is_some_and(|root| root.is_absolute()) {
+            return Err("--windows-service requires --root with an absolute data directory".into());
+        }
+    }
     Ok(opts)
 }
 
@@ -460,7 +485,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let opts = options().map_err(std::io::Error::other)?;
     if opts.help {
         println!(
-            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
+            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
         );
         return Ok(());
     }
@@ -570,7 +595,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     {
         auth::setup_password_interactive(&root)?;
     }
-    if windows_agent::automatic_system(&root).await? {
+    if !opts.windows_service && windows_agent::automatic_system(&root).await? {
         return Ok(());
     }
     #[cfg(winmng_feature = "modules")]
@@ -655,6 +680,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     windows_agent::notify_ready()?;
+    windows_service::notify_ready()?;
     #[cfg(winmng_feature = "shell")]
     let shell = s.shell.clone();
     #[cfg(winmng_feature = "modules")]
@@ -689,6 +715,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 async fn shutdown_signal() {
+    #[cfg(windows)]
+    if windows_service::is_service() {
+        windows_service::shutdown_requested().await;
+        return;
+    }
     #[cfg(unix)]
     {
         if let Ok(mut terminate) =
@@ -702,8 +733,32 @@ async fn shutdown_signal() {
 }
 
 fn main() {
+    let result = start();
+    if let Err(e) = result {
+        logging::error(e.to_string());
+        std::process::exit(1);
+    }
+    logging::clear();
+}
+
+fn start() -> Result<(), Box<dyn std::error::Error>> {
+    let opts = match options() {
+        Ok(opts) => opts,
+        Err(error) => {
+            #[cfg(windows)]
+            windows_agent::attach_parent_console();
+            return Err(std::io::Error::other(error).into());
+        }
+    };
+    if opts.windows_service && !opts.help {
+        return windows_service::dispatch();
+    }
     #[cfg(windows)]
     windows_agent::attach_parent_console();
+    run_runtime()
+}
+
+fn run_runtime() -> Result<(), Box<dyn std::error::Error>> {
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2)
@@ -712,17 +767,72 @@ fn main() {
         .worker_threads(workers)
         .max_blocking_threads(32)
         .enable_all()
-        .build()
-        .expect("Tokio runtime");
+        .build()?;
     let result = runtime.block_on(run());
     // Blocking filesystem operations cannot be cancelled. Do not let an open
     // archive, device, or stalled filesystem keep shutdown waiting forever.
     runtime.shutdown_timeout(std::time::Duration::from_secs(2));
-    if let Err(e) = result {
-        logging::error(e.to_string());
-        std::process::exit(1);
+    result
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Options, String> {
+        options_from(args.iter().map(|arg| (*arg).to_owned()))
     }
-    logging::clear();
+
+    #[test]
+    fn service_help_is_available_without_starting_scm() {
+        let opts = parse(&["--windows-service", "--help"]).unwrap();
+        assert!(opts.help && opts.windows_service);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn service_mode_rejects_non_windows_before_creating_data() {
+        let error = parse(&["--windows-service", "--root", "/unused"])
+            .err()
+            .unwrap();
+        assert_eq!(error, "--windows-service requires Windows");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn service_requires_explicit_absolute_root() {
+        for args in [
+            vec!["--windows-service"],
+            vec!["--windows-service", "--root", "relative"],
+        ] {
+            assert!(
+                parse(&args)
+                    .err()
+                    .unwrap()
+                    .contains("absolute data directory")
+            );
+        }
+        let opts = parse(&["--windows-service", "--root", r"C:\ProgramData\WinMNG"]).unwrap();
+        assert!(opts.windows_service);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn service_rejects_one_shot_commands_and_elevation() {
+        for extra in [
+            vec!["--admin"],
+            vec!["--relay"],
+            vec!["--reset-id"],
+            vec!["--setpass", "unused-password"],
+            vec!["--reg-pass-once-file", "unused"],
+            vec!["--agent-session", "1"],
+            vec!["--agent-token", "unused"],
+        ] {
+            let mut args = vec!["--windows-service", "--root", r"C:\ProgramData\WinMNG"];
+            args.extend(extra);
+            assert!(parse(&args).err().unwrap().contains("cannot be combined"));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,0 +1,99 @@
+#!/bin/sh
+# The gzip stream following the marker is the complete standalone executable.
+set -eu
+EXPECTED_ARCH='@WINMNG_ARCH@'
+EXPECTED_SHA256='@WINMNG_SHA256@'
+prefix=
+assume_yes=0
+check_only=0
+color=1
+usage() {
+    cat <<'HELP'
+WinMNG Linux installer — one static executable, no downloads
+Usage: sh winmng-linux-ARCH.sh [OPTIONS]
+  --prefix DIR  Install DIR/bin/winmng (default: /usr/local for root, ~/.local otherwise)
+  --yes         Install without asking for confirmation
+  --check       Verify archive, Linux architecture and runtime compatibility only
+  --no-color    Disable colored terminal output
+  --help        Show this help
+
+Run the file with sh; piping the installer into sh is unsupported.
+Existing ~/.winmng data is preserved. Installation does not start a server.
+The static musl payload needs no host glibc or musl installation.
+HELP
+}
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --prefix) [ "$#" -ge 2 ] || { printf '%s\n' '--prefix needs a directory.' >&2; exit 2; }; prefix=$2; shift 2 ;;
+        --yes|-y) assume_yes=1; shift ;;
+        --check) check_only=1; shift ;;
+        --no-color) color=0; shift ;;
+        --help|-h) usage; exit 0 ;;
+        *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
+    esac
+done
+blue= green= red= reset=
+if [ "$color" -eq 1 ] && [ -t 1 ] && [ -z "${NO_COLOR+x}" ] && [ "${TERM:-dumb}" != dumb ]; then
+    blue=$(printf '\033[1;36m'); green=$(printf '\033[1;32m'); red=$(printf '\033[1;31m'); reset=$(printf '\033[0m')
+fi
+fail() { printf '%sError:%s %s\n' "$red" "$reset" "$*" >&2; exit 1; }
+info() { printf '%s%s%s\n' "$blue" "$*" "$reset"; }
+for tool in uname mktemp tail gzip sha256sum chmod mkdir mv rm id sed cat; do
+    command -v "$tool" >/dev/null 2>&1 || fail "Required tool is missing: $tool"
+done
+[ "$(uname -s)" = Linux ] || fail 'This installer supports Linux only.'
+case $(uname -m) in
+    x86_64|amd64) host_arch=x86_64 ;;
+    aarch64|arm64) host_arch=aarch64 ;;
+    *) fail 'Unsupported CPU architecture. Use the matching Linux installer.' ;;
+esac
+[ "$host_arch" = "$EXPECTED_ARCH" ] || fail "This archive is for $EXPECTED_ARCH; this machine is $host_arch."
+if [ -z "$prefix" ]; then
+    if [ "$(id -u)" -eq 0 ]; then prefix=/usr/local
+    else [ -n "${HOME:-}" ] || fail 'HOME is unset; choose an absolute --prefix.'; prefix=$HOME/.local
+    fi
+fi
+case $prefix in /*) ;; *) fail '--prefix must be an absolute directory.' ;; esac
+[ -f "$0" ] || fail 'Save the complete installer to a file and invoke it with sh.'
+temporary=$(mktemp -d "${TMPDIR:-/tmp}/winmng-install.XXXXXX") || fail 'Cannot create a temporary directory; set TMPDIR to a writable directory.'
+staging=
+cleanup() { rm -rf -- "$temporary"; if [ -n "$staging" ]; then rm -f -- "$staging"; fi; }
+trap cleanup 0
+trap 'exit 1' HUP INT TERM
+info "WinMNG • Linux $EXPECTED_ARCH • static musl"
+payload_line=$(sed -n '/^__WINMNG_PAYLOAD_BELOW__$/ { =; q; }' "$0")
+[ -n "$payload_line" ] || fail 'The embedded archive is missing.'
+payload_line=$((payload_line + 1))
+tail -n "+$payload_line" -- "$0" | gzip -d -c > "$temporary/winmng" || fail 'The embedded archive is damaged or incomplete.'
+actual_checksum=$(sha256sum < "$temporary/winmng")
+actual_checksum=${actual_checksum%% *}
+[ "$actual_checksum" = "$EXPECTED_SHA256" ] || fail 'Executable checksum verification failed.'
+chmod 0755 "$temporary/winmng"
+mkdir "$temporary/home"
+# Executing --help checks loader, libc, CPU and kernel compatibility before install.
+# Isolate every mutable path, even if a future binary reads configuration for help.
+if ! HOME="$temporary/home" XDG_CONFIG_HOME="$temporary/home" XDG_CACHE_HOME="$temporary/home" "$temporary/winmng" --root "$temporary/data" --help > "$temporary/probe.log" 2>&1; then
+    fail 'This executable cannot run here (CPU, kernel, libc, or a noexec TMPDIR). Nothing was installed; use a compatible archive or executable TMPDIR.'
+fi
+printf '%sVerified:%s checksum, architecture and runtime compatibility.\n' "$green" "$reset"
+[ "$check_only" -eq 0 ] || exit 0
+destination=$prefix/bin/winmng
+printf 'Install to: %s\n' "$destination"
+if [ "$assume_yes" -eq 0 ]; then
+    [ -t 0 ] || fail 'Noninteractive installation requires --yes.'
+    printf 'Continue? [y/N] '
+    IFS= read -r answer || answer=
+    case $answer in y|Y|yes|YES) ;; *) printf '%s\n' 'Installation cancelled.'; exit 0 ;; esac
+fi
+[ ! -d "$destination" ] || fail "A directory occupies $destination."
+mkdir -p -- "$prefix/bin" || fail 'Cannot create the install directory; choose a writable --prefix or run with administrator privileges.'
+staging=$(mktemp "$prefix/bin/.winmng-install.XXXXXX") || fail 'Cannot write to the install directory.'
+cat "$temporary/winmng" > "$staging"
+chmod 0755 "$staging"
+mv -f -- "$staging" "$destination" || fail 'Cannot replace the installed executable.'
+staging=
+printf '%sInstalled:%s %s\n' "$green" "$reset" "$destination"
+case :${PATH:-}: in *:"$prefix/bin":*) ;; *) printf 'Add this directory to PATH in your shell profile: %s\n' "$prefix/bin" ;; esac
+printf '%s\n' 'Start WinMNG with winmng, then open http://127.0.0.1:8765.' 'Your data stays in ~/.winmng; use --root to choose another data directory.'
+exit 0
+__WINMNG_PAYLOAD_BELOW__

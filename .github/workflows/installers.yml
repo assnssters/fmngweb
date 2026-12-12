@@ -1,0 +1,184 @@
+name: Build installers
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+  CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+
+jobs:
+  installer:
+    name: ${{ matrix.os }} ${{ matrix.arch }} installer
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+            os: linux
+            arch: x64
+            extension: sh
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            os: linux
+            arch: arm64
+            extension: sh
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            os: windows
+            arch: x64
+            extension: msi
+          - runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            os: windows
+            arch: arm64
+            extension: msi
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read package version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)
+          if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo '::error::Cargo package version must contain three numeric components for MSI'
+            exit 1
+          fi
+          echo "INSTALLER_VERSION=$version" >> "$GITHUB_ENV"
+          mkdir -p artifacts
+
+      - name: Install native musl compiler
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools binutils
+          target='${{ matrix.target }}'
+          cargo_target="${target^^}"
+          cargo_target="${cargo_target//-/_}"
+          cc_target="${target//-/_}"
+          echo "CARGO_TARGET_${cargo_target}_LINKER=musl-gcc" >> "$GITHUB_ENV"
+          echo "CC_${cc_target}=musl-gcc" >> "$GITHUB_ENV"
+
+      - name: Configure MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: Configure Clang for Windows ARM64
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $clangDirectory = 'C:\Program Files\LLVM\bin'
+          if (Test-Path "$clangDirectory\clang.exe") {
+            $clangDirectory | Out-File -FilePath $env:GITHUB_PATH -Append
+            $env:PATH = "$clangDirectory;$env:PATH"
+          }
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            throw 'Windows ARM64 ring build requires Clang'
+          }
+          clang --version
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: installer-${{ matrix.target }}
+          cache-all-crates: true
+          cache-on-failure: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build static release
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Verify Linux static linking
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          binary='target/${{ matrix.target }}/release/winmng'
+          readelf -h "$binary"
+          if readelf -l "$binary" | grep -q 'INTERP'; then
+            echo '::error::Installer payload has a dynamic ELF interpreter'
+            exit 1
+          fi
+          if readelf -d "$binary" | grep -q '(NEEDED)'; then
+            echo '::error::Installer payload depends on shared libraries'
+            exit 1
+          fi
+
+      - name: Test and package Linux installer
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          WINMNG_INSTALLER_BINARY: target/${{ matrix.target }}/release/winmng
+        run: |
+          set -euo pipefail
+          node --test tests/linux_installer.test.cjs
+          installer="artifacts/winmng-${INSTALLER_VERSION}-linux-${{ matrix.arch }}.sh"
+          sh installer/linux/package.sh "$WINMNG_INSTALLER_BINARY" '${{ matrix.target }}' "$installer"
+          temporary=$(mktemp -d)
+          trap 'rm -rf -- "$temporary"' EXIT
+          sh "$installer" --check --no-color
+          sh "$installer" --yes --no-color --prefix "$temporary/install"
+          cmp -- "$WINMNG_INSTALLER_BINARY" "$temporary/install/bin/winmng"
+          node tests/standalone_smoke.cjs "$temporary/install/bin/winmng"
+
+      - name: Verify Windows static CRT
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = 'target\${{ matrix.target }}\release\winmng.exe'
+          $dependencies = & dumpbin /dependents $binary
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect executable imports' }
+          $dependencies | Write-Output
+          $dynamicCrt = $dependencies | Where-Object {
+            $_ -match '(?i)^\s*(vcruntime|msvcp|msvcr|concrt|ucrtbase|api-ms-win-crt)[\w.-]*\.dll\s*$'
+          }
+          if ($dynamicCrt) { throw "Dynamic CRT imports found: $dynamicCrt" }
+
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build and verify Windows MSI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node --test tests/windows_installer.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installer tests failed' }
+          $installer = "artifacts/winmng-$env:INSTALLER_VERSION-windows-${{ matrix.arch }}.msi"
+          & ./installer/windows/build.ps1 -Binary 'target/${{ matrix.target }}/release/winmng.exe' -Architecture '${{ matrix.arch }}' -Version $env:INSTALLER_VERSION -Output $installer
+          & ./installer/windows_smoke.ps1 -Msi $installer
+
+      - name: Upload installer only
+        uses: actions/upload-artifact@v4
+        with:
+          name: winmng-installer-${{ matrix.os }}-${{ matrix.arch }}
+          path: artifacts/winmng-${{ env.INSTALLER_VERSION }}-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.extension }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
