@@ -36,10 +36,11 @@ function Initialize-Data([string]$Folder) {
     [IO.File]::WriteAllText((Join-Path $Folder 'keep.txt'), $sentinel, $utf8)
 }
 Initialize-Data $data
-function Invoke-Msi([string[]]$Arguments, [string]$Label) {
+function Invoke-Msi([string[]]$Arguments, [string]$Label, [int]$ExpectedExitCode = 0) {
     $log = Join-Path $temporary ($Label + '.log')
     $process = Start-Process -FilePath msiexec.exe -ArgumentList ($Arguments + @('/qn', '/norestart', '/L*v', ('"' + $log + '"'))) -PassThru -Wait
-    if ($process.ExitCode -notin @(0, 3010)) {
+    $allowed = if ($ExpectedExitCode) { @($ExpectedExitCode) } else { @(0, 3010) }
+    if ($process.ExitCode -notin $allowed) {
         if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 100 | Write-Output }
         throw "MSI $Label failed: $($process.ExitCode)"
     }
@@ -100,6 +101,21 @@ function Assert-Console([string]$Folder) {
     if ($LASTEXITCODE -ne 0) { throw 'Installed console binary does not run.' }
     Assert-Preserved
 }
+function Assert-RejectedChoiceChanges([string]$Folder, [int]$PathChoice, [int]$ServiceChoice, [string]$Label) {
+    foreach ($change in @(@('ADDTOPATH', (1 - $PathChoice)), @('INSTALLSERVICE', (1 - $ServiceChoice)))) {
+        $case = $Label + '-reject-' + $change[0]
+        Invoke-Msi @('/fa', ('"' + $activeMsi + '"'), ($change[0] + '=' + $change[1])) $case 1603
+        $log = Get-Content -LiteralPath (Join-Path $temporary ($case + '.log')) -Raw
+        if (-not $log.Contains('Repair keeps the installed PATH and service choices.')) { throw 'Maintenance failed without the expected choice-change guard.' }
+        if ($ServiceChoice) { Assert-Service $Folder $data } else { Assert-Console $Folder }
+        Assert-Path $Folder ([bool]$PathChoice)
+        $keys = @('HKLM:\Software\WinMNG\x64', 'HKLM:\Software\WinMNG\arm64') | Where-Object { Test-Path -LiteralPath $_ }
+        if (@($keys).Count -ne 1) { throw 'Maintenance changed installation registration.' }
+        $choices = Get-ItemProperty -LiteralPath @($keys)[0]
+        if ($choices.Path -cne [string]$PathChoice -or $choices.Service -cne [string]$ServiceChoice) { throw 'Rejected maintenance changed saved choices.' }
+        Assert-Preserved
+    }
+}
 function Remove-Installed([string]$Folder, [string]$Label) {
     Invoke-Msi @('/x', ('"' + $activeMsi + '"')) $Label
     $script:installed = $false
@@ -113,6 +129,7 @@ try {
     $installed = $true
     Assert-Service $install $data
     Assert-Path $install $true
+    Assert-RejectedChoiceChanges $install 1 1 'defaults'
     Invoke-Msi @('/fa', ('"' + $Msi + '"')) 'repair'
     Assert-Service $install $data
     Assert-Path $install $true
@@ -140,6 +157,7 @@ try {
         $installed = $true
         if ($serviceChoice) { Assert-Service $console $data } else { Assert-Console $console }
         Assert-Path $console ([bool]$pathChoice)
+        Assert-RejectedChoiceChanges $console $pathChoice $serviceChoice $label
         Invoke-Msi @('/fa', ('"' + $activeMsi + '"')) ($label + '-repair')
         if ($serviceChoice) { Assert-Service $console $data } else { Assert-Console $console }
         Assert-Path $console ([bool]$pathChoice)

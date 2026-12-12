@@ -26,8 +26,11 @@ the executable, service and managed PATH entry while retaining configuration,
 modules, passwords, IDs and other data. No firewall rule is added automatically.
 
 Unattended installation supports INSTALLFOLDER, DATADIR, ADDTOPATH=0|1
-and INSTALLSERVICE=0|1. Paths and choices are restored for repair/upgrades;
-explicit command-line values take precedence. For example:
+and INSTALLSERVICE=0|1. Repair restores the installed paths and choices;
+changing PATH/service choices during repair is rejected before installation.
+Change these options or move installation/data directories during a major
+version upgrade or after uninstalling and reinstalling. Explicit command-line
+values take precedence for those installations. For example:
 
     msiexec /i .\winmng-windows-x64.msi /qn ADDTOPATH=1 INSTALLSERVICE=0 /l*v install.log
     msiexec /x .\winmng-windows-x64.msi /qn /l*v uninstall.log

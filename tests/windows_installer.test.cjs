@@ -44,7 +44,7 @@ test('MSI uses native service and PATH tables, explicit protected persistent ser
   assert.doesNotMatch(source, /<RemoveFile|<RemoveFolder|<CustomAction[^>]*(ExeCommand|Script|DllEntry)/);
 });
 
-test('repair restores install/data roots and option choices without overriding explicit CLI values', () => {
+test('repair restores installed roots and choices while fresh installs accept explicit CLI values', () => {
   const source = read('Product.wxs');
   for (const property of ['INSTALLFOLDER', 'DATADIR', 'INSTALLSERVICE', 'ADDTOPATH']) {
     assert.match(source, new RegExp('<Property Id="' + property + '" Secure="yes"'));
@@ -56,6 +56,50 @@ test('repair restores install/data roots and option choices without overriding e
   assert.match(source, /AllowSameVersionUpgrades="yes"/);
   const ui = read('UI.wxs');
   assert.match(ui, /Type="PathEdit"[^>]*Property="INSTALLFOLDER"/);
+});
+
+test('maintenance rejects changed choices in UI and quiet execution before component costing', { skip: !powershell }, () => {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "[xml]$xml = Get-Content -LiteralPath installer/windows/Product.wxs -Raw",
+    "$ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)",
+    "$ns.AddNamespace('w', 'http://wixtoolset.org/schemas/v4/wxs')",
+    "function Attributes($nodes) { @($nodes | ForEach-Object { $entry = @{}; foreach ($attribute in $_.Attributes) { $entry[$attribute.Name] = $attribute.Value }; $entry }) }",
+    `@{
+      Guard = (Attributes ($xml.SelectNodes('//w:CustomAction[@Id="RejectMaintenanceChoiceChange"]', $ns)))
+      UI = (Attributes ($xml.SelectNodes('//w:InstallUISequence/w:Custom[@Action="RejectMaintenanceChoiceChange"]', $ns)))
+      Execute = (Attributes ($xml.SelectNodes('//w:InstallExecuteSequence/w:Custom[@Action="RejectMaintenanceChoiceChange"]', $ns)))
+      Defaults = (Attributes ($xml.SelectNodes('//w:SetProperty', $ns)))
+    } | ConvertTo-Json -Depth 6 -Compress`,
+  ].join('\n');
+  const parsed = cp.spawnSync(powershell, ['-NoProfile', '-Command', script], { cwd: root, encoding: 'utf8' });
+  assert.equal(parsed.status, 0, parsed.stdout + parsed.stderr);
+  const authored = JSON.parse(parsed.stdout);
+  const list = value => Array.isArray(value) ? value : [value];
+  const guards = list(authored.Guard);
+  assert.equal(guards.length, 1);
+  assert.match(guards[0].Error, /Repair keeps the installed PATH and service choices/);
+  assert.equal(guards[0].ExeCommand, undefined);
+  assert.equal(guards[0].DllEntry, undefined);
+  for (const sequence of [list(authored.UI), list(authored.Execute)]) {
+    assert.equal(sequence.length, 1);
+    assert.equal(sequence[0].After, 'DefaultPathChoice');
+    assert.equal(sequence[0].Condition, 'Installed AND NOT (REMOVE ~= "ALL") AND (ADDTOPATH <> PREVIOUSPATH OR INSTALLSERVICE <> PREVIOUSSERVICE)');
+  }
+  // Following only before-costing anchors ensures saved/default values exist
+  // when both UI and quiet repair evaluate the guard.
+  const actions = new Map(authored.Defaults.map(action => [action.Action || 'Set' + action.Id, action]));
+  let action = 'DefaultPathChoice';
+  const visited = new Set();
+  while (action !== 'AppSearch') {
+    assert.ok(!visited.has(action), 'property initialization has no cycle');
+    visited.add(action);
+    const initializer = actions.get(action);
+    assert.ok(initializer, action + ' is initialized before costing');
+    assert.equal(initializer.Sequence, 'first');
+    action = initializer.After;
+  }
+  assert.doesNotMatch(read('Product.wxs'), /Transitive="yes"/);
 });
 
 test('authored MSI checkboxes display and submit default, restored and changed choices', { skip: !powershell }, () => {

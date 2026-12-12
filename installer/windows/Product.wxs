@@ -26,6 +26,17 @@
     <SetProperty Id="INSTALLSERVICE" Action="DefaultServiceChoice" Value="1" After="RestoreServiceChoice" Sequence="first" Condition="NOT INSTALLSERVICE" />
     <SetProperty Id="ADDTOPATH" Action="RestorePathChoice" Value="[PREVIOUSPATH]" After="DefaultServiceChoice" Sequence="first" Condition="NOT ADDTOPATH AND PREVIOUSPATH" />
     <SetProperty Id="ADDTOPATH" Action="DefaultPathChoice" Value="1" After="RestorePathChoice" Sequence="first" Condition="NOT ADDTOPATH" />
+    <!-- Installed conditional components are not reselected during repair.
+         Reject new choices before costing rather than persisting values that
+         disagree with the actual service/PATH components. Major upgrades are
+         fresh products and can choose different options. -->
+    <CustomAction Id="RejectMaintenanceChoiceChange" Error="Repair keeps the installed PATH and service choices. To change them, upgrade WinMNG or uninstall and reinstall it. Your data is preserved." />
+    <InstallUISequence>
+      <Custom Action="RejectMaintenanceChoiceChange" After="DefaultPathChoice" Condition="Installed AND NOT (REMOVE ~= &quot;ALL&quot;) AND (ADDTOPATH &lt;&gt; PREVIOUSPATH OR INSTALLSERVICE &lt;&gt; PREVIOUSSERVICE)" />
+    </InstallUISequence>
+    <InstallExecuteSequence>
+      <Custom Action="RejectMaintenanceChoiceChange" After="DefaultPathChoice" Condition="Installed AND NOT (REMOVE ~= &quot;ALL&quot;) AND (ADDTOPATH &lt;&gt; PREVIOUSPATH OR INSTALLSERVICE &lt;&gt; PREVIOUSSERVICE)" />
+    </InstallExecuteSequence>
     <StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALLFOLDER" Name="WinMNG" /></StandardDirectory>
     <StandardDirectory Id="CommonAppDataFolder"><Directory Id="DATADIR" Name="WinMNG" /></StandardDirectory>
 
