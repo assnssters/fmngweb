@@ -3,6 +3,7 @@
 // node tests/native_remote_smoke.cjs ./target/release/winmng
 // NATIVE_REMOTE_RELAY=1 repeats the same native checks through an outbound tunnel.
 // NATIVE_REMOTE_CODECS_ONLY=1 runs only negotiated encoder/preset/decoder checks.
+// NATIVE_REMOTE_RESIZE=1 tests live even/odd/even capture using a fake grim source.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -389,10 +390,95 @@ async function verifyCodecs(base, cookie, capabilities) {
     return tested;
 }
 
+async function verifyLiveResize(binary) {
+    const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-remote-resize-'));
+    let server, viewer, serverOutput = '';
+    try {
+        const home = path.join(temporary, 'home'), helpers = path.join(temporary, 'helpers');
+        await fs.mkdir(home); await fs.mkdir(helpers);
+        const dimensions = path.join(temporary, 'dimensions');
+        async function resize(width) {
+            await fs.writeFile(dimensions + '.new', `${width} 64`);
+            await fs.rename(dimensions + '.new', dimensions);
+        }
+        await resize(64);
+        // Supply deterministic capture bytes without accessing a real compositor
+        // or display. The server still runs its real persistent FFmpeg encoder.
+        await fs.writeFile(path.join(helpers, 'grim'), `#!${process.execPath}
+const fs = require('node:fs');
+const [width, height] = fs.readFileSync(process.env.WINMNG_RESIZE_DIMENSIONS, 'utf8').trim().split(/\\s+/).map(Number);
+const pixels = Buffer.alloc(width * height * 3);
+for (let at = 0; at < pixels.length; at += 3) pixels[at + 1] = 255;
+process.stdout.write(Buffer.concat([Buffer.from('P6\\n' + width + ' ' + height + '\\n255\\n'), pixels]));
+`, { mode: 0o755 });
+        const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: helpers + path.delimiter + process.env.PATH,
+            WAYLAND_DISPLAY: 'winmng-test-resize', XDG_RUNTIME_DIR: temporary, WINMNG_RESIZE_DIMENSIONS: dimensions };
+        delete env.DISPLAY; delete env.HOST; delete env.PORT; delete env.WINMNG_REMOTE_BACKEND;
+        await run(binary, ['--setpass', 'resize-test-password'], { env });
+        server = spawn(binary, ['--host', '127.0.0.1', '--port', '0', '--remote-backend', 'wayland'],
+            { env, stdio: ['ignore', 'pipe', 'pipe'] });
+        server.stdout.on('data', bytes => { serverOutput += bytes; });
+        server.stderr.on('data', bytes => { serverOutput += bytes; });
+        const base = await until(() => serverOutput.match(/listening on (http:\/\/[^\s]+)/)?.[1], 'resize manager listen');
+        const login = await fetch(base + '/login', { method: 'POST', redirect: 'manual',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'password=resize-test-password' });
+        assert.ok([302, 303].includes(login.status));
+        const cookie = login.headers.get('set-cookie').split(';')[0];
+        const capabilities = await (await fetch(base + '/api/rdp/capabilities', { headers: { cookie } })).json();
+        assert.ok(capabilities.codecs.some(info => info.encoder === 'libx264'), 'resize smoke requires FFmpeg libx264');
+        viewer = await desktopSocket(base, cookie, { backend: 'wayland', codec: 'h264', encoder: 'libx264',
+            preset: 'superfast', fps: 10, scale: 1, quality: 70, monitor: 1, frame_ack: true });
+        let consumed = 0;
+        async function nextFrame() {
+            return until(() => {
+                if (viewer.errors.length) throw viewer.errors[0];
+                const frames = videoFrames(viewer);
+                return frames.length > consumed ? frames[consumed++] : false;
+            }, 'live resize frame');
+        }
+        const acknowledge = () => viewer.send({ type: 'frame_ack' });
+        const initial = [];
+        for (let at = 0; at < 3; at++) {
+            initial.push(await nextFrame());
+            if (at < 2) acknowledge();
+        }
+        assert.equal(initial[0].format.keyframe, true);
+        assert.ok(initial.slice(1).some(frame => !frame.format.keyframe), 'initial stream retains delta frames');
+        await decodedVideoColors('h264', initial);
+        await resize(65); acknowledge();
+        let odd;
+        for (let at = 0; at < 10; at++) {
+            const frame = await nextFrame();
+            if (frame.format.codec === 'jpeg' && frame.packet.readInt32LE(8) === 65) { odd = frame; break; }
+            acknowledge();
+        }
+        assert.ok(odd, 'odd capture width falls back to JPEG on the same socket');
+        const rgb = await frameColor(odd.packet);
+        assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `odd JPEG retains green fixture: ${rgb}`);
+        await resize(64); acknowledge();
+        let resumed;
+        for (let at = 0; at < 10; at++) {
+            const frame = await nextFrame();
+            if (frame.format.codec === 'h264' && frame.packet.readInt32LE(8) === 64) { resumed = frame; break; }
+            acknowledge();
+        }
+        assert.ok(resumed, 'even capture width resumes H.264 on the same socket');
+        assert.equal(resumed.format.keyframe, true, 'resumed video must start with a keyframe after JPEG reset the browser decoder');
+        await decodedVideoColors('h264', [resumed]);
+        console.log('Live capture resize smoke passed: real H.264 key/delta, 64→65 JPEG→64 H.264 fresh keyframe, independent FFmpeg decode on one socket.');
+    } catch (error) {
+        throw new Error(`${error.message}\nResize manager output:\n${serverOutput}`, { cause: error });
+    } finally {
+        viewer?.socket.destroy(); await stop(server);
+        await fs.rm(temporary, { recursive: true, force: true });
+    }
+}
+
 async function main() {
     assert.equal(process.platform, 'linux', 'native X11 smoke runs on Linux');
     assert.ok(process.argv[2], 'provide a freshly built binary path');
     const binary = path.resolve(process.argv[2]);
+    if (process.env.NATIVE_REMOTE_RESIZE === '1') return verifyLiveResize(binary);
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-native-remote-'));
     let xvfb, fixture, server, relay, desktop, control, secondDesktop, secondControl, blockedVideo;
     let serverOutput = '', relayOutput = '', fixtureErrors = '';
