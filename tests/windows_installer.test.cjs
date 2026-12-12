@@ -11,7 +11,7 @@ const powershell = candidates.find(exe => cp.spawnSync(exe, ['-NoProfile', '-Com
 test('installer PowerShell and XML parse without errors', { skip: !powershell }, () => {
   const script = [
     "$ErrorActionPreference = 'Stop'",
-    'foreach ($file in (Get-ChildItem installer/windows/*.ps1)) {',
+    'foreach ($file in (Get-ChildItem installer/windows/*.ps1, installer/windows*_smoke.ps1)) {',
     '  $errors = $null',
     '  $null = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)',
     '  if ($errors) { throw ($errors | Out-String) }',

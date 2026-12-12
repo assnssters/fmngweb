@@ -172,7 +172,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows installer tests failed' }
           $installer = "artifacts/winmng-$env:INSTALLER_VERSION-windows-${{ matrix.arch }}.msi"
           & ./installer/windows/build.ps1 -Binary 'target/${{ matrix.target }}/release/winmng.exe' -Architecture '${{ matrix.arch }}' -Version $env:INSTALLER_VERSION -Output $installer
-          & ./installer/windows_smoke.ps1 -Msi $installer
+          & ./installer/windows_ui_smoke.ps1 -Msi $installer
+          # Keep the higher-version upgrade fixture out of published artifacts.
+          $parts = [int[]]$env:INSTALLER_VERSION.Split('.')
+          if ($parts[2] -lt 65535) { $parts[2]++ }
+          elseif ($parts[1] -lt 255) { $parts[1]++; $parts[2] = 0 }
+          elseif ($parts[0] -lt 255) { $parts[0]++; $parts[1] = 0; $parts[2] = 0 }
+          else { throw 'No higher three-part MSI version is available for upgrade smoke' }
+          $upgrade = Join-Path ([IO.Path]::GetTempPath()) ('winmng-upgrade-' + [guid]::NewGuid().ToString('N') + '.msi')
+          try {
+            & ./installer/windows/build.ps1 -Binary 'target/${{ matrix.target }}/release/winmng.exe' -Architecture '${{ matrix.arch }}' -Version ($parts -join '.') -Output $upgrade
+            & ./installer/windows_smoke.ps1 -Msi $installer -UpgradeMsi $upgrade
+          } finally {
+            Remove-Item -LiteralPath $upgrade -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Upload installer only
         uses: actions/upload-artifact@v4

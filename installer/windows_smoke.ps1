@@ -1,17 +1,27 @@
 # Native, elevated Windows CI only. Uses isolated installation and data folders.
-param([Parameter(Mandatory = $true)][string]$Msi)
+param(
+    [Parameter(Mandatory = $true)][string]$Msi,
+    [string]$UpgradeMsi
+)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Installer smoke needs an elevated Windows runner.' }
 if (Get-Service WinMNG -ErrorAction SilentlyContinue) { throw 'Refusing to replace an existing WinMNG service.' }
+if (Test-Path 'HKLM:\Software\WinMNG\x64') { throw 'Refusing to replace an existing x64 installation.' }
+if (Test-Path 'HKLM:\Software\WinMNG\arm64') { throw 'Refusing to replace an existing ARM64 installation.' }
 $Msi = (Resolve-Path -LiteralPath $Msi).Path
+if ($UpgradeMsi) { $UpgradeMsi = (Resolve-Path -LiteralPath $UpgradeMsi).Path }
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('winmng-msi-' + [guid]::NewGuid().ToString('N'))
 $install = Join-Path $temporary 'Ứng dụng cài thử'
 $data = Join-Path $temporary 'Dữ liệu riêng'
 $console = Join-Path $temporary 'Console only'
+$movedInstall = Join-Path $temporary 'Moved install'
+$movedData = Join-Path $temporary 'Moved private data'
 $originalPath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+$activeMsi = $Msi
 $installed = $false
+$utf8 = [Text.UTF8Encoding]::new($false)
 New-Item -ItemType Directory -Path $data -Force | Out-Null
 # Use a free loopback port, never the owner's configuration/default listener.
 $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -19,8 +29,13 @@ $listener.Start()
 $port = $listener.LocalEndpoint.Port
 $listener.Stop()
 $config = '{"host":"127.0.0.1","port":' + $port + ',"terminal_home":"' + $temporary.Replace('\', '\\') + '"}'
-[IO.File]::WriteAllText((Join-Path $data 'config.json'), $config, [Text.UTF8Encoding]::new($false))
-[IO.File]::WriteAllText((Join-Path $data 'keep.txt'), 'Preserve on repair/uninstall: tiếng Việt', [Text.UTF8Encoding]::new($false))
+$sentinel = 'Preserve on repair/upgrade/uninstall: tiếng Việt'
+function Initialize-Data([string]$Folder) {
+    New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $Folder 'config.json'), $config, $utf8)
+    [IO.File]::WriteAllText((Join-Path $Folder 'keep.txt'), $sentinel, $utf8)
+}
+Initialize-Data $data
 function Invoke-Msi([string[]]$Arguments, [string]$Label) {
     $log = Join-Path $temporary ($Label + '.log')
     $process = Start-Process -FilePath msiexec.exe -ArgumentList ($Arguments + @('/qn', '/norestart', '/L*v', ('"' + $log + '"'))) -PassThru -Wait
@@ -40,46 +55,143 @@ function Wait-Http {
     } while ([DateTime]::UtcNow -lt $deadline)
     throw 'Service did not serve the embedded login page.'
 }
-function Assert-Preserved {
-    if ([IO.File]::ReadAllText((Join-Path $data 'config.json')) -cne $config) { throw 'MSI changed existing config.' }
-    if (-not (Test-Path -LiteralPath (Join-Path $data 'keep.txt'))) { throw 'MSI removed existing user data.' }
+function Assert-Preserved([string]$Folder = $data) {
+    if ([IO.File]::ReadAllText((Join-Path $Folder 'config.json')) -cne $config) { throw "MSI changed existing config: $Folder" }
+    if ([IO.File]::ReadAllText((Join-Path $Folder 'keep.txt')) -cne $sentinel) { throw "MSI changed existing user data: $Folder" }
+}
+function Assert-Private([string]$Folder) {
+    $acl = Get-Acl -LiteralPath $Folder
+    if (-not $acl.AreAccessRulesProtected) { throw "Service data inherits public permissions: $Folder" }
+    $rules = @($acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]))
+    $allowed = @('S-1-5-18', 'S-1-5-32-544')
+    foreach ($rule in $rules) {
+        if ($rule.AccessControlType -ne 'Allow' -or $rule.IdentityReference.Value -notin $allowed) { throw "Unexpected service data ACL: $rule" }
+    }
+    foreach ($sid in $allowed) {
+        $full = @($rules | Where-Object {
+            $_.IdentityReference.Value -eq $sid -and
+            ($_.FileSystemRights -band [Security.AccessControl.FileSystemRights]::FullControl) -eq [Security.AccessControl.FileSystemRights]::FullControl -and
+            ($_.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0 -and
+            ($_.InheritanceFlags -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0
+        })
+        if (-not $full.Count) { throw "Service data lacks inheritable full access for $sid" }
+    }
+}
+function Assert-Path([string]$Folder, [bool]$Enabled) {
+    $current = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    $entries = @($current.Split(';') | Where-Object { $_.TrimEnd('\') -ieq $Folder.TrimEnd('\') })
+    if ($Enabled -and $entries.Count -ne 1) { throw "Expected exactly one managed PATH entry: $Folder" }
+    if (-not $Enabled -and $current -cne $originalPath) { throw 'PATH opt-out/uninstall changed unrelated entries.' }
+}
+function Assert-Service([string]$Folder, [string]$DataFolder) {
+    $service = Get-CimInstance Win32_Service -Filter "Name='WinMNG'"
+    if (-not $service -or $service.StartMode -ne 'Auto' -or $service.StartName -ne 'LocalSystem') { throw 'Default automatic LocalSystem service missing.' }
+    if (-not $service.PathName.Contains('--windows-service') -or -not $service.PathName.Contains($DataFolder) -or -not $service.PathName.Contains($Folder)) { throw 'Service executable/root mismatch.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $Folder 'winmng.exe'))) { throw 'Installed executable missing.' }
+    Assert-Private $DataFolder
+    Wait-Http
+    $css = Invoke-WebRequest -Uri "http://127.0.0.1:$port/static/style.css" -TimeoutSec 5
+    if ($css.StatusCode -ne 200 -or -not $css.Content.Contains(':root')) { throw 'Installed service embedded CSS missing.' }
+    Assert-Preserved $DataFolder
+}
+function Assert-Console([string]$Folder) {
+    if (Get-Service WinMNG -ErrorAction SilentlyContinue) { throw 'Opt-out still created a service.' }
+    & (Join-Path $Folder 'winmng.exe') --help
+    if ($LASTEXITCODE -ne 0) { throw 'Installed console binary does not run.' }
+    Assert-Preserved
+}
+function Remove-Installed([string]$Folder, [string]$Label) {
+    Invoke-Msi @('/x', ('"' + $activeMsi + '"')) $Label
+    $script:installed = $false
+    if (Get-Service WinMNG -ErrorAction SilentlyContinue) { throw 'Uninstall left service registered.' }
+    if (Test-Path -LiteralPath (Join-Path $Folder 'winmng.exe')) { throw 'Uninstall left installed binary.' }
+    Assert-Path $Folder $false
+    Assert-Preserved
 }
 try {
     Invoke-Msi @('/i', ('"' + $Msi + '"'), ('INSTALLFOLDER="' + $install + '"'), ('DATADIR="' + $data + '"')) 'install-defaults'
     $installed = $true
-    $service = Get-CimInstance Win32_Service -Filter "Name='WinMNG'"
-    if (-not $service -or $service.StartMode -ne 'Auto' -or $service.StartName -ne 'LocalSystem') { throw 'Default automatic LocalSystem service missing.' }
-    if (-not $service.PathName.Contains('--windows-service') -or -not $service.PathName.Contains($data)) { throw 'Service command/root mismatch.' }
-    if (-not (Test-Path -LiteralPath (Join-Path $install 'winmng.exe'))) { throw 'Installed executable missing.' }
-    if (-not ([Environment]::GetEnvironmentVariable('Path', 'Machine').Split(';').TrimEnd('\') -contains $install.TrimEnd('\'))) { throw 'Default machine PATH entry missing.' }
-    Wait-Http
-    $css = Invoke-WebRequest -Uri "http://127.0.0.1:$port/static/style.css" -TimeoutSec 5
-    if ($css.StatusCode -ne 200 -or -not $css.Content.Contains(':root')) { throw 'Installed service embedded CSS missing.' }
-    Assert-Preserved
+    Assert-Service $install $data
+    Assert-Path $install $true
     Invoke-Msi @('/fa', ('"' + $Msi + '"')) 'repair'
-    Wait-Http
-    Assert-Preserved
+    Assert-Service $install $data
+    Assert-Path $install $true
     Stop-Service WinMNG
     (Get-Service WinMNG).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
     Start-Service WinMNG
     Wait-Http
-    Invoke-Msi @('/x', ('"' + $Msi + '"')) 'uninstall-service'
-    $installed = $false
-    if (Get-Service WinMNG -ErrorAction SilentlyContinue) { throw 'Uninstall left service registered.' }
-    if (Test-Path -LiteralPath (Join-Path $install 'winmng.exe')) { throw 'Uninstall left installed binary.' }
-    if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -cne $originalPath) { throw 'Uninstall changed unrelated PATH entries.' }
-    Assert-Preserved
-    Invoke-Msi @('/i', ('"' + $Msi + '"'), ('INSTALLFOLDER="' + $console + '"'), ('DATADIR="' + $data + '"'), 'INSTALLSERVICE=0', 'ADDTOPATH=0') 'install-console'
-    $installed = $true
-    if (Get-Service WinMNG -ErrorAction SilentlyContinue) { throw 'Opt-out still created a service.' }
-    if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -cne $originalPath) { throw 'PATH opt-out was ignored.' }
-    & (Join-Path $console 'winmng.exe') --help
-    if ($LASTEXITCODE -ne 0) { throw 'Installed console binary does not run.' }
-    Invoke-Msi @('/x', ('"' + $Msi + '"')) 'uninstall-console'
-    $installed = $false
-    Assert-Preserved
-    Write-Output 'MSI install/repair/service stop-start/uninstall/options smoke passed.'
+    if ($UpgradeMsi) {
+        Invoke-Msi @('/i', ('"' + $UpgradeMsi + '"')) 'upgrade-restores-defaults'
+        $activeMsi = $UpgradeMsi
+        Assert-Service $install $data
+        Assert-Path $install $true
+        Invoke-Msi @('/fa', ('"' + $activeMsi + '"')) 'repair-upgrade'
+        Assert-Service $install $data
+    }
+    Remove-Installed $install 'uninstall-service'
+
+    # All independent combinations; repair and upgrade must restore explicit 0.
+    foreach ($choice in @(@(0, 0), @(1, 0), @(0, 1))) {
+        $pathChoice = $choice[0]
+        $serviceChoice = $choice[1]
+        $label = "options-path$pathChoice-service$serviceChoice"
+        Invoke-Msi @('/i', ('"' + $Msi + '"'), ('INSTALLFOLDER="' + $console + '"'), ('DATADIR="' + $data + '"'), "INSTALLSERVICE=$serviceChoice", "ADDTOPATH=$pathChoice") $label
+        $activeMsi = $Msi
+        $installed = $true
+        if ($serviceChoice) { Assert-Service $console $data } else { Assert-Console $console }
+        Assert-Path $console ([bool]$pathChoice)
+        Invoke-Msi @('/fa', ('"' + $activeMsi + '"')) ($label + '-repair')
+        if ($serviceChoice) { Assert-Service $console $data } else { Assert-Console $console }
+        Assert-Path $console ([bool]$pathChoice)
+        if ($UpgradeMsi) {
+            Invoke-Msi @('/i', ('"' + $UpgradeMsi + '"')) ($label + '-upgrade')
+            $activeMsi = $UpgradeMsi
+            if ($serviceChoice) { Assert-Service $console $data } else { Assert-Console $console }
+            Assert-Path $console ([bool]$pathChoice)
+        }
+        Remove-Installed $console ($label + '-uninstall')
+    }
+    if ($UpgradeMsi) {
+        # Protect a NEW root on upgrade and reinstall, including a
+        # caller-provided directory that already exists.
+        Initialize-Data $movedData
+        Invoke-Msi @('/i', ('"' + $Msi + '"'), ('INSTALLFOLDER="' + $install + '"'), ('DATADIR="' + $data + '"'), 'ADDTOPATH=0') 'before-move'
+        $activeMsi = $Msi
+        $installed = $true
+        Assert-Service $install $data
+        Invoke-Msi @('/i', ('"' + $UpgradeMsi + '"'), ('INSTALLFOLDER="' + $movedInstall + '"'), ('DATADIR="' + $movedData + '"'), 'ADDTOPATH=1') 'upgrade-moves-roots'
+        $activeMsi = $UpgradeMsi
+        Assert-Service $movedInstall $movedData
+        Assert-Path $movedInstall $true
+        Assert-Preserved
+        if (Test-Path -LiteralPath (Join-Path $install 'winmng.exe')) { throw 'Upgrade left the old executable.' }
+        Remove-Installed $movedInstall 'uninstall-moved'
+        Assert-Preserved $movedData
+        Assert-Private $movedData
+        $reinstalledData = Join-Path $temporary 'Reinstalled private data'
+        Initialize-Data $reinstalledData
+        Invoke-Msi @('/i', ('"' + $Msi + '"'), ('INSTALLFOLDER="' + $install + '"'), ('DATADIR="' + $reinstalledData + '"'), 'ADDTOPATH=0') 'reinstall-new-data-root'
+        $activeMsi = $Msi
+        $installed = $true
+        Assert-Service $install $reinstalledData
+        Assert-Path $install $false
+        Remove-Installed $install 'uninstall-reinstalled'
+        Assert-Preserved $reinstalledData
+        Assert-Preserved $movedData
+    }
+    Write-Output 'MSI install/repair/service/uninstall/all options smoke passed.'
+    if ($UpgradeMsi) { Write-Output 'MSI major upgrades, restored opt-outs and changed-root ACL smoke passed.' }
+} catch {
+    # Print isolated test logs when a native assertion fails; no private data.
+    Get-ChildItem -LiteralPath $temporary -Filter '*.log' | ForEach-Object {
+        Write-Output ("Installer log: " + $_.Name)
+        Get-Content -LiteralPath $_.FullName -Tail 100 | Write-Output
+    }
+    throw
 } finally {
-    if ($installed) { Invoke-Msi @('/x', ('"' + $Msi + '"')) 'cleanup' }
-    Remove-Item -LiteralPath $temporary -Recurse -Force
+    try {
+        if ($installed) { Invoke-Msi @('/x', ('"' + $activeMsi + '"')) 'cleanup' }
+    } finally {
+        Remove-Item -LiteralPath $temporary -Recurse -Force
+    }
 }
