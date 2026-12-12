@@ -996,6 +996,12 @@ fn capture_loop(
             }
             continue;
         }
+        // Odd capture sizes temporarily use JPEG. Its format metadata closes
+        // the browser's video decoder, so discard any buffered inter frames
+        // and start a new keyframe when capture returns to an even size.
+        encoder = None;
+        encoding = None;
+        encoder_size = (0, 0);
         let force = previous.len() != pixels.len()
             || last_size != (width, height)
             || last_full.elapsed() >= Duration::from_secs(10);
