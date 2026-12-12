@@ -234,7 +234,7 @@
                     const targetPath = data.new_path || data.path;
                     await navigate(kind === 'directory' || (kind === 'rename' && target.isDirectory) ? targetPath : directory, true);
                     if (live() && loaded && kind !== 'directory' && !(kind === 'rename' && target.isDirectory) && mode !== 'directory') {
-                        selection = { path: targetPath, name: value, isDirectory: false }; update();
+                        selection = { path: targetPath, name: name(targetPath), isDirectory: false }; update();
                     }
                 });
             });

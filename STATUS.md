@@ -1,9 +1,14 @@
-# WORKER status — 2026-12-13
+# REVIEWER status — 2026-12-13
 
-DONE: Completed only the first "- " task in UTODO.md: reusable File
-Manager server-path selection dialog. UTODO.md is unchanged; reviewer
-must remove the task after review. No next task started, no real user
-data/configuration changed.
+IN PROGRESS: Reviewing only the first "- " task in UTODO.md: reusable
+File Manager server-path selection dialog. UTODO.md remains unchanged
+until final release verification. No next task started or real data changed.
+Baseline reviewer checks: fmt, Clippy, 145 Rust tests, 217 Node tests, GNU
+and musl release builds; GNU direct/relay picker Chromium and standalone
+passed. General browser smoke reproduced host CDP Page.navigate timeout.
+Confirmed and fixed rename label mismatch when backend trims a new name;
+the release Chromium regression failed before the fix as expected. Final
+rebuild, complete picker smoke and preview restart are pending.
 
 Implementation / commits:
 - 5c3b8c8: WinMNGFiles.pick({mode,path}) shared by built-in tabs and

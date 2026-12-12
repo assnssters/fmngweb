@@ -189,9 +189,10 @@ async function main() {
         await click('#wm-picker-up');
         await settled(exists(row(path.join(files, createdFile))), 'up returns to created file');
         assert.equal((await fs.stat(path.join(files, createdFolder))).isDirectory(), true);
-        await choose(path.join(files, createdFile)); await nameAction('#wm-picker-rename', 'Renamed có dấu.txt');
+        await choose(path.join(files, createdFile)); await nameAction('#wm-picker-rename', '  Renamed có dấu.txt  ');
         await settled(exists(row(path.join(files, 'Renamed có dấu.txt'))), 'rename updates listing');
         assert.equal((await fs.stat(path.join(files, 'Renamed có dấu.txt'))).isFile(), true);
+        assert.equal(await evaluate('document.getElementById("wm-picker-selection").textContent'), 'Select: Renamed có dấu.txt', 'selection label uses the actual server filename after rename normalization');
         await evaluate('(()=>{const data=new DataTransfer();data.items.add(new File(["Upload tiếng Việt"],"Upload mới.txt",{type:"text/plain"}));const input=document.getElementById("wm-picker-upload-input");input.files=data.files;input.dispatchEvent(new Event("change",{bubbles:true}));})();true');
         await settled(exists(row(path.join(files, 'Upload mới.txt'))), 'upload updates listing');
         assert.equal(await fs.readFile(path.join(files, 'Upload mới.txt'), 'utf8'), 'Upload tiếng Việt');
