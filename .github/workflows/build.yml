@@ -88,6 +88,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'GNU executable smoke test failed' }
           & $node tests/standalone_smoke.cjs .\winmng.exe
           if ($LASTEXITCODE -ne 0) { throw 'GNU standalone runtime smoke failed' }
+          & $node tests/windows_smoke.cjs .\winmng.exe
+          if ($LASTEXITCODE -ne 0) { throw 'GNU Windows file and ConPTY runtime smoke failed' }
 
   build:
     name: ${{ matrix.artifact }}
@@ -165,6 +167,10 @@ jobs:
       - name: Build static release
         run: cargo build --release --locked --target ${{ matrix.target }}
 
+      - name: Verify native Windows Rust tests
+        if: runner.os == 'Windows'
+        run: cargo test --locked --target ${{ matrix.target }}
+
       - name: Verify Linux static linking
         if: runner.os == 'Linux'
         shell: bash
@@ -203,6 +209,10 @@ jobs:
 
       - name: Verify standalone executable and home configuration
         run: node tests/standalone_smoke.cjs target/${{ matrix.target }}/release/${{ matrix.executable }}
+
+      - name: Verify Windows files, ConPTY and process cleanup
+        if: runner.os == 'Windows'
+        run: node tests/windows_smoke.cjs target/${{ matrix.target }}/release/${{ matrix.executable }}
 
       - name: Verify native HTTPS and outbound relay
         if: runner.os == 'Linux'

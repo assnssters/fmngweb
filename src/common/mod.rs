@@ -2,5 +2,5 @@
 pub mod fs;
 #[cfg(any(winmng_feature = "shell", winmng_feature = "modules"))]
 pub mod process;
-#[cfg(all(windows, any(winmng_feature = "shell", winmng_feature = "modules")))]
+#[cfg(windows)]
 pub mod windows_job;

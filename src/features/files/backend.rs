@@ -359,17 +359,46 @@ async fn files_download(
     .await
 }
 
+/// Avoid Win32 aliases and device handles when creating a path component.
+#[cfg(any(windows, test))]
+fn valid_windows_component(name: &str) -> bool {
+    if name.is_empty()
+        || name.ends_with(['.', ' '])
+        || name
+            .chars()
+            .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+    {
+        return false;
+    }
+    // DOS device names remain devices even with an extension; Windows also
+    // recognizes the superscript digit aliases COM¹/²/³ and LPT¹/²/³.
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) && !stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+}
+
 /// A single new name, never a path. Used by both file and module endpoints.
 pub fn safe_child(base: &Path, name: &str) -> Result<PathBuf, ApiError> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
         return Err(bad("Invalid filename"));
     }
     #[cfg(windows)]
-    if name.ends_with(['.', ' '])
-        || name
-            .chars()
-            .any(|c| c.is_control() || "\\:*?\"<>|".contains(c))
-    {
+    if !valid_windows_component(name) {
         return Err(bad("Invalid filename"));
     }
     Ok(base.join(name))
@@ -817,10 +846,8 @@ fn archive_target(root: &Path, relative: &Path) -> Result<PathBuf, String> {
                 #[cfg(windows)]
                 {
                     let name_string = name.to_string_lossy();
-                    if name_string.contains(['\\', ':'])
-                        || name_string.chars().any(char::is_control)
-                    {
-                        return Err("Invalid archive path separator".into());
+                    if !valid_windows_component(&name_string) {
+                        return Err("Invalid Windows archive filename".into());
                     }
                 }
                 target.push(name);
@@ -1694,6 +1721,48 @@ mod tests {
                 archive_target(&dir.0, Path::new("back\\slash")).unwrap(),
                 dir.0.join("back\\slash")
             );
+        }
+    }
+
+    #[test]
+    fn windows_filenames_reject_devices_and_path_aliases() {
+        for name in [
+            "CON",
+            "con.txt",
+            "AUX .txt",
+            "nul",
+            "COM1.log",
+            "lpt9",
+            "COM¹",
+            "LPT².txt",
+            "CONIN$",
+            "CONOUT$",
+            "trailing.",
+            "trailing ",
+            "a:b",
+            "a\\b",
+            "a/b",
+        ] {
+            assert!(!valid_windows_component(name), "{name:?}");
+            #[cfg(windows)]
+            {
+                assert!(safe_child(Path::new("C:\\"), name).is_err(), "{name:?}");
+                if !name.contains(['/', '\\']) {
+                    assert!(
+                        archive_target(Path::new("C:\\"), Path::new(name)).is_err(),
+                        "{name:?}"
+                    );
+                }
+            }
+        }
+        for name in [
+            "Tiếng Việt 😀.txt",
+            "LPT10.txt",
+            "COM0",
+            "con-file.txt",
+            "a ' & b.txt",
+        ] {
+            assert!(valid_windows_component(name), "{name:?}");
         }
     }
 

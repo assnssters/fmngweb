@@ -1182,10 +1182,44 @@ mod tests {
             .input(b"printf '\\156ative-pty-output\\n'\r")
             .unwrap();
         #[cfg(windows)]
-        session.input(b"echo native-pty-output\r").unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut cursor_reports = 0;
+        #[cfg(windows)]
+        {
+            // ConPTY asks the terminal for its initial cursor position before
+            // CMD reads input. Act as xterm does instead of feeding the test
+            // command into the outstanding cursor-position response.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let history = lock(&session.output).history.clone();
+                let queries = history.matches("\x1b[6n").count();
+                if queries > cursor_reports {
+                    for _ in cursor_reports..queries {
+                        session.input(b"\x1b[1;1R").unwrap();
+                    }
+                    cursor_reports = queries;
+                }
+                if history.contains('>') {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "ConPTY failed to show CMD prompt"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            session.input(b"echo native-pty-output\r").unwrap();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
             let history = lock(&session.output).history.clone();
+            #[cfg(windows)]
+            {
+                let queries = history.matches("\x1b[6n").count();
+                for _ in cursor_reports..queries {
+                    session.input(b"\x1b[1;1R").unwrap();
+                }
+                cursor_reports = queries;
+            }
             #[cfg(unix)]
             let executed = history.contains("native-pty-output");
             #[cfg(windows)]

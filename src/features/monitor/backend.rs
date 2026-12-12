@@ -1301,6 +1301,13 @@ fn named_key(name: &str) -> Option<u16> {
     }
 }
 #[cfg(any(windows, test))]
+fn virtual_key(vk: u16, released: bool) -> (u16, u16, u32) {
+    // These keys live on the extended keypad. Without EXTENDEDKEY, applications
+    // can interpret navigation as the numeric keypad (or ignore it entirely).
+    let extended = matches!(vk, 0x21..=0x28 | 0x2C..=0x2E | 0x5B..=0x5D | 0x6F | 0x90);
+    (vk, 0, u32::from(extended) | if released { 2 } else { 0 })
+}
+#[cfg(any(windows, test))]
 fn unicode_keys(text: &str) -> Vec<(u16, u16, u32)> {
     // Send complete UTF-16 pairs, including surrogate pairs and decomposed
     // Vietnamese marks, in one SendInput call to prevent interleaving.
@@ -2380,7 +2387,16 @@ mod platform {
             Ok(())
         }
     }
-    static INPUT: Mutex<bool> = Mutex::new(false);
+    fn release_touch(active: &mut Option<Point>) -> Result<(), String> {
+        if let Some(point) = *active {
+            // InjectTouchInput requires UP at the last injected location;
+            // browser mouseup can arrive at a new position without mousemove.
+            touch(point.x, point.y, 0x40000)?;
+            *active = None;
+        }
+        Ok(())
+    }
+    static INPUT: Mutex<Option<Point>> = Mutex::new(None);
     pub fn action(v: &Value) -> Result<(), String> {
         let mut touch_active = INPUT.lock().map_err(|_| "Input lock poisoned")?;
         let action = v["action"].as_str().ok_or("Missing input action")?;
@@ -2402,24 +2418,24 @@ mod platform {
             if shortcut {
                 for (name, vk) in modifiers {
                     if v[name].as_bool() == Some(true) {
-                        codes.push((vk, 0, 0));
+                        codes.push(virtual_key(vk, false));
                     }
                 }
             }
             if action == "key"
                 && let Some(vk) = named_key(text)
             {
-                codes.extend([(vk, 0, 0), (vk, 0, 2)]);
+                codes.extend([virtual_key(vk, false), virtual_key(vk, true)]);
             } else if shortcut && text.len() == 1 && text.as_bytes()[0].is_ascii_alphanumeric() {
                 let vk = text.as_bytes()[0].to_ascii_uppercase() as u16;
-                codes.extend([(vk, 0, 0), (vk, 0, 2)]);
+                codes.extend([virtual_key(vk, false), virtual_key(vk, true)]);
             } else {
                 codes.extend(unicode_keys(text));
             }
             if shortcut {
                 for (name, vk) in modifiers.into_iter().rev() {
                     if v[name].as_bool() == Some(true) {
-                        codes.push((vk, 0, 2));
+                        codes.push(virtual_key(vk, true));
                     }
                 }
             }
@@ -2481,14 +2497,16 @@ mod platform {
         if v["type"].as_str() == Some("touch") && v["button"].as_str().unwrap_or("left") == "left" {
             return match action {
                 "mousedown" => {
-                    if *touch_active {
-                        touch(x, y, 0x40000)?;
-                    }
+                    release_touch(&mut touch_active)?;
                     touch(x, y, 0x10000 | 2 | 4)?;
-                    *touch_active = true;
+                    *touch_active = Some(Point { x, y });
                     Ok(())
                 }
-                "mousemove" if *touch_active => touch(x, y, 0x20000 | 2 | 4),
+                "mousemove" if touch_active.is_some() => {
+                    touch(x, y, 0x20000 | 2 | 4)?;
+                    *touch_active = Some(Point { x, y });
+                    Ok(())
+                }
                 "mousemove" => {
                     if unsafe { SetCursorPos(x, y) } != 0 {
                         Ok(())
@@ -2496,23 +2514,13 @@ mod platform {
                         Err(winerror("SetCursorPos"))
                     }
                 }
-                "mouseup" => {
-                    if *touch_active {
-                        touch(x, y, 0x40000)?;
-                        *touch_active = false;
-                    }
-                    Ok(())
-                }
+                "mouseup" => release_touch(&mut touch_active),
                 "click" => {
-                    if *touch_active {
-                        touch(x, y, 0x40000)?;
-                    }
+                    release_touch(&mut touch_active)?;
                     touch(x, y, 0x10000 | 2 | 4)?;
-                    *touch_active = true;
+                    *touch_active = Some(Point { x, y });
                     std::thread::sleep(Duration::from_millis(20));
-                    touch(x, y, 0x40000)?;
-                    *touch_active = false;
-                    Ok(())
+                    release_touch(&mut touch_active)
                 }
                 _ => Err("Unknown pointer action".into()),
             };
@@ -3189,6 +3197,43 @@ mod tests {
         assert_eq!(named_key("ArrowLeft"), Some(0x25));
         assert_eq!(named_key("F24"), Some(0x87));
         assert_eq!(named_key("F25"), None);
+    }
+    #[test]
+    fn windows_navigation_uses_extended_key_events() {
+        for name in [
+            "ArrowLeft",
+            "ArrowRight",
+            "ArrowUp",
+            "ArrowDown",
+            "Home",
+            "End",
+            "PageUp",
+            "PageDown",
+            "Insert",
+            "Delete",
+            "Meta",
+            "ContextMenu",
+            "PrintScreen",
+            "NumLock",
+        ] {
+            let vk = named_key(name).unwrap();
+            assert_eq!(virtual_key(vk, false), (vk, 0, 1), "{name} down");
+            assert_eq!(virtual_key(vk, true), (vk, 0, 3), "{name} up");
+        }
+        for name in [
+            "Enter",
+            "Backspace",
+            "Tab",
+            "Escape",
+            "Control",
+            "Shift",
+            "Alt",
+            "F12",
+        ] {
+            let vk = named_key(name).unwrap();
+            assert_eq!(virtual_key(vk, false), (vk, 0, 0), "{name} down");
+            assert_eq!(virtual_key(vk, true), (vk, 0, 2), "{name} up");
+        }
     }
     #[test]
     fn actions_and_damage_rectangles_reject_invalid_bounds() {

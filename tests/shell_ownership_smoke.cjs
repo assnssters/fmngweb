@@ -65,6 +65,7 @@ class ShellSocket {
                 if (opcode === 1) {
                     this.output = (this.output + payload.toString()).slice(-128 * 1024);
                     this.send('\x02ack:' + payload.length);
+                    this.onOutput?.(payload.toString());
                 } else if (opcode === 2) {
                     const prefix = payload.subarray(0, 4).toString();
                     if (prefix === 'WMS1') this.negotiated = true;
@@ -241,4 +242,5 @@ async function main() {
         await fs.rm(temporary, { recursive: true, force: true });
     }
 }
-main().catch(error => { console.error(error); process.exitCode = 1; });
+module.exports = { ShellSocket };
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });

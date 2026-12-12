@@ -35,10 +35,23 @@ function Get-PortableCompiler {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = 'SilentlyContinue'
         Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/mstorsjo/llvm-mingw/releases/download/$version/$archiveName.zip" -OutFile $archive
-        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedHash) {
+        # Windows PowerShell launched from pwsh can inherit a module path
+        # without Get-FileHash or Expand-Archive. Use the built-in .NET APIs
+        # so the first build also works in that environment.
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        $archiveStream = $null
+        try {
+            $archiveStream = [IO.File]::OpenRead($archive)
+            $archiveHash = [BitConverter]::ToString($sha256.ComputeHash($archiveStream)).Replace('-', '').ToLowerInvariant()
+        } finally {
+            if ($null -ne $archiveStream) { $archiveStream.Dispose() }
+            $sha256.Dispose()
+        }
+        if ($archiveHash -ne $expectedHash) {
             throw 'Portable compiler checksum does not match. Remove the download and retry.'
         }
-        Expand-Archive -LiteralPath $archive -DestinationPath $staging
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive, $staging)
         $extracted = Join-Path $staging $archiveName
         if (-not (Test-Path -LiteralPath (Join-Path $extracted 'bin\x86_64-w64-mingw32-clang.exe'))) {
             throw 'Portable compiler archive is incomplete.'

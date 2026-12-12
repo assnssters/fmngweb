@@ -288,6 +288,7 @@ mod native {
         fn CloseHandle(h: Handle) -> i32;
         fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
         fn TerminateProcess(h: Handle, code: u32) -> i32;
+        fn ResumeThread(thread: Handle) -> u32;
         fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
         fn WaitForMultipleObjects(
             count: u32,
@@ -682,7 +683,9 @@ mod native {
                 0,
                 wide(&exe.to_string_lossy()).as_ptr(),
                 command.as_mut_ptr(),
-                0x400,
+                // Assign the replacement to our kill-on-close job before it
+                // can create descendants or open the listener.
+                0x400 | 0x0000_0004,
                 environment.as_mut_ptr().cast(),
                 wide(&cwd.to_string_lossy()).as_ptr(),
                 &startup,
@@ -698,6 +701,32 @@ mod native {
         }
         let child = OwnedHandle(process.process);
         let _thread = OwnedHandle(process.thread);
+        let job = match crate::common::windows_job::Job::assign(child.0) {
+            Ok(job) => job,
+            Err(error) => {
+                // Closing a process handle alone never stops its process. Do
+                // not leave a suspended replacement after a job-policy error.
+                if unsafe { TerminateProcess(child.0, 1) } == 0 {
+                    return Err(last_error(
+                        "TerminateProcess unowned LocalSystem replacement",
+                    ));
+                }
+                if unsafe { WaitForSingleObject(child.0, 5_000) } != 0 {
+                    return Err(last_error(
+                        "WaitForSingleObject unowned LocalSystem replacement",
+                    ));
+                }
+                crate::logging::error(format!(
+                    "LocalSystem handoff unavailable; continuing as current administrator: cannot own replacement process: {error}"
+                ));
+                return Ok(false);
+            }
+        };
+        if unsafe { ResumeThread(process.thread) } == u32::MAX {
+            let error = last_error("ResumeThread LocalSystem replacement");
+            job.terminate();
+            return Err(error);
+        }
         let handles = [event.0, child.0];
         let ready = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 30_000) };
         if ready != 0 {

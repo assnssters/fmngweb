@@ -27,7 +27,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub(crate) fn default_shell() -> std::ffi::OsString {
     #[cfg(windows)]
     {
-        std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into())
+        std::env::var_os("COMSPEC")
+            .filter(|shell| !shell.is_empty())
+            .unwrap_or_else(|| "cmd.exe".into())
     }
     #[cfg(not(windows))]
     {
@@ -93,9 +95,12 @@ pub(crate) async fn execute_command(
         .stderr(std::process::Stdio::piped());
     let mut child = process.spawn()?;
     #[cfg(windows)]
-    let _job = {
+    let job = {
         match windows_job::Job::assign(child.raw_handle().expect("newly spawned Windows process")) {
-            Ok(job) => job,
+            Ok(job) => Some(job),
+            // Short commands can exit between CreateProcess and assignment.
+            // Their redirected output and exit status still need collecting.
+            Err(_) if child.try_wait()?.is_some() => None,
             Err(err) => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
@@ -103,6 +108,7 @@ pub(crate) async fn execute_command(
             }
         }
     };
+    #[cfg(unix)]
     let pid = child.id();
     let stdout = Arc::new(Mutex::new(Vec::new()));
     let stderr = Arc::new(Mutex::new(Vec::new()));
@@ -119,7 +125,9 @@ pub(crate) async fn execute_command(
         Ok(status) => (status?.code().unwrap_or(-1), false),
         Err(_) => {
             #[cfg(windows)]
-            _job.terminate();
+            if let Some(job) = &job {
+                job.terminate();
+            }
             #[cfg(unix)]
             if let Some(pid) = pid {
                 unsafe {
@@ -141,7 +149,9 @@ pub(crate) async fn execute_command(
     .is_err()
     {
         #[cfg(windows)]
-        _job.terminate();
+        if let Some(job) = &job {
+            job.terminate();
+        }
         #[cfg(unix)]
         if let Some(pid) = pid {
             unsafe {

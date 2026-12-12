@@ -26,6 +26,8 @@ use tokio::{
 };
 
 use crate::common::fs::replace_file;
+#[cfg(windows)]
+use crate::common::windows_job;
 use crate::{ApiError, AppState};
 type Result<T> = std::result::Result<T, ApiError>;
 const MAX_LOG_BYTES: usize = 80_000;
@@ -68,9 +70,42 @@ struct ModuleProcess {
     child: Child,
     pid: Option<u32>,
     readers: Vec<JoinHandle<()>>,
+    #[cfg(windows)]
+    job: Option<windows_job::Job>,
+}
+impl ModuleProcess {
+    async fn new(child: Child) -> Result<Self> {
+        #[cfg(windows)]
+        let mut child = child;
+        #[cfg(windows)]
+        let job = match windows_job::Job::assign(
+            child.raw_handle().expect("newly spawned Windows process"),
+        ) {
+            Ok(job) => Some(job),
+            // An immediate command may have exited before job assignment. Its
+            // exit/output still belong to this action and must remain usable.
+            Err(_) if child.try_wait()?.is_some() => None,
+            Err(error) => {
+                let _ = child.kill().await;
+                let _ = child.wait().await;
+                return Err(error.into());
+            }
+        };
+        Ok(Self {
+            pid: child.id(),
+            child,
+            readers: Vec::with_capacity(2),
+            #[cfg(windows)]
+            job,
+        })
+    }
 }
 impl Drop for ModuleProcess {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.terminate();
+        }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
             unsafe {
@@ -298,26 +333,22 @@ impl ModulesState {
                 .ok_or_else(|| conflict("Too many active module output streams"))?;
             logs.remove(&stale);
         }
-        let mut child = command.spawn()?;
-        let pid = child.id();
+        let mut process = ModuleProcess::new(command.spawn()?).await?;
+        let pid = process.pid;
         let output = Arc::new(RwLock::new(LogBuffer::default()));
-        let mut readers = Vec::with_capacity(2);
-        if let Some(out) = child.stdout.take() {
-            readers.push(tokio::spawn(capture_logs(output.clone(), out, false)));
+        if let Some(out) = process.child.stdout.take() {
+            process
+                .readers
+                .push(tokio::spawn(capture_logs(output.clone(), out, false)));
         }
-        if let Some(err) = child.stderr.take() {
-            readers.push(tokio::spawn(capture_logs(output.clone(), err, true)));
+        if let Some(err) = process.child.stderr.take() {
+            process
+                .readers
+                .push(tokio::spawn(capture_logs(output.clone(), err, true)));
         }
         logs.insert(key.clone(), output);
         drop(logs);
-        children.insert(
-            key.clone(),
-            ModuleProcess {
-                child,
-                pid,
-                readers,
-            },
-        );
+        children.insert(key.clone(), process);
         // A task holds only a Weak reference between ticks: dropping a manager
         // must release its children, readers and log buffers without shutdown().
         let state = Arc::downgrade(self);
@@ -366,28 +397,25 @@ impl ModulesState {
         command.creation_flags(0x08000000);
         #[cfg(unix)]
         command.process_group(0);
-        let mut child = command.spawn()?;
-        let pid = child.id();
-        let mut readers = Vec::with_capacity(2);
-        if let Some(stdout) = child.stdout.take() {
-            readers.push(tokio::spawn(capture_logs(output.clone(), stdout, false)));
-        }
-        if let Some(stderr) = child.stderr.take() {
-            readers.push(tokio::spawn(capture_logs(output, stderr, true)));
-        }
         let mut processes = self.processes.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(bad("module manager is shutting down"));
+        }
         if processes.len() >= MAX_MODULES {
-            let _ = child.start_kill();
             return Err(bad("too many running modules"));
         }
-        processes.insert(
-            module_key(id, cfg!(windows)),
-            ModuleProcess {
-                child,
-                pid,
-                readers,
-            },
-        );
+        let mut process = ModuleProcess::new(command.spawn()?).await?;
+        if let Some(stdout) = process.child.stdout.take() {
+            process
+                .readers
+                .push(tokio::spawn(capture_logs(output.clone(), stdout, false)));
+        }
+        if let Some(stderr) = process.child.stderr.take() {
+            process
+                .readers
+                .push(tokio::spawn(capture_logs(output, stderr, true)));
+        }
+        processes.insert(module_key(id, cfg!(windows)), process);
         Ok(())
     }
     async fn stop(&self, id: &str) -> Result<()> {
@@ -431,16 +459,10 @@ async fn finish_process(mut process: ModuleProcess) {
         process.pid = None;
     }
     #[cfg(windows)]
-    if let Some(pid) = process.pid {
-        let mut taskkill = Command::new("taskkill.exe");
-        taskkill
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .creation_flags(0x08000000)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        let _ = tokio::time::timeout(Duration::from_secs(5), taskkill.status()).await;
-        process.pid = None;
+    if let Some(job) = &process.job {
+        // The job survives an exited parent and owns only this action's tree;
+        // PID-based taskkill can miss descendants or target a reused PID.
+        job.terminate();
     }
     let _ = process.child.kill().await;
     let _ = process.child.wait().await;
@@ -885,19 +907,17 @@ async fn run_foreground(
     command.creation_flags(0x08000000);
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = command.spawn()?;
-    let pid = child.id();
+    let mut process = ModuleProcess::new(command.spawn()?).await?;
     let stdout = tokio::spawn(read_action_output(
-        child.stdout.take().unwrap(),
+        process.child.stdout.take().unwrap(),
         log.clone(),
         false,
     ));
-    let stderr = tokio::spawn(read_action_output(child.stderr.take().unwrap(), log, true));
-    let mut process = ModuleProcess {
-        child,
-        pid,
-        readers: Vec::new(),
-    };
+    let stderr = tokio::spawn(read_action_output(
+        process.child.stderr.take().unwrap(),
+        log,
+        true,
+    ));
     let status = tokio::time::timeout(
         Duration::from_secs(timeout.clamp(1, 300)),
         process.child.wait(),
@@ -2253,6 +2273,114 @@ mod tests {
         state.stop("background").await.unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_module_jobs_reap_descendants_after_stop_drop_and_parent_exit() {
+        use std::ffi::c_void;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+            fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+            fn TerminateProcess(handle: *mut c_void, code: u32) -> i32;
+            fn CloseHandle(handle: *mut c_void) -> i32;
+        }
+        struct ChildHandle(*mut c_void);
+        impl Drop for ChildHandle {
+            fn drop(&mut self) {
+                unsafe {
+                    // Keep a failing regression from leaving its test child.
+                    TerminateProcess(self.0, 1);
+                    CloseHandle(self.0);
+                }
+            }
+        }
+        let root = test_root();
+        for mode in ["stop", "drop", "parent-exit"] {
+            let dir = root.join(format!("{mode} Tiếng Việt ' & !"));
+            fs::create_dir(&dir).await.unwrap();
+            let gate = dir.join("gate");
+            let pid_file = dir.join("child-pid");
+            let state = ModulesState::new(&root);
+            let mut command = Command::new("powershell.exe");
+            command
+                .args([
+                    "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+                    r#"$ErrorActionPreference='Stop'; while(-not (Test-Path -LiteralPath $env:WINMNG_MODULE_TEST_GATE)){Start-Sleep -Milliseconds 20}; $child=Start-Process -FilePath $env:COMSPEC -ArgumentList '/D /C ping -n 120 127.0.0.1 > nul' -WindowStyle Hidden -PassThru; [IO.File]::WriteAllText($env:WINMNG_MODULE_TEST_PID, [string]$child.Id); if($env:WINMNG_MODULE_TEST_EXIT -eq '1'){exit}; while($true){Start-Sleep -Seconds 1}"#,
+                ])
+                .env("WINMNG_MODULE_TEST_GATE", &gate)
+                .env("WINMNG_MODULE_TEST_PID", &pid_file)
+                .env("WINMNG_MODULE_TEST_EXIT", if mode == "parent-exit" { "1" } else { "0" });
+            state
+                .spawn_background_action(
+                    "descendant",
+                    command,
+                    dir,
+                    state.action_log("descendant").await.unwrap(),
+                )
+                .await
+                .unwrap();
+            // Allow descendants only after the parent has joined its job.
+            fs::write(&gate, b"go").await.unwrap();
+            let pid = tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if let Ok(text) = fs::read_to_string(&pid_file).await
+                        && let Ok(pid) = text.trim().parse::<u32>()
+                    {
+                        break pid;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let child = ChildHandle(unsafe { OpenProcess(0x0010_0001, 0, pid) });
+            assert!(
+                !child.0.is_null(),
+                "cannot inspect child: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_eq!(unsafe { WaitForSingleObject(child.0, 0) }, 258);
+            if mode == "parent-exit" {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        if state
+                            .processes
+                            .lock()
+                            .await
+                            .get_mut("descendant")
+                            .unwrap()
+                            .child
+                            .try_wait()
+                            .unwrap()
+                            .is_some()
+                        {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap();
+            }
+            if mode != "drop" {
+                state.stop("descendant").await.unwrap();
+            }
+            drop(state);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while unsafe { WaitForSingleObject(child.0, 0) } == 258 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                unsafe { WaitForSingleObject(child.0, 0) },
+                0,
+                "descendant survived {mode}"
+            );
+        }
+        fs::remove_dir_all(root).await.unwrap();
+    }
     #[test]
     fn module_capacity_ignores_internal_staging_and_updates_work_at_limit() {
         let root = test_root();
@@ -2335,7 +2463,11 @@ mod tests {
         assert!(resolve(&root, "/etc/passwd").is_err());
         #[cfg(windows)]
         assert!(resolve(&root, "x\\..\\escape").is_err());
-        assert!(resolve(&root, "new/path.txt").unwrap().starts_with(&root));
+        assert!(
+            resolve(&root, "new/path.txt")
+                .unwrap()
+                .starts_with(root.canonicalize().unwrap())
+        );
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(root.parent().unwrap(), root.join("outside")).unwrap();
