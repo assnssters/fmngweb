@@ -40,6 +40,55 @@ jobs:
       - run: cargo test --locked
       - run: node --test tests/*.test.cjs
 
+  windows-rust-build:
+    name: Windows build script with Rust only
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: script-x86_64-pc-windows-gnu
+          cache-all-crates: true
+          cache-on-failure: true
+      - name: Cache verified portable compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/WinMNG/toolchains
+          key: windows-portable-compiler-${{ hashFiles('build-windows.ps1') }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build without Visual Studio or a preinstalled C compiler
+        shell: pwsh
+        run: |
+          $node = (Get-Command node).Source
+          $cargoDirectory = Split-Path (Get-Command rustup).Source
+          $env:PATH = @(
+            $cargoDirectory
+            "$env:SystemRoot\System32"
+            $env:SystemRoot
+            "$env:SystemRoot\System32\Wbem"
+            "$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          ) -join ';'
+          foreach ($entry in @(Get-ChildItem Env:)) {
+            if ($entry.Name -match '^(CC|CXX|AR|CFLAGS|CXXFLAGS)(_|$)|^(CL|LIB|LIBPATH|LIBRARY_PATH|CPATH|C_INCLUDE_PATH|CPLUS_INCLUDE_PATH|INCLUDE|VCINSTALLDIR|VCToolsInstallDir|WindowsSdkDir)$|^CARGO_TARGET_.*_LINKER$') {
+              Remove-Item "Env:$($entry.Name)"
+            }
+          }
+          foreach ($compiler in @('cl', 'gcc', 'clang', 'link')) {
+            if (Get-Command $compiler -ErrorAction SilentlyContinue) {
+              throw "Unexpected preinstalled compiler on restricted PATH: $compiler"
+            }
+          }
+          & "$env:SystemRoot\System32\cmd.exe" /d /c build.bat
+          if ($LASTEXITCODE -ne 0) { throw 'Rust-only Windows build script failed' }
+          & .\winmng.exe --help
+          if ($LASTEXITCODE -ne 0) { throw 'GNU executable smoke test failed' }
+          & $node tests/standalone_smoke.cjs .\winmng.exe
+          if ($LASTEXITCODE -ne 0) { throw 'GNU standalone runtime smoke failed' }
+
   build:
     name: ${{ matrix.artifact }}
     runs-on: ${{ matrix.runner }}

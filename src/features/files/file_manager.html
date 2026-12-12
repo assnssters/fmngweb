@@ -32,6 +32,11 @@ window.WinMNGSettings?.registerTranslations({
         "Rename": "Đổi tên",
         "Properties": "Thuộc tính",
         "Download to this device": "Tải xuống Máy tính Phía Client (Download Local)",
+        "Download failed: ": "Tải xuống thất bại: ",
+        "Upload failed: ": "Tải lên thất bại: ",
+        "Not a regular file": "Đây không phải tệp thông thường",
+        "Download response is not a file. Sign in and try again.": "Server không trả về tệp. Hãy đăng nhập rồi thử lại.",
+        "Too many downloads are starting. Try again shortly.": "Đang bắt đầu quá nhiều lượt tải. Hãy thử lại sau ít giây.",
         "Open a drive or folder first.": "Hãy mở một ổ/thư mục trước",
         "Search failed: ": "Search lỗi: ",
         "No results found.": "Không tìm thấy kết quả",
@@ -651,6 +656,110 @@ window.WinMNGSettings?.registerTranslations({
         if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
         return data;
     }
+    function showFileActionError(prefix, error) {
+        if (!filePageStopped) showFileMessage(fileText(prefix) + (error.name === 'AbortError'
+            ? fileText('File Manager connection failed or timed out.') : error.message));
+    }
+    const fileActionControllers = new Set();
+    async function fileActionRequest(url, options) {
+        const controller = new AbortController();
+        fileActionControllers.add(controller);
+        const timer = setTimeout(() => controller.abort(), 20000);
+        try {
+            const response = await fetch(url, { ...options, signal:controller.signal });
+            const data = await response.json();
+            if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+            return data;
+        } finally { clearTimeout(timer); fileActionControllers.delete(controller); }
+    }
+
+    const fileDownloadRequests = new Map();
+    const fileDownloadFrames = new Map();
+    function releaseFileDownloadFrame(frame) {
+        clearTimeout(fileDownloadFrames.get(frame));
+        fileDownloadFrames.delete(frame);
+        frame.onload = frame.onerror = null;
+        frame.remove();
+    }
+    async function fileDownloadError(response) {
+        const fallback = `HTTP ${response.status}`;
+        if (!/application\/json/i.test(response.headers.get('content-type') || '') || !response.body) {
+            await response.body?.cancel();
+            return fallback;
+        }
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let text = '', bytes = 0;
+        try {
+            while (bytes < 8192) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                const chunk = value.subarray(0, 8192 - bytes);
+                text += decoder.decode(chunk, { stream:true });
+                bytes += chunk.length;
+            }
+            text += decoder.decode();
+        } finally { await reader.cancel(); }
+        try { return JSON.parse(text).error || fallback; } catch (_) { return fallback; }
+    }
+    async function downloadFile(fullPath, isFile = true) {
+        if (isFile === false) return showFileMessage(fileText('Not a regular file'));
+        if (filePageStopped || fileDownloadRequests.has(fullPath)) return;
+        if (fileDownloadRequests.size + fileDownloadFrames.size >= 8)
+            return showFileMessage(fileText('Too many downloads are starting. Try again shortly.'));
+        const controller = new AbortController();
+        fileDownloadRequests.set(fullPath, controller);
+        const timer = setTimeout(() => controller.abort(), 20000);
+        const url = '/api/files/download?path=' + encodeURIComponent(fullPath);
+        try {
+            // HEAD validates the same open/permission/type checks as GET while
+            // leaving large attachments with the browser's download manager.
+            const response = await fetch(url, { method:'HEAD', signal:controller.signal });
+            if (!response.ok || !/attachment/i.test(response.headers.get('content-disposition') || '')) {
+                let message = response.ok ? fileText('Download response is not a file. Sign in and try again.') : `HTTP ${response.status}`;
+                if (!response.ok) {
+                    const detail = await fetch(url, { signal:controller.signal });
+                    message = await fileDownloadError(detail);
+                }
+                throw new Error(message);
+            }
+            if (filePageStopped || fileDownloadRequests.get(fullPath) !== controller) return;
+            const frame = document.createElement('iframe');
+            frame.hidden = true;
+            frame.title = fileText('Download to this device');
+            frame.setAttribute('sandbox', 'allow-downloads allow-same-origin');
+            frame.onload = () => {
+                // If permissions/type changed after HEAD, GET's JSON error is
+                // confined to this frame and reported in the existing dialog.
+                try {
+                    const doc = frame.contentDocument;
+                    if (!doc || doc.URL === 'about:blank') return;
+                    const text = (doc.body?.textContent || '').slice(0, 8192);
+                    let message = fileText('File Manager connection failed or timed out.');
+                    try { message = JSON.parse(text).error || message; } catch (_) {}
+                    if (!filePageStopped) showFileMessage(fileText('Download failed: ') + message);
+                } catch (_) {
+                    if (!filePageStopped) showFileMessage(fileText('Download failed: ') + fileText('File Manager connection failed or timed out.'));
+                }
+                releaseFileDownloadFrame(frame);
+            };
+            frame.onerror = () => {
+                if (!filePageStopped) showFileMessage(fileText('Download failed: ') + fileText('File Manager connection failed or timed out.'));
+                releaseFileDownloadFrame(frame);
+            };
+            // Attachment responses transfer to the native download manager
+            // without a document load event. Bound their hidden frame lifetime.
+            fileDownloadFrames.set(frame, setTimeout(() => releaseFileDownloadFrame(frame), 60000));
+            frame.src = url;
+            document.body.appendChild(frame);
+        } catch (error) {
+            if (!filePageStopped && fileDownloadRequests.get(fullPath) === controller) showFileMessage(fileText('Download failed: ') +
+                (error.name === 'AbortError' ? fileText('File Manager connection failed or timed out.') : error.message));
+        } finally {
+            clearTimeout(timer);
+            if (fileDownloadRequests.get(fullPath) === controller) fileDownloadRequests.delete(fullPath);
+        }
+    }
 
     function fileDialogFocusables(dialog) {
         return [...dialog.querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex="0"]')]
@@ -826,15 +935,17 @@ window.WinMNGSettings?.registerTranslations({
         if (clipboardFiles.length === 0) return showFileMessage(fileText("The clipboard is empty."));
         document.getElementById('clip-count').innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
 
-        fetch('/api/files/paste', {
+        return fileActionRequest('/api/files/paste', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ sources: clipboardFiles, dest: currentPath, action: clipboardAction })
-        }).then(res => res.json()).then(data => {
-            if (data.error) showFileMessage(fileText("Paste failed: ") + data.error);
-            if (clipboardAction === 'cut' && !data.error) clipboardFiles = [];
+        }).then(() => {
+            if (clipboardAction === 'cut') clipboardFiles = [];
             document.getElementById('clip-count').innerText = clipboardFiles.length;
             loadFiles();
+        }).catch(error => {
+            document.getElementById('clip-count').innerText = clipboardFiles.length;
+            showFileActionError('Paste failed: ', error);
         });
     }
 
@@ -850,16 +961,15 @@ window.WinMNGSettings?.registerTranslations({
                     'Confirm Delete',
                     `Permanently delete <b>${paths.length}</b> items?`,
                     () => {
-                        fetch('/api/files/delete', {
+                        closeConfirmModal();
+                        return fileActionRequest('/api/files/delete', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ paths: paths })
-                        }).then(res => res.json()).then(data => {
-                            if (data.error) showFileMessage(fileText("Delete failed: ") + data.error);
+                        }).then(() => {
                             document.getElementById('selectAll').checked = false;
                             loadFiles();
-                        });
-                        closeConfirmModal();
+                        }).catch(error => showFileActionError('Delete failed: ', error));
                     }
                 );
             }
@@ -952,6 +1062,8 @@ window.WinMNGSettings?.registerTranslations({
         } catch (error) {
             if (!currentFileRequest(request)) return;
             document.getElementById('file-list-status').textContent = fileText('Could not load drives.');
+            showFileMessage(fileText('Could not load drives.') + ' ' + (error.name === 'AbortError'
+                ? fileText('File Manager connection failed or timed out.') : error.message));
         } finally { finishFileRequest(request); }
     }
 
@@ -973,6 +1085,7 @@ window.WinMNGSettings?.registerTranslations({
             document.getElementById('current-path').value = currentPath;
             document.getElementById('file-list-status').textContent =
                 error.name === 'AbortError' ? fileText('File Manager connection failed or timed out.') : fileText('Could not open this folder: ') + error.message;
+            showFileMessage(document.getElementById('file-list-status').textContent);
         } finally { finishFileRequest(request); }
     }
 
@@ -999,13 +1112,18 @@ window.WinMNGSettings?.registerTranslations({
             fileSelectionStatus();
         };
         tr.children[2].textContent = item.name;
-        tr.children[2].onclick = () => item.is_dir ? openDir(item.name) : openFileAction(item.name, fullPath, item.size);
+        tr.children[2].onclick = () => item.is_dir ? openDir(item.name) : item.is_file === false
+            ? showFileMessage(fileText('Not a regular file')) : openFileAction(item.name, fullPath, item.size);
         const actions = tr.querySelector('.fm-actions');
         actions.children[0].onclick = () => renamePath(fullPath, item.name);
         actions.children[1].onclick = () => showProperties(fullPath);
         if (!item.is_dir) {
-            const download = document.createElement('a');
-            download.href = '/api/files/download?path=' + encodeURIComponent(fullPath);
+            const download = document.createElement('button');
+            download.type = 'button';
+            download.onclick = event => {
+                event.preventDefault();
+                return downloadFile(fullPath, item.is_file);
+            };
             download.style.cssText = 'color:#007acc;font-size:16px;';
             download.title = 'Download to this device';
             download.innerHTML = '<i class="fas fa-cloud-download-alt"></i>';
@@ -1032,6 +1150,7 @@ window.WinMNGSettings?.registerTranslations({
             if (!currentFileRequest(request)) return;
             document.getElementById('file-list-status').textContent =
                 error.name === 'AbortError' ? fileText('Search connection failed or timed out.') : fileText('Search failed: ') + error.message;
+            showFileMessage(document.getElementById('file-list-status').textContent);
         } finally { finishFileRequest(request); }
     }
 
@@ -1200,21 +1319,21 @@ window.WinMNGSettings?.registerTranslations({
             headers: {'Content-Type': 'application/json'},
             signal: controller.signal,
             body: JSON.stringify({ path: fullPath, max_bytes: Math.floor(4.7 * 1024 * 1024) })
-        }).then(r=>r.json()).then(d=>{
+        }).then(async response => {
+            const data = await response.json();
+            if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
+            return data;
+        }).then(d=>{
             if (_currentEditorInfo !== info || filePageStopped) return;
-            if (d.error) {
-                editor.setValue(`ERROR: ${d.error}`, -1);
-                editor.setReadOnly(true);
-                saveBtn.style.display = 'none';
-                return;
-            }
             editor.setValue(d.content, -1);
             info.loaded = true;
             saveBtn.disabled = mode !== 'edit';
             if (mode === 'edit') editor.setReadOnly(false);
         }).catch(err => {
             if (_currentEditorInfo !== info || filePageStopped) return;
-            editor.setValue("Could not load file content.", -1);
+            closeEditor();
+            showFileMessage(fileText('Could not load file content.') + ' ' + (err.name === 'AbortError'
+                ? fileText('File Manager connection failed or timed out.') : err.message));
         }).finally(() => {
             clearTimeout(readTimeout);
             if (editorReadController === controller) editorReadController = null;
@@ -1293,17 +1412,13 @@ window.WinMNGSettings?.registerTranslations({
                     </div>`,
                     () => {
                         closeConfirmModal();
-                        fetch('/api/files/rename', {
+                        return fileActionRequest('/api/files/rename', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ old_path: fullPath, new_name: newName })
-                        }).then(r => r.json()).then(d => {
-                            if (d.error) {
-                                showFileMessage(fileText('Rename failed') + ': ' + d.error);
-                                return;
-                            }
+                        }).then(() => {
                             loadFiles();
-                        });
+                        }).catch(error => showFileActionError(fileText('Rename failed') + ': ', error));
                     }
                 );
             }
@@ -1327,12 +1442,11 @@ window.WinMNGSettings?.registerTranslations({
         if (!payload.force) {
             resetTransferStateForNewRun();
         }
-        fetch('/api/files/archive/start', {
+        return fileActionRequest('/api/files/archive/start', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
-        }).then(r => r.json()).then(d => {
-            if (d.error) return showFileMessage(d.error);
+        }).then(d => {
             if (d.status === 'need_confirm') {
                 if (onNeedConfirm) onNeedConfirm(d);
                 return;
@@ -1341,16 +1455,15 @@ window.WinMNGSettings?.registerTranslations({
                 serverTaskIds.push(d.task_id);
                 startTransferPolling();
             }
-        });
+        }).catch(error => showFileActionError('Error: ', error));
     }
 
     function showProperties(fullPath) {
-        fetch('/api/files/properties', {
+        return fileActionRequest('/api/files/properties', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ path: fullPath })
-        }).then(r => r.json()).then(d => {
-            if (d.error) return showFileMessage(fileText('Could not load properties: ') + d.error);
+        }).then(d => {
             const p = d.properties;
             const isDir = p.is_dir;
             document.getElementById('fi-icon').textContent = isDir ? '📁' : getFileIcon(p.name);
@@ -1401,7 +1514,7 @@ window.WinMNGSettings?.registerTranslations({
             `;
             window.WinMNGSettings?.translate(document.getElementById('fi-body'));
             openFileDialog('fileInfoModal');
-        });
+        }).catch(error => showFileActionError('Could not load properties: ', error));
     }
 
     function getFileIcon(name) {
@@ -1557,6 +1670,7 @@ window.WinMNGSettings?.registerTranslations({
     let transferRenderTimer = null;
     let transferGeneration = 0;
     let transferSnapshot = {};
+    const reportedTransferErrors = new Set();
     const activeUploads = new Set();
     const uploadQueue = [];
 
@@ -1639,6 +1753,14 @@ window.WinMNGSettings?.registerTranslations({
                 if (!response.ok) throw new Error('Transfer status failed');
                 const data = await response.json();
                 if (filePageStopped || generation !== transferGeneration) return;
+                const failures = [];
+                for (const id of serverTaskIds) {
+                    if (data[id]?.error && !reportedTransferErrors.has(id)) {
+                        reportedTransferErrors.add(id);
+                        failures.push(`${data[id].name}: ${data[id].error}`);
+                    }
+                }
+                if (failures.length) showFileMessage(fileText('Error: ') + failures.join('\n'));
                 renderTransfers(data);
                 const local = Object.values(localTransfers);
                 const allLocalDone = local.every(t => t.pct >= 100 || t.error);
@@ -1652,6 +1774,7 @@ window.WinMNGSettings?.registerTranslations({
                         if (filePageStopped || generation !== transferGeneration || activeUploads.size || uploadQueue.length) return;
                         localTransfers = {};
                         const doneIds = [...serverTaskIds];
+                        for (const id of doneIds) reportedTransferErrors.delete(id);
                         serverTaskIds = [];
                         transferSnapshot = {};
                         document.getElementById('transferWidget').style.display = 'none';
@@ -1679,15 +1802,14 @@ window.WinMNGSettings?.registerTranslations({
         document.getElementById('wget-url').value = '';
         resetTransferStateForNewRun();
 
-        fetch('/api/files/wget', {
+        return fileActionRequest('/api/files/wget', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ url: url, path: currentPath })
-        }).then(r => r.json()).then(data => {
-            if (data.error) { showFileMessage(fileText('Error: ') + data.error); return; }
+        }).then(data => {
             serverTaskIds.push(data.task_id);
             startTransferPolling();
-        });
+        }).catch(error => showFileActionError('Error: ', error));
     }
 
     function pumpUploads() {
@@ -1708,19 +1830,26 @@ window.WinMNGSettings?.registerTranslations({
                     scheduleTransferRender();
                 }
             };
-            const finish = error => {
+            const finish = (error, message) => {
                 if (!activeUploads.delete(xhr)) return;
                 if (localTransfers[localId]) {
                     localTransfers[localId].error = !!error;
                     localTransfers[localId].pct = 100;
                 }
+                if (error && !filePageStopped) showFileMessage(fileText('Upload failed: ') + file.name + ': ' +
+                    (message || fileText('File Manager connection failed or timed out.')));
                 scheduleTransferRender();
                 pumpUploads();
             };
             xhr.onload = () => {
                 let error = xhr.status < 200 || xhr.status >= 300;
-                try { error = error || !!JSON.parse(xhr.responseText).error; } catch (_) { error = true; }
-                finish(error);
+                let message = `HTTP ${xhr.status}`;
+                try {
+                    const detail = JSON.parse(xhr.responseText).error;
+                    error = error || !!detail;
+                    if (detail) message = detail;
+                } catch (_) { error = true; }
+                finish(error, message);
             };
             xhr.onerror = () => finish(true);
             xhr.ontimeout = () => finish(true);
@@ -1757,6 +1886,11 @@ window.WinMNGSettings?.registerTranslations({
             ++transferGeneration;
             fileRequestController?.abort();
             editorReadController?.abort();
+            for (const controller of fileActionControllers) controller.abort();
+            fileActionControllers.clear();
+            for (const controller of fileDownloadRequests.values()) controller.abort();
+            fileDownloadRequests.clear();
+            for (const frame of fileDownloadFrames.keys()) releaseFileDownloadFrame(frame);
             transferPollController?.abort();
             clearTimeout(transferPollTimer);
             clearTimeout(transferFinishTimer);

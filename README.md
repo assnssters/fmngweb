@@ -9,19 +9,76 @@ trực tiếp các template đã nhúng.
 
 ## Build và chạy
 
-Cần Rust stable hỗ trợ edition 2024 và C compiler cho thư viện TLS.
+Linux/Termux cần Rust stable hỗ trợ edition 2024 và C compiler cho thư viện
+TLS. Trên Windows chỉ cần cài Rust bằng rustup; script chuẩn bị phần còn lại.
 
 ```sh
-cargo build --release --locked
-./target/release/winmng --setpass 'mat-khau-moi'
-./target/release/winmng
+./build.sh
+./winmng --setpass 'mat-khau-moi'
+./winmng
 ```
 
-Bản release đã chép ra thư mục project có thể chạy trực tiếp bằng
-`./winmng`, kể cả sau khi dọn `target/`.
+Windows dùng Command Prompt thông thường:
 
-Windows dùng `target\release\winmng.exe`. Có thể chép riêng binary ra thư mục
-bất kỳ rồi chạy; không cần chép HTML/CSS hoặc cài Cargo/Rust trên máy đích.
+```bat
+build.bat
+winmng.exe --setpass "mat-khau-moi"
+winmng.exe
+```
+
+Nếu chưa cài Rust, tải `rustup-init.exe` từ rustup.rs rồi chạy lệnh dưới
+để chọn GNU ngay từ đầu, không cần trình cài Visual Studio:
+
+```bat
+rustup-init.exe -y --default-host x86_64-pc-windows-gnu --default-toolchain stable --profile minimal
+```
+
+Mở Command Prompt mới sau khi cài Rust rồi chạy `build.bat`.
+
+Hai script chạy `cargo build --release --locked`, dùng profile gọn trong
+`Cargo.toml` và chép binary về gốc project (`winmng` hoặc `winmng.exe`). Có
+thể gọi bằng đường dẫn từ thư mục khác. Script giữ cache Cargo cho lần build
+sau và không tự khởi động server. Binary ở gốc project vẫn chạy được sau khi
+dọn `target/`.
+
+Linux/Termux mặc định build cho host của `rustc`; Windows mặc định dùng
+`x86_64-pc-windows-gnu` kể cả khi Rust đã cài là MSVC. Có thể truyền
+**một Rust target**:
+
+```sh
+./build.sh x86_64-unknown-linux-musl
+```
+
+```bat
+build.bat x86_64-pc-windows-gnu
+```
+
+Cần cài Rust target và compiler/linker phù hợp trước khi chọn target khác.
+Linux/Termux mặc định dùng target bản địa; bản Linux musl độc lập dùng như
+CI cần chọn target musl và cấu hình toolchain tương ứng, xem bên dưới. Thư
+mục build dùng `CARGO_TARGET_DIR` nếu có, còn lại là `target/` trong project.
+Script truyền rõ target và thư mục build nên không dùng `build.target` hoặc
+`build.target-dir` từ Cargo config.
+
+`build.bat` gọi `build-windows.ps1` bằng Windows PowerShell có sẵn. Lần đầu,
+script tự lấy Rust GNU qua rustup và LLVM-MinGW portable đã ghim phiên bản,
+kiểm tra SHA-256 trước khi giải nén vào `%LOCALAPPDATA%\WinMNG\toolchains`.
+Thư viện TLS `ring` có mã C nên vẫn cần compiler trong quá trình build;
+compiler này được tải tự động, không cần tự cài Visual Studio, MSVC,
+Windows SDK hoặc MinGW, không cần quyền Administrator và không đổi PATH
+của hệ thống. Lần đầu cần Internet; cache compiler và Cargo được dùng lại.
+Binary mặc định là Windows x64, chạy trên Windows ARM64 qua giả lập x64.
+
+Nếu đã có bộ công cụ MSVC/SDK phù hợp, vẫn có thể chọn
+`build.bat x86_64-pc-windows-msvc` hoặc
+`build.bat aarch64-pc-windows-msvc` (ARM64 cần Clang như CI). Script thêm
+`+crt-static` vào `RUSTFLAGS`. Nếu đã đặt `CARGO_ENCODED_RUSTFLAGS`, hãy bỏ
+biến này trước khi chạy vì nó có quyền ưu tiên cao hơn `RUSTFLAGS`.
+Workflow phát hành tiếp tục dùng bốn target Linux musl/Windows MSVC hiện có.
+
+Vẫn có thể build trực tiếp bằng `cargo build --release --locked` để lấy
+binary trong `target/release/` (Windows: `winmng.exe`). Có thể chép riêng
+binary ra thư mục bất kỳ rồi chạy; không cần chép HTML/CSS hoặc cài Cargo/Rust trên máy đích.
 Các file HTML/CSS trong repository vẫn được giữ để chỉnh sửa và nhúng lại ở
 lần build tiếp theo.
 
@@ -107,6 +164,14 @@ terminal ưu tiên Bash; nếu không khởi chạy được shell đã chọn, 
 `sh`. Tab mới hiển thị tên thông thường, không gắn nhãn Admin. Lịch sử cuộn
 cố định 3.500 dòng mỗi tab; điều khiển cảm ứng tự hoạt động khi ứng dụng
 terminal bật mouse input, còn lại dùng thao tác cuộn terminal bình thường.
+Cỡ chữ có thể đổi ngay trên trang Console, được lưu riêng trong trình duyệt.
+Khi nhiều máy mở cùng một tab terminal, chỉ một kết nối có quyền gửi phím và
+đổi kích thước PTY; các kết nối còn lại xem chung đầu ra. Bấm **Take control**
+để chuyển quyền điều khiển. Đóng kết nối điều khiển sẽ giải phóng quyền,
+không đóng tiến trình terminal đang chạy.
+Quyền này chỉ áp dụng riêng cho từng tab terminal; hai người có thể thao tác
+đồng thời trên hai tab terminal khác nhau. Remote desktop cho phép hai người
+cùng xem và điều khiển khi bật **Allow input**, không cần lấy quyền terminal.
 
 **Settings → HTTP / HTTPS** chọn giao thức server và đường dẫn certificate,
 private key dạng PEM. Đường dẫn tương đối tính từ thư mục dữ liệu `--root`.
@@ -129,11 +194,23 @@ mặc định là `false`. Chỉnh capture, input và chất lượng trong hộ
 ngay trong tab **Remote desktop**. Các tùy chọn này được lưu vào `config.json`;
 các trường cấu hình cũ không còn dùng vẫn được giữ trong file đã có.
 
+Settings của Remote có lựa chọn mã hoá **JPEG**, **Raw**, **H.264**,
+**H.265/HEVC** và **AV1**, cùng giải mã tự động/ưu tiên phần cứng/ưu tiên
+phần mềm trên trình duyệt. JPEG và Raw hoạt động bằng binary độc lập; Raw
+giữ nguyên pixel nhưng dùng nhiều băng thông hơn. Codec video cần `ffmpeg`
+trong PATH của máy được điều khiển, có encoder tương ứng, và WebCodecs trên
+trình duyệt kết nối. Lựa chọn không được hỗ trợ sẽ bị vô hiệu hoá; client
+quay về JPEG khi không khởi tạo hoặc giải mã được video. WebCodecs thường
+yêu cầu HTTPS hoặc localhost; khi truy cập HTTP qua LAN có thể dùng JPEG/Raw.
+
 Trên điện thoại, vùng Remote hoạt động như bàn rê chuột: kéo một ngón để rê,
 chạm một ngón để click trái, chạm hai ngón để click phải, kéo hai ngón
 lên/xuống để cuộn. Chụm/tách hai ngón để thu phóng; thanh bên có thanh chỉnh
 zoom và **Fit**. Trên máy tính, **Ctrl + lăn chuột** thu phóng tại con trỏ.
 Chạm hai lần rồi giữ và kéo để kéo thả bằng chuột trái.
+Trên PC, chuột trái/phải/giữa, kéo thả, giữ nhiều nút và lăn chuột được gửi
+tới desktop theo vị trí con trỏ; nhả nút hoặc mất focus sẽ giải phóng nút
+đang giữ. Bật **Allow input** trong Settings của Remote để điều khiển.
 
 Thanh bên Remote kiểu noVNC có năm nút Settings/Keyboard/Zoom/Fullscreen/
 hiện-ẩn phím tắt. Kéo tay nắm để đổi vị trí theo chiều dọc hoặc chuyển thanh
@@ -178,7 +255,14 @@ khẩu, cấu hình bằng:
 
 `--setpass` cập nhật hash rồi thoát; khởi động lại server để dùng mật khẩu mới.
 `--admin` yêu cầu quyền quản trị qua UAC trên Windows. Quyền của các thao tác
-file/tiến trình/terminal tuân theo tài khoản chạy server.
+file/tiến trình/terminal tuân theo tài khoản chạy server. Trên Windows, manager
+đang chạy với quyền Administrator sẽ tự thử chuyển sang **LocalSystem**;
+user thường tiếp tục chạy bằng tài khoản hiện tại, không tự bật UAC. Lệnh
+quản lý mật khẩu/reset ID giữ hành vi hiện có. Khi chuyển sang SYSTEM, thư
+mục dữ liệu, môi trường và thư mục làm việc gốc được giữ lại, không chuyển
+cấu hình sang profile SYSTEM. Nếu chính sách Windows chặn chuyển quyền,
+manager ghi lỗi và tiếp tục bằng Administrator. Không cài service hoặc
+scheduled task tự khởi động; Linux không dùng cơ chế chuyển quyền này.
 
 ## Chuyển tiếp
 
@@ -258,7 +342,8 @@ màn hình và hệ điều hành; cấu hình này ưu tiên tốc độ và h�
 Quản lý file, module và terminal hỗ trợ Windows/Unix. Desktop capture, input,
 clipboard, microphone PCM và agent theo Windows logon session dùng trực tiếp
 Win32; các API này trả lỗi rõ ràng trên hệ điều hành khác. Desktop stream dùng
-JPEG cho vùng ảnh thay đổi, không cần thư viện xử lý ảnh lớn.
+JPEG hoặc Raw cho vùng ảnh thay đổi, hoặc codec video nếu máy và trình duyệt
+hỗ trợ; không thêm thư viện xử lý ảnh lớn vào binary.
 
 Windows session agent yêu cầu quyền lấy token của session tương ứng; việc
 chạy từ desktop hiện tại vẫn hoạt động khi không có quyền này. Âm thanh là
@@ -296,10 +381,15 @@ mở. Các thư viện biểu đồ, icon, terminal và trình soạn thảo đ�
 binary; giao diện chính không cần truy cập CDN. File Manager giới hạn 200
 hàng mỗi trang, giữ lựa chọn giữa các trang; upload tối đa ba file đồng thời.
 
+Danh sách ổ chỉ hiển thị mount là thư mục mà server đọc và truy cập được;
+bind mount dạng file của Docker được ẩn. Lỗi mở thư mục, đọc hoặc tải file
+hiện trong dialog của File Manager, giữ nguyên trang hiện tại. FIFO, socket
+và thiết bị đặc biệt được từ chối; tải file thường vẫn theo luồng và hỗ trợ
+tiếp tục bằng byte range.
+
 Giao diện mặc định dùng tiếng Anh. Mở **Settings** trong menu chính hoặc biểu
-tượng bánh răng để chọn English/Tiếng Việt, giao diện sáng/tối, cỡ chữ terminal
-(8–32 px), số dòng lịch sử (0–10.000), và điều khiển cảm ứng cho ứng dụng
-terminal. Tùy chọn được lưu riêng trong trình duyệt, áp dụng ngay và đồng bộ
+tượng bánh răng để chọn English/Tiếng Việt, giao diện sáng/tối và cỡ chữ
+terminal (8–32 px). Tùy chọn được lưu riêng trong trình duyệt, áp dụng ngay và đồng bộ
 giữa các tab cùng trình duyệt; không sửa `config.json` của server.
 
 Terminal tự điều chỉnh vùng hiển thị và kích thước PTY theo `visualViewport`

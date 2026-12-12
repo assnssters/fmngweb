@@ -24,7 +24,7 @@ use portable_pty::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -42,6 +42,45 @@ const MAX_INPUT_BYTES: usize = 64 * 1024;
 const OUTPUT_WINDOW_BYTES: usize = 64 * 1024;
 const OUTPUT_QUEUE_WINDOW: usize = 16;
 const OUTPUT_ACK_HELLO: &[u8] = b"WMS1";
+const MAX_SESSION_CONNECTIONS: usize = 8;
+
+#[derive(Default)]
+struct TerminalControl {
+    owner: Option<String>,
+    connections: HashSet<String>,
+    cols: u16,
+    rows: u16,
+}
+impl TerminalControl {
+    fn require_owner(&self, key: &str) -> Result<(), ApiError> {
+        if self.owner.as_deref() == Some(key) {
+            Ok(())
+        } else {
+            Err(error(
+                StatusCode::CONFLICT,
+                "Terminal is read-only; take control first",
+            ))
+        }
+    }
+}
+
+/// Dropping an upgrade or connection always releases its slot and ownership.
+struct TerminalConnection {
+    session: Arc<Session>,
+    key: String,
+}
+impl Drop for TerminalConnection {
+    fn drop(&mut self) {
+        let mut control = lock(&self.session.control);
+        control.connections.remove(&self.key);
+        if control.owner.as_deref() == Some(self.key.as_str()) {
+            control.owner = None;
+        }
+        self.session
+            .control_changed
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+}
 
 fn error(status: StatusCode, message: impl ToString) -> ApiError {
     ApiError(status, message.to_string())
@@ -153,6 +192,37 @@ fn spawn_terminal_shell(
     ))
 }
 
+/// Linux's canonical tty line discipline needs IUTF8 enabled to erase one
+/// UTF-8 character when the browser sends a replacement followed by DEL.
+/// Without it, erasing a Vietnamese character removes only its final byte and
+/// leaves an invalid sequence (for example `bá` becomes `b�`). `openpty` does
+/// not initialize this flag, so configure the shared master before spawning
+/// the shell; the child inherits the same tty settings on its slave.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn enable_utf8_erase(master: &dyn MasterPty) -> Result<(), ApiError> {
+    let fd = master.as_raw_fd().ok_or_else(|| {
+        error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "PTY has no file descriptor",
+        )
+    })?;
+    let mut termios = unsafe { std::mem::MaybeUninit::<libc::termios>::zeroed().assume_init() };
+    if unsafe { libc::tcgetattr(fd, &mut termios) } != 0 {
+        return Err(error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            std::io::Error::last_os_error(),
+        ));
+    }
+    termios.c_iflag |= libc::IUTF8;
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) } != 0 {
+        return Err(error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            std::io::Error::last_os_error(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 struct Output {
     history: String,
@@ -224,12 +294,85 @@ struct Session {
     output_progress: Condvar,
     updates: broadcast::Sender<Arc<str>>,
     exited: watch::Sender<bool>,
+    control: Mutex<TerminalControl>,
+    control_changed: watch::Sender<u64>,
     #[cfg(unix)]
     pid: Option<u32>,
     #[cfg(windows)]
     job: windows_job::Job,
 }
 impl Session {
+    fn connect(self: &Arc<Self>) -> Result<TerminalConnection, ApiError> {
+        let mut control = lock(&self.control);
+        if !self.alive.load(Ordering::Acquire) {
+            return Err(error(StatusCode::GONE, "Shell session has exited"));
+        }
+        if control.connections.len() >= MAX_SESSION_CONNECTIONS {
+            return Err(error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Maximum of 8 terminal viewers reached",
+            ));
+        }
+        let key = crate::random_id();
+        control.connections.insert(key.clone());
+        if control.owner.is_none() {
+            control.owner = Some(key.clone());
+        }
+        self.control_changed
+            .send_modify(|version| *version = version.wrapping_add(1));
+        Ok(TerminalConnection {
+            session: self.clone(),
+            key,
+        })
+    }
+    fn control_packet(&self, key: &str) -> Vec<u8> {
+        let control = lock(&self.control);
+        let controlled = control.owner.as_deref() == Some(key);
+        let mut packet = b"WMC1".to_vec();
+        packet.extend_from_slice(
+            json!({
+                "controlled":controlled, "available":control.owner.is_none(),
+                "cols":control.cols, "rows":control.rows,
+                "controller_key":if controlled { Some(key) } else { None }
+            })
+            .to_string()
+            .as_bytes(),
+        );
+        packet
+    }
+    fn change_control(&self, key: &str, take: bool) {
+        let mut control = lock(&self.control);
+        if !control.connections.contains(key) {
+            return;
+        }
+        if take {
+            control.owner = Some(key.into());
+        } else if control.owner.as_deref() == Some(key) {
+            control.owner = None;
+        }
+        self.control_changed
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+    fn controlled_input(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
+        // Serialize ownership changes with writes, so queued input from the
+        // previous controller cannot arrive after a takeover.
+        let control = lock(&self.control);
+        control.require_owner(key)?;
+        self.input(bytes)
+    }
+    fn controlled_resize(&self, key: &str, size: &str) -> Result<(), ApiError> {
+        let mut control = lock(&self.control);
+        control.require_owner(key)?;
+        self.resize(size)?;
+        let size = lock(&self.master)
+            .get_size()
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        control.cols = size.cols;
+        control.rows = size.rows;
+        self.control_changed
+            .send_modify(|version| *version = version.wrapping_add(1));
+        Ok(())
+    }
     fn descriptor(&self) -> Value {
         json!({"id": self.id, "type": self.kind, "name": self.name})
     }
@@ -338,8 +481,8 @@ impl ShellState {
     fn create(&self, id: String, kind: String, polling: bool) -> Result<Arc<Session>, ApiError> {
         let mut sessions = lock(&self.sessions);
         sessions.retain(|_, session| session.alive.load(Ordering::Acquire));
-        if let Some(old) = sessions.remove(&id) {
-            old.close();
+        if sessions.contains_key(&id) {
+            return Err(error(StatusCode::CONFLICT, "Shell session already exists"));
         }
         if sessions.len() >= MAX_SESSIONS {
             return Err(error(
@@ -350,6 +493,8 @@ impl ShellState {
         let pty = native_pty_system()
             .openpty(PtySize::default())
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        enable_utf8_erase(&*pty.master)?;
         let mut child = spawn_terminal_shell(&*pty.slave, &self.root, terminal_shell_candidates())?;
         #[cfg(windows)]
         let job = match windows_job::Job::assign(
@@ -378,6 +523,7 @@ impl ShellState {
         drop(pty.slave);
         let (updates, _) = broadcast::channel(32);
         let (exited, _) = watch::channel(false);
+        let (control_changed, _) = watch::channel(0);
         let short = id.chars().take(4).collect::<String>();
         let label = if cfg!(windows) { "CMD" } else { "Shell" };
         let session = Arc::new(Session {
@@ -394,6 +540,12 @@ impl ShellState {
             output_progress: Condvar::new(),
             updates,
             exited,
+            control: Mutex::new(TerminalControl {
+                cols: 80,
+                rows: 24,
+                ..TerminalControl::default()
+            }),
+            control_changed,
             #[cfg(unix)]
             pid,
             #[cfg(windows)]
@@ -468,6 +620,21 @@ impl ShellState {
             false
         }
     }
+    fn remove_controlled(&self, id: &str, key: &str) -> Result<(), ApiError> {
+        let mut sessions = lock(&self.sessions);
+        let session = sessions
+            .get(id)
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Shell session not found"))?;
+        let control = lock(&session.control);
+        if !control.connections.is_empty() {
+            control.require_owner(key)?;
+        }
+        // Hold ownership until close finishes, then remove the exact session.
+        session.close();
+        drop(control);
+        sessions.remove(id);
+        Ok(())
+    }
     pub fn shutdown(&self) {
         for (_, session) in lock(&self.sessions).drain() {
             session.close();
@@ -535,14 +702,17 @@ async fn create_session(
 async fn delete_session(
     State(state): State<AppState>,
     AxumPath(sid): AxumPath<String>,
+    Query(query): Query<DeleteQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let found = tokio::task::spawn_blocking(move || state.shell.remove(&sid))
+    tokio::task::spawn_blocking(move || state.shell.remove_controlled(&sid, &query.controller_key))
         .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    if !found {
-        return Err(error(StatusCode::NOT_FOUND, "Shell session not found"));
-    }
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))??;
     Ok(Json(json!({"status":"ok"})))
+}
+#[derive(Default, Deserialize)]
+struct DeleteQuery {
+    #[serde(default)]
+    controller_key: String,
 }
 #[derive(Deserialize)]
 struct ShellQuery {
@@ -550,6 +720,8 @@ struct ShellQuery {
     sid: String,
     #[serde(default)]
     output_ack: bool,
+    #[serde(default)]
+    control: bool,
 }
 async fn ws_shell(
     State(state): State<AppState>,
@@ -560,12 +732,19 @@ async fn ws_shell(
     if !session.alive.load(Ordering::Acquire) {
         return Err(error(StatusCode::GONE, "Shell session has exited"));
     }
+    if session.polling {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Polling terminals use the legacy polling endpoints",
+        ));
+    }
+    let connection = session.connect()?;
     Ok(ws
         .write_buffer_size(0)
         .max_write_buffer_size(128 * 1024)
         .max_message_size(MAX_INPUT_BYTES)
         .max_frame_size(MAX_INPUT_BYTES)
-        .on_upgrade(move |ws| attach(ws, session, query.output_ack)))
+        .on_upgrade(move |ws| attach(ws, connection, query.output_ack, query.control)))
 }
 async fn send_before_deadline<S>(sender: &mut S, message: Message, timeout: Duration) -> bool
 where
@@ -582,13 +761,29 @@ where
 {
     send_before_deadline(sender, message, Duration::from_secs(5)).await
 }
-async fn attach(socket: WebSocket, session: Arc<Session>, output_ack: bool) {
+async fn attach(
+    socket: WebSocket,
+    connection: TerminalConnection,
+    output_ack: bool,
+    control_protocol: bool,
+) {
+    let session = connection.session.clone();
+    let mut control_changed = session.control_changed.subscribe();
     let (mut sender, mut receiver) = socket.split();
     let (mut updates, replay) = {
         let output = lock(&session.output);
         (session.updates.subscribe(), output.history.clone())
     };
     let mut exited = session.exited.subscribe();
+    if control_protocol
+        && !terminal_send(
+            &mut sender,
+            Message::Binary(session.control_packet(&connection.key).into()),
+        )
+        .await
+    {
+        return;
+    }
     if output_ack
         && !terminal_send(
             &mut sender,
@@ -609,6 +804,9 @@ async fn attach(socket: WebSocket, session: Arc<Session>, output_ack: bool) {
             break;
         }
         tokio::select! {
+            changed = control_changed.changed(), if control_protocol => {
+                if changed.is_err() || !terminal_send(&mut sender, Message::Binary(session.control_packet(&connection.key).into())).await { break; }
+            }
             changed = exited.changed(), if !session_exited => {
                 if changed.is_err() || *exited.borrow() {
                     // Drain final output through the same parser window before
@@ -639,10 +837,18 @@ async fn attach(socket: WebSocket, session: Arc<Session>, output_ack: bool) {
                             pending_since = Instant::now();
                             continue;
                         }
+                        if control_protocol && matches!(text.as_str(), "\u{2}control:take" | "\u{2}control:release") {
+                            let session = session.clone();
+                            let key = connection.key.clone();
+                            let take = text.ends_with(":take");
+                            if tokio::task::spawn_blocking(move || session.change_control(&key, take)).await.is_err() { break; }
+                            continue;
+                        }
                         if let Some(size) = resize_message(&text) {
                             let session = session.clone();
                             let size = size.to_owned();
-                            if tokio::task::spawn_blocking(move || session.resize(&size)).await.is_err() { break; }
+                            let key = connection.key.clone();
+                            if tokio::task::spawn_blocking(move || session.controlled_resize(&key, &size)).await.is_err() { break; }
                             continue;
                         }
                         text.as_bytes().to_vec()
@@ -656,12 +862,18 @@ async fn attach(socket: WebSocket, session: Arc<Session>, output_ack: bool) {
                     _ => break,
                 };
                 let session = session.clone();
-                if !matches!(tokio::task::spawn_blocking(move || session.input(&bytes)).await, Ok(Ok(()))) { break; }
+                let key = connection.key.clone();
+                match tokio::task::spawn_blocking(move || session.controlled_input(&key, &bytes)).await {
+                    Ok(Ok(())) => {},
+                    Ok(Err(ApiError(StatusCode::CONFLICT, _))) => {},
+                    _ => break,
+                }
             }
         }
     }
     drop(updates);
     session.output_progress.notify_all();
+    drop(connection);
     terminal_send(&mut sender, Message::Close(None)).await;
 }
 
@@ -1016,5 +1228,49 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(state.remove("test-vietnamese-terminal"));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn native_pty_canonical_read_preserves_telex_replacement_and_emoji_erasure() {
+        let state = ShellState::new(&std::env::temp_dir());
+        let session = state
+            .create("test-telex-terminal".into(), "user".into(), true)
+            .unwrap();
+        for (index, (input, expected)) in
+            [("ba\x7fá\x7fash\r", "bash"), ("Việt 🎉\x7f🎈\r", "Việt 🎈")]
+                .into_iter()
+                .enumerate()
+        {
+            // read uses the kernel's canonical line discipline rather than
+            // Bash readline. Escaping the first marker byte excludes command
+            // echo, so only executed output can satisfy these assertions.
+            session
+                .input(
+                    format!(
+                        "printf '\\162eady-telex-{index}\\n'; IFS= read -r word; printf '\\162esult-telex-{index}:<%s>\\n' \"$word\"\r"
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            let ready = format!("ready-telex-{index}");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !lock(&session.output).history.contains(&ready) {
+                assert!(Instant::now() < deadline, "PTY read did not become ready");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            session.input(input.as_bytes()).unwrap();
+            let expected = format!("result-telex-{index}:<{expected}>");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !lock(&session.output).history.contains(&expected) {
+                assert!(
+                    Instant::now() < deadline,
+                    "PTY corrupted a Unicode replacement: {:?}",
+                    lock(&session.output).history
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        assert!(state.remove("test-telex-terminal"));
     }
 }

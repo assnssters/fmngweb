@@ -6,6 +6,8 @@
 /artifacts/
 *.log
 *.tmp
+/core
+/core.[0-9]*
 /pass.hash
 /config.json
 /password.txt

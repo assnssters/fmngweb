@@ -87,15 +87,69 @@ pub fn stop_agents() {
 }
 
 /// Relaunch with the user's UAC consent if this process is not elevated.
-pub fn elevate() -> Result<(), Box<dyn std::error::Error>> {
+pub fn elevate(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     {
-        native::elevate().map_err(Into::into)
+        native::elevate(root).map_err(Into::into)
     }
     #[cfg(not(windows))]
     {
+        let _ = root;
         Err("--admin requires Windows; on Unix start the program with the desired account".into())
     }
+}
+
+/// An already elevated Windows manager runs as LocalSystem when Windows permits
+/// it. Ordinary users never receive a UAC prompt from this automatic path.
+/// `true` means the owned replacement has completed and the caller should exit.
+pub async fn automatic_system(root: &std::path::Path) -> Result<bool, Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    {
+        let root = root.to_owned();
+        tokio::task::spawn_blocking(move || native::automatic_system(&root))
+            .await?
+            .map_err(Into::into)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        Ok(false)
+    }
+}
+
+/// Tell the elevated launcher that the replacement has opened its listener.
+pub fn notify_ready() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    native::notify_ready().map_err(std::io::Error::other)?;
+    Ok(())
+}
+
+/// A token-launched child attaches to the invoking console so terminal output,
+/// password prompts, and Ctrl+C keep using the user's existing console.
+#[cfg(windows)]
+pub fn attach_parent_console() {
+    native::prepare_process_environment();
+}
+
+#[cfg(any(windows, test))]
+fn system_arguments(args: impl IntoIterator<Item = String>, root: &str) -> String {
+    let mut filtered = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(argument) = args.next() {
+        match argument.as_str() {
+            "--admin" => {}
+            "--root" => {
+                let _ = args.next();
+            }
+            _ => filtered.push(argument),
+        }
+    }
+    filtered.extend(["--root".into(), root.into()]);
+    filtered
+        .iter()
+        .map(|argument| quote_argument(argument))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 #[cfg(any(windows, test))]
 fn quote_argument(arg: &str) -> String {
@@ -120,21 +174,37 @@ fn quote_argument(arg: &str) -> String {
     out
 }
 
+#[cfg(any(windows, test))]
+fn redirected_stdio_handles(value: &str) -> Option<[usize; 3]> {
+    let values = value
+        .split(',')
+        .map(str::parse::<usize>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let handles: [usize; 3] = values.try_into().ok()?;
+    // Zero means the console owns this stream. INVALID_HANDLE_VALUE must never
+    // be mistaken for a pipe/file to duplicate from the launcher.
+    handles
+        .iter()
+        .all(|handle| *handle != usize::MAX)
+        .then_some(handles)
+}
+
 #[cfg(windows)]
 mod native {
     #[cfg(winmng_feature = "monitor")]
     use serde_json::{Value, json};
+    use std::sync::{Mutex, OnceLock};
     #[cfg(winmng_feature = "monitor")]
     use std::{
         collections::HashMap,
-        mem::{size_of, zeroed},
-        ptr::null,
-        sync::{
-            Mutex, OnceLock,
-            atomic::{AtomicBool, Ordering},
-        },
+        sync::atomic::{AtomicBool, Ordering},
     };
     use std::{ffi::c_void, ptr::null_mut};
+    use std::{
+        mem::{size_of, zeroed},
+        ptr::null,
+    };
     type Handle = *mut c_void;
     #[cfg(winmng_feature = "monitor")]
     #[repr(C)]
@@ -143,20 +213,17 @@ mod native {
         station: *mut u16,
         state: u32,
     }
-    #[cfg(winmng_feature = "monitor")]
     #[repr(C)]
     struct Luid {
         low: u32,
         high: i32,
     }
-    #[cfg(winmng_feature = "monitor")]
     #[repr(C)]
     struct Privileges {
         count: u32,
         luid: Luid,
         attributes: u32,
     }
-    #[cfg(winmng_feature = "monitor")]
     #[repr(C)]
     struct StartupInfo {
         cb: u32,
@@ -178,7 +245,6 @@ mod native {
         output: Handle,
         error: Handle,
     }
-    #[cfg(winmng_feature = "monitor")]
     #[repr(C)]
     struct ProcessInfo {
         process: Handle,
@@ -186,16 +252,74 @@ mod native {
         pid: u32,
         tid: u32,
     }
-    #[cfg(winmng_feature = "monitor")]
+    #[repr(C)]
+    struct ProcessEntry {
+        size: u32,
+        usage: u32,
+        pid: u32,
+        heap: usize,
+        module: u32,
+        threads: u32,
+        parent: u32,
+        priority: i32,
+        flags: u32,
+        executable: [u16; 260],
+    }
+    #[repr(C)]
+    struct TokenUser {
+        sid: *mut c_void,
+        attributes: u32,
+    }
+    struct OwnedHandle(Handle);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcess() -> Handle;
+        #[cfg(winmng_feature = "monitor")]
         fn GetCurrentProcessId() -> u32;
+        #[cfg(winmng_feature = "monitor")]
         fn ProcessIdToSessionId(pid: u32, sid: *mut u32) -> i32;
         fn CloseHandle(h: Handle) -> i32;
         fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
         fn TerminateProcess(h: Handle, code: u32) -> i32;
         fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+        fn WaitForMultipleObjects(
+            count: u32,
+            handles: *const Handle,
+            all: i32,
+            milliseconds: u32,
+        ) -> u32;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> Handle;
+        fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
+        fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
+        fn CreateEventW(
+            attributes: *mut c_void,
+            manual: i32,
+            initial: i32,
+            name: *const u16,
+        ) -> Handle;
+        fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> Handle;
+        fn SetEvent(event: Handle) -> i32;
+        fn AttachConsole(pid: u32) -> i32;
+        fn GetStdHandle(kind: u32) -> Handle;
+        fn SetStdHandle(kind: u32, handle: Handle) -> i32;
+        fn GetConsoleMode(handle: Handle, mode: *mut u32) -> i32;
+        fn DuplicateHandle(
+            source_process: Handle,
+            source: Handle,
+            target_process: Handle,
+            target: *mut Handle,
+            access: u32,
+            inherit: i32,
+            options: u32,
+        ) -> i32;
     }
     #[cfg(winmng_feature = "monitor")]
     #[link(name = "wtsapi32")]
@@ -221,7 +345,6 @@ mod native {
     unsafe extern "system" {
         fn GetUserNameW(name: *mut u16, size: *mut u32) -> i32;
     }
-    #[cfg(winmng_feature = "monitor")]
     #[link(name = "advapi32")]
     unsafe extern "system" {
         fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
@@ -241,6 +364,25 @@ mod native {
             level: i32,
             kind: i32,
             new: *mut Handle,
+        ) -> i32;
+        fn GetTokenInformation(
+            token: Handle,
+            class: u32,
+            data: *mut c_void,
+            length: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn IsWellKnownSid(sid: *mut c_void, kind: u32) -> i32;
+        fn CreateProcessWithTokenW(
+            token: Handle,
+            logon_flags: u32,
+            app: *const u16,
+            cmd: *mut u16,
+            flags: u32,
+            environment: *mut c_void,
+            dir: *const u16,
+            startup: *const StartupInfo,
+            process: *mut ProcessInfo,
         ) -> i32;
         fn CreateProcessAsUserW(
             token: Handle,
@@ -275,17 +417,12 @@ mod native {
             show: i32,
         ) -> Handle;
     }
-    pub fn elevate() -> Result<(), String> {
+    pub fn elevate(root: &std::path::Path) -> Result<(), String> {
         if unsafe { IsUserAnAdmin() } != 0 {
             return Ok(());
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let args = std::env::args()
-            .skip(1)
-            .filter(|s| s != "--admin")
-            .map(|s| super::quote_argument(&s))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let args = super::system_arguments(std::env::args().skip(1), &root.to_string_lossy());
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         let result = unsafe {
             ShellExecuteW(
@@ -306,6 +443,346 @@ mod native {
         std::process::exit(0)
     }
 
+    fn is_system_token(token: Handle) -> bool {
+        // A SID check also works on localized Windows installations and cannot
+        // confuse a user named "SYSTEM" with the actual S-1-5-18 account.
+        let mut data = [0usize; 64];
+        let mut length = 0;
+        unsafe {
+            GetTokenInformation(
+                token,
+                1,
+                data.as_mut_ptr().cast(),
+                size_of_val(&data) as u32,
+                &mut length,
+            ) != 0
+                && IsWellKnownSid((*data.as_ptr().cast::<TokenUser>()).sid, 22) != 0
+        }
+    }
+
+    fn system_token() -> Result<OwnedHandle, String> {
+        unsafe {
+            enable_privilege("SeDebugPrivilege");
+        }
+        let snapshot = unsafe { CreateToolhelp32Snapshot(2, 0) };
+        if snapshot as isize == -1 {
+            return Err(last_error("CreateToolhelp32Snapshot"));
+        }
+        let snapshot = OwnedHandle(snapshot);
+        let mut entry: ProcessEntry = unsafe { zeroed() };
+        entry.size = size_of::<ProcessEntry>() as u32;
+        let mut next = unsafe { Process32FirstW(snapshot.0, &mut entry) };
+        while next != 0 {
+            let end = entry
+                .executable
+                .iter()
+                .position(|ch| *ch == 0)
+                .unwrap_or(entry.executable.len());
+            let name = String::from_utf16_lossy(&entry.executable[..end]);
+            if ["winlogon.exe", "services.exe", "wininit.exe"]
+                .iter()
+                .any(|candidate| name.eq_ignore_ascii_case(candidate))
+            {
+                let process = unsafe { OpenProcess(0x1000, 0, entry.pid) };
+                if !process.is_null() {
+                    let process = OwnedHandle(process);
+                    let mut token = null_mut();
+                    if unsafe { OpenProcessToken(process.0, 8 | 2, &mut token) } != 0 {
+                        let token = OwnedHandle(token);
+                        if is_system_token(token.0) {
+                            let mut primary = null_mut();
+                            if unsafe {
+                                DuplicateTokenEx(
+                                    token.0,
+                                    0x02000000,
+                                    null_mut(),
+                                    2,
+                                    1,
+                                    &mut primary,
+                                )
+                            } != 0
+                            {
+                                return Ok(OwnedHandle(primary));
+                            }
+                        }
+                    }
+                }
+            }
+            next = unsafe { Process32NextW(snapshot.0, &mut entry) };
+        }
+        Err("Windows denied access to a LocalSystem primary token".into())
+    }
+
+    const READY_ENV: &str = "WINMNG_SYSTEM_READY_EVENT";
+    const CONSOLE_ENV: &str = "WINMNG_SYSTEM_PARENT_CONSOLE";
+    const STDIO_ENV: &str = "WINMNG_SYSTEM_PARENT_STDIO";
+    const STANDARD_STREAMS: [u32; 3] = [(-10i32) as u32, (-11i32) as u32, (-12i32) as u32];
+    static READY_EVENT: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+    fn redirected_standard_handles() -> String {
+        STANDARD_STREAMS
+            .map(|kind| {
+                let handle = unsafe { GetStdHandle(kind) };
+                let mut mode = 0;
+                if handle.is_null()
+                    || handle as isize == -1
+                    || unsafe { GetConsoleMode(handle, &mut mode) } != 0
+                {
+                    0
+                } else {
+                    handle as usize
+                }
+            })
+            .map(|handle| handle.to_string())
+            .join(",")
+    }
+
+    fn restore_redirected_stdio(parent_pid: u32, value: &str) -> Result<(), String> {
+        let handles = super::redirected_stdio_handles(value)
+            .ok_or("Invalid LocalSystem redirected standard handles")?;
+        if handles.iter().all(|handle| *handle == 0) {
+            return Ok(());
+        }
+        let parent = unsafe { OpenProcess(0x0040, 0, parent_pid) };
+        if parent.is_null() {
+            return Err(last_error("OpenProcess launcher for redirected stdio"));
+        }
+        let parent = OwnedHandle(parent);
+        for (kind, source) in STANDARD_STREAMS.into_iter().zip(handles) {
+            if source == 0 {
+                continue;
+            }
+            let mut target = null_mut();
+            if unsafe {
+                DuplicateHandle(
+                    parent.0,
+                    source as Handle,
+                    GetCurrentProcess(),
+                    &mut target,
+                    0,
+                    0,
+                    2,
+                )
+            } == 0
+            {
+                return Err(last_error("DuplicateHandle launcher redirected stdio"));
+            }
+            let target = OwnedHandle(target);
+            if unsafe { SetStdHandle(kind, target.0) } == 0 {
+                return Err(last_error("SetStdHandle redirected stdio"));
+            }
+            // Standard handles belong to the process after SetStdHandle. Keep
+            // them live until process exit, just like inherited stdio handles.
+            std::mem::forget(target);
+        }
+        Ok(())
+    }
+
+    fn child_environment(event: &str) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        let mut entries = std::env::vars_os()
+            .filter(|(name, _)| {
+                !name.to_string_lossy().eq_ignore_ascii_case(READY_ENV)
+                    && !name.to_string_lossy().eq_ignore_ascii_case(CONSOLE_ENV)
+                    && !name.to_string_lossy().eq_ignore_ascii_case(STDIO_ENV)
+            })
+            .collect::<Vec<_>>();
+        entries.push((READY_ENV.into(), event.into()));
+        entries.push((CONSOLE_ENV.into(), std::process::id().to_string().into()));
+        entries.push((STDIO_ENV.into(), redirected_standard_handles().into()));
+        entries.sort_by_key(|(name, _)| name.to_string_lossy().to_uppercase());
+        let mut environment = Vec::new();
+        for (name, value) in entries {
+            environment.extend(name.encode_wide());
+            environment.push(b'=' as u16);
+            environment.extend(value.encode_wide());
+            environment.push(0);
+        }
+        environment.push(0);
+        environment
+    }
+
+    pub fn prepare_process_environment() {
+        let parent = std::env::var(CONSOLE_ENV)
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok());
+        if let Some(pid) = parent {
+            unsafe {
+                AttachConsole(pid);
+            }
+        }
+        // CreateProcessWithTokenW does not inherit pipe/file standard handles.
+        // The launcher stays alive while we run, so duplicate its redirected
+        // streams before Rust initializes stdio or starts the Tokio runtime.
+        let stdio_error = if let (Some(pid), Ok(value)) = (parent, std::env::var(STDIO_ENV)) {
+            restore_redirected_stdio(pid, &value).err()
+        } else {
+            None
+        };
+        // This runs at the top of main, before Tokio or other worker threads
+        // exist, so the Rust 2024 environment mutation is safe here.
+        let ready = std::env::var(READY_ENV).ok();
+        unsafe {
+            std::env::remove_var(READY_ENV);
+            std::env::remove_var(CONSOLE_ENV);
+            std::env::remove_var(STDIO_ENV);
+        }
+        READY_EVENT.get_or_init(|| Mutex::new(ready));
+        if let Some(error) = stdio_error {
+            eprintln!("LocalSystem could not restore redirected stdin/stdout/stderr: {error}");
+        }
+    }
+
+    pub fn automatic_system(root: &std::path::Path) -> Result<bool, String> {
+        let identity = service_identity();
+        if identity.running_as_system || !identity.is_admin {
+            return Ok(false);
+        }
+        let token = match system_token() {
+            Ok(token) => token,
+            Err(error) => {
+                crate::logging::error(format!(
+                    "LocalSystem handoff unavailable; continuing as current administrator: {error}"
+                ));
+                return Ok(false);
+            }
+        };
+        let event_name = format!(
+            "Local\\WinMNG-system-ready-{}-{}",
+            std::process::id(),
+            crate::random_id()
+        );
+        let event = unsafe { CreateEventW(null_mut(), 1, 0, wide(&event_name).as_ptr()) };
+        if event.is_null() {
+            return Err(last_error("CreateEventW LocalSystem readiness"));
+        }
+        let event = OwnedHandle(event);
+        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+        let command = format!(
+            "{} {}",
+            super::quote_argument(&exe.to_string_lossy()),
+            super::system_arguments(std::env::args().skip(1), &root.to_string_lossy())
+        );
+        let mut command = wide(&command);
+        let mut environment = child_environment(&event_name);
+        let mut desktop = wide("winsta0\\default");
+        let mut startup: StartupInfo = unsafe { zeroed() };
+        startup.cb = size_of::<StartupInfo>() as u32;
+        startup.desktop = desktop.as_mut_ptr();
+        let mut process: ProcessInfo = unsafe { zeroed() };
+        // WithToken requires SeImpersonatePrivilege, normally available to an
+        // elevated administrator. It keeps the caller's interactive session.
+        unsafe {
+            enable_privilege("SeImpersonatePrivilege");
+        }
+        let launched = unsafe {
+            CreateProcessWithTokenW(
+                token.0,
+                0,
+                wide(&exe.to_string_lossy()).as_ptr(),
+                command.as_mut_ptr(),
+                0x400,
+                environment.as_mut_ptr().cast(),
+                wide(&cwd.to_string_lossy()).as_ptr(),
+                &startup,
+                &mut process,
+            )
+        };
+        if launched == 0 {
+            crate::logging::error(format!(
+                "LocalSystem handoff unavailable; continuing as current administrator: {}",
+                last_error("CreateProcessWithTokenW")
+            ));
+            return Ok(false);
+        }
+        let child = OwnedHandle(process.process);
+        let _thread = OwnedHandle(process.thread);
+        let handles = [event.0, child.0];
+        let ready = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 30_000) };
+        if ready != 0 {
+            // Only the process represented by our handle is ever terminated.
+            // Do not leave a duplicate server when the startup deadline expires.
+            if ready != 1 {
+                if unsafe { TerminateProcess(child.0, 1) } == 0 {
+                    return Err(last_error(
+                        "TerminateProcess stalled LocalSystem replacement",
+                    ));
+                }
+                let stopped = unsafe { WaitForSingleObject(child.0, 5_000) } == 0;
+                if !stopped {
+                    return Err(last_error(
+                        "WaitForSingleObject stopped LocalSystem replacement",
+                    ));
+                }
+            } else if ready == 1 {
+                let mut code = 0;
+                unsafe {
+                    GetExitCodeProcess(child.0, &mut code);
+                }
+                crate::logging::error(format!(
+                    "LocalSystem replacement exited before readiness (status {code}); continuing as current administrator"
+                ));
+                return Ok(false);
+            } else {
+                return Err(last_error("WaitForMultipleObjects LocalSystem readiness"));
+            }
+            crate::logging::error(format!(
+                "LocalSystem replacement did not become ready within 30 seconds; continuing as current administrator. See {}",
+                root.join("winmng.log").display()
+            ));
+            return Ok(false);
+        }
+        println!(
+            "WinMNG is running as LocalSystem (PID {}); original data directory: {}",
+            process.pid,
+            root.display()
+        );
+        // Keep the launching command attached to the owned server's lifetime.
+        // Both processes share the console, including Ctrl+C; no service or
+        // scheduled task is installed by a normal executable launch.
+        if unsafe { WaitForSingleObject(child.0, u32::MAX) } != 0 {
+            return Err(last_error("WaitForSingleObject LocalSystem replacement"));
+        }
+        let mut code = 0;
+        if unsafe { GetExitCodeProcess(child.0, &mut code) } == 0 {
+            return Err(last_error("GetExitCodeProcess LocalSystem replacement"));
+        }
+        if code != 0 {
+            return Err(format!(
+                "LocalSystem replacement exited with status {code}; see {}",
+                root.join("winmng.log").display()
+            ));
+        }
+        Ok(true)
+    }
+
+    pub fn notify_ready() -> Result<(), String> {
+        let Some(name) = READY_EVENT
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .map_err(|_| "Readiness-event state lock poisoned")?
+            .take()
+        else {
+            return Ok(());
+        };
+        if !name.starts_with("Local\\WinMNG-system-ready-")
+            || name.len() > 256
+            || !service_identity().running_as_system
+        {
+            return Err("Invalid LocalSystem readiness handoff".into());
+        }
+        let event = unsafe { OpenEventW(2, 0, wide(&name).as_ptr()) };
+        if event.is_null() {
+            return Err(last_error("OpenEventW LocalSystem readiness"));
+        }
+        let event = OwnedHandle(event);
+        if unsafe { SetEvent(event.0) } == 0 {
+            return Err(last_error("SetEvent LocalSystem readiness"));
+        }
+        Ok(())
+    }
+
     /// Report the effective Windows identity. LocalSystem is an account used
     /// by the service control manager and is not assumed for ordinary runs.
     pub fn service_identity() -> super::ServiceIdentity {
@@ -317,7 +794,14 @@ mod native {
         } else {
             "unknown".into()
         };
-        let running_as_system = account.eq_ignore_ascii_case("SYSTEM");
+        let mut token = null_mut();
+        let running_as_system =
+            if unsafe { OpenProcessToken(GetCurrentProcess(), 8, &mut token) } != 0 {
+                let token = OwnedHandle(token);
+                is_system_token(token.0)
+            } else {
+                false
+            };
         let is_admin = unsafe { IsUserAnAdmin() } != 0;
         super::ServiceIdentity {
             account,
@@ -361,7 +845,6 @@ mod native {
         }
         String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) })
     }
-    #[cfg(winmng_feature = "monitor")]
     fn last_error(context: &str) -> String {
         format!("{context}: {}", std::io::Error::last_os_error())
     }
@@ -428,7 +911,6 @@ mod native {
             out
         }
     }
-    #[cfg(winmng_feature = "monitor")]
     unsafe fn enable_privilege(name: &str) {
         let mut token = null_mut();
         if unsafe { OpenProcessToken(GetCurrentProcess(), 0x20 | 8, &mut token) } == 0 {
@@ -580,10 +1062,53 @@ mod native {
 mod tests {
     use super::*;
     #[test]
+    fn redirected_stdio_accepts_only_three_valid_launcher_handle_values() {
+        assert_eq!(redirected_stdio_handles("0,42,84"), Some([0, 42, 84]));
+        assert_eq!(redirected_stdio_handles("0,0,0"), Some([0, 0, 0]));
+        for malformed in ["", "1,2", "1,2,3,4", "-1,2,3", "stdin,2,3", "1,,3"] {
+            assert_eq!(redirected_stdio_handles(malformed), None, "{malformed}");
+        }
+        assert_eq!(
+            redirected_stdio_handles(&format!("0,{},0", usize::MAX)),
+            None
+        );
+        assert_eq!(
+            redirected_stdio_handles("0,99999999999999999999999999999999999999,0"),
+            None
+        );
+    }
+
+    #[test]
     fn quotes_windows_arguments() {
         assert_eq!(quote_argument(""), "\"\"");
         assert_eq!(quote_argument("hello world"), "\"hello world\"");
         assert_eq!(quote_argument("a\"b"), "\"a\\\"b\"");
         assert_eq!(quote_argument("C:\\dir\\"), "\"C:\\dir\\\\\"");
+    }
+
+    #[test]
+    fn system_handoff_preserves_options_and_replaces_data_root() {
+        let args = [
+            "--admin",
+            "--root",
+            "relative data",
+            "--port",
+            "9876",
+            "--server",
+            "https://relay.example/path?q=a&b=c",
+        ];
+        let command = system_arguments(args.into_iter().map(str::to_owned), "C:\\Người dùng\\data");
+        assert_eq!(
+            command,
+            "\"--port\" \"9876\" \"--server\" \"https://relay.example/path?q=a&b=c\" \"--root\" \"C:\\Người dùng\\data\""
+        );
+    }
+
+    #[test]
+    fn system_handoff_adds_original_users_root_when_cli_omits_it() {
+        assert_eq!(
+            system_arguments(["--outbound-only".into()], "C:\\Users\\Original\\.winmng"),
+            "\"--outbound-only\" \"--root\" \"C:\\Users\\Original\\.winmng\""
+        );
     }
 }

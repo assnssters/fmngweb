@@ -133,7 +133,8 @@ async function main() {
         const read = expression => evaluate(`(() => {${expression}})()`);
         const layout = () => read(`const rect=element=>{const r=element.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom};};return {v:rect(remoteViewport),t:rect(document.getElementById('floating-toolbar')),dock:rect(document.getElementById('remote-toolbar-dock')),keys:rect(document.getElementById('remote-controls')),c:rect(canvas),pageWidth:document.documentElement.scrollWidth,windowWidth:innerWidth};`);
         let boxes = await layout();
-        assert.ok(boxes.t.width <= 42 && boxes.t.height > boxes.t.width * 4, 'five compact controls form a vertical sidebar');
+        // The toolbar includes its border/padding around the 41.6px buttons.
+        assert.ok(boxes.t.width >= 49 && boxes.t.width <= 54 && boxes.t.height > boxes.t.width * 4, 'five enlarged controls form a vertical sidebar');
         assert.equal(await evaluate('document.querySelectorAll("#floating-toolbar > button").length'), 5, 'sidebar has exactly five action buttons');
         assert.equal(await evaluate('document.getElementById("setting-backend")'), null, 'capture provider is detected automatically without a selector');
         assert.ok(Math.abs(boxes.dock.right - boxes.v.right) <= 1, 'sidebar touches the right screen edge');

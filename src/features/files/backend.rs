@@ -1,7 +1,7 @@
 //! File operations use streaming I/O; archive and directory work stays off the async executor.
 #[cfg(test)]
 use crate::common::fs::stream_download;
-use crate::common::fs::{copy_path, download_with_range};
+use crate::common::fs::{copy_path, download_with_range, open_regular_file};
 use crate::{ApiError, AppState};
 use axum::{
     Json, Router,
@@ -231,10 +231,19 @@ pub fn list_directory(path: &Path) -> io::Result<Value> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         if let Ok(meta) = entry.metadata() {
-            let modified = timestamp(meta.modified());
+            // DirEntry metadata describes the link itself on Unix. Preserve
+            // symlinks in the list while classifying their actual targets for
+            // the browser's open/download actions.
+            let target = meta
+                .file_type()
+                .is_symlink()
+                .then(|| fs::metadata(entry.path()).ok())
+                .flatten();
+            let kind = target.as_ref().unwrap_or(&meta);
+            let modified = timestamp(kind.modified());
             items.push(
-                json!({"name":entry.file_name().to_string_lossy(),"is_dir":meta.is_dir(),
-                "size":if meta.is_dir(){0}else{meta.len()},"modified":modified,"mtime":modified}),
+                json!({"name":entry.file_name().to_string_lossy(),"is_dir":kind.is_dir(),"is_file":kind.is_file(),
+                "size":if kind.is_dir(){0}else{kind.len()},"modified":modified,"mtime":modified}),
             );
         }
     }
@@ -297,17 +306,36 @@ fn disk_space(path: &Path) -> (u64, u64) {
         .unwrap_or((0, 0))
 }
 
+fn browsable_drive(path: &Path) -> bool {
+    // Linux bind mounts can point at files (for example Docker's hostname and
+    // resolv.conf). Existence alone does not make a mount a usable drive.
+    if !fs::metadata(path).is_ok_and(|meta| meta.is_dir()) || fs::read_dir(path).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        // read_dir only needs read permission, but opening entries also needs
+        // directory search permission. Test the server's actual identity.
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .ok()
+            .is_some_and(|p| unsafe { libc::access(p.as_ptr(), libc::R_OK | libc::X_OK) == 0 })
+    }
+    #[cfg(not(unix))]
+    true
+}
+
 async fn files_drives() -> Result<Json<Value>, ApiError> {
     blocking(|| {
         let disks = sysinfo::Disks::new_with_refreshed_list();
         let mut drives = BTreeMap::new();
         for disk in disks.iter() {
-            if !disk.mount_point().exists() { continue; }
+            if !browsable_drive(disk.mount_point()) { continue; }
             let path = client_path(disk.mount_point());
             drives.insert(path.clone(), json!({"path":path,"name":path,"total":disk.total_space(),"free":disk.available_space()}));
         }
         #[cfg(not(windows))]
-        if !drives.contains_key("/") {
+        if !drives.contains_key("/") && browsable_drive(Path::new("/")) {
             let (total, free) = disk_space(Path::new("/"));
             drives.insert("/".into(), json!({"path":"/","name":"/","total":total,"free":free}));
         }
@@ -560,11 +588,8 @@ async fn files_read(Json(data): Json<Value>) -> Result<Json<Value>, ApiError> {
         .as_u64()
         .unwrap_or(4 * 1024 * 1024)
         .min(EDIT_LIMIT);
-    let mut file = tokio::fs::File::open(path).await?;
+    let mut file = open_regular_file(&path).await?;
     let meta = file.metadata().await?;
-    if !meta.is_file() {
-        return Err(bad("Not a regular file"));
-    }
     if meta.len() > limit {
         return Err(ApiError(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -1416,6 +1441,87 @@ mod tests {
         }
     }
 
+    #[test]
+    fn drives_require_browsable_directories_instead_of_file_mounts() {
+        let dir = TestDir::new();
+        let file = dir.0.join("Docker hostname mount");
+        fs::write(&file, "container-hostname").unwrap();
+        assert!(browsable_drive(&dir.0));
+        assert!(!browsable_drive(&file));
+        assert!(!browsable_drive(&file.join("not-a-directory")));
+        assert!(!browsable_drive(&dir.0.join("missing")));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};
+            let directory_link = dir.0.join("directory link");
+            let file_link = dir.0.join("file link");
+            symlink(&dir.0, &directory_link).unwrap();
+            symlink(&file, &file_link).unwrap();
+            assert!(browsable_drive(&directory_link));
+            assert!(!browsable_drive(&file_link));
+            let fifo = dir.0.join("named pipe");
+            let fifo_name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(fifo_name.as_ptr(), 0o600) }, 0);
+            assert!(!browsable_drive(&fifo));
+            let socket = dir.0.join("socket");
+            let _listener = UnixListener::bind(&socket).unwrap();
+            assert!(!browsable_drive(&socket));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listings_distinguish_special_entries_and_follow_symlink_target_kinds() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};
+        let dir = TestDir::new();
+        fs::write(dir.0.join("regular"), "text").unwrap();
+        fs::create_dir(dir.0.join("folder")).unwrap();
+        symlink("regular", dir.0.join("file-link")).unwrap();
+        symlink("folder", dir.0.join("directory-link")).unwrap();
+        symlink("missing", dir.0.join("broken-link")).unwrap();
+        let fifo = dir.0.join("named-pipe");
+        let fifo_name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo_name.as_ptr(), 0o600) }, 0);
+        let _listener = UnixListener::bind(dir.0.join("socket")).unwrap();
+
+        let listed = list_directory(&dir.0).unwrap();
+        let items = listed["items"].as_array().unwrap();
+        let item = |name: &str| items.iter().find(|item| item["name"] == name).unwrap();
+        for name in ["regular", "file-link"] {
+            assert_eq!(item(name)["is_file"], true, "{name}");
+            assert_eq!(item(name)["is_dir"], false, "{name}");
+            assert_eq!(item(name)["size"], 4, "{name}");
+        }
+        assert_eq!(item("file-link")["mtime"], item("regular")["mtime"]);
+        for name in ["folder", "directory-link"] {
+            assert_eq!(item(name)["is_dir"], true, "{name}");
+            assert_eq!(item(name)["is_file"], false, "{name}");
+        }
+        for name in ["named-pipe", "socket", "broken-link"] {
+            assert_eq!(item(name)["is_file"], false, "{name}");
+            assert_eq!(item(name)["is_dir"], false, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn editor_rejects_nonregular_paths_with_an_api_error() {
+        let dir = TestDir::new();
+        let result = files_read(Json(json!({"path":dir.0}))).await;
+        let error = result.unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(error.1, "Not a regular file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::net::UnixListener;
+            let socket = dir.0.join("socket");
+            let _listener = UnixListener::bind(&socket).unwrap();
+            let error = files_read(Json(json!({"path":socket}))).await.unwrap_err();
+            assert_eq!(error.0, StatusCode::BAD_REQUEST);
+            assert_eq!(error.1, "Not a regular file");
+        }
+    }
+
     #[cfg(not(windows))]
     #[tokio::test]
     async fn unix_file_endpoints_accept_and_return_native_paths() {
@@ -1469,6 +1575,14 @@ mod tests {
                 .iter()
                 .any(|drive| drive["path"] == "/")
         );
+        for drive in drives["drives"].as_array().unwrap() {
+            let path = Path::new(drive["path"].as_str().unwrap());
+            assert!(path.is_dir(), "file mount leaked into drive list: {path:?}");
+            assert!(
+                fs::read_dir(path).is_ok(),
+                "drive is not browsable: {path:?}"
+            );
+        }
     }
 
     #[cfg(unix)]

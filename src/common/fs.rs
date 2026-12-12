@@ -42,15 +42,30 @@ fn percent_filename(name: &str) -> String {
         .collect()
 }
 
+/// Reject pipes/devices before opening and recheck the opened handle. Unix
+/// nonblocking mode prevents a path swapped to a FIFO from occupying a worker
+/// indefinitely between the metadata check and open.
+pub(crate) async fn open_regular_file(path: &Path) -> Result<tokio::fs::File, ApiError> {
+    if !tokio::fs::metadata(path).await?.is_file() {
+        return Err(bad("Not a regular file"));
+    }
+    let mut options = tokio::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK);
+    let file = options.open(path).await?;
+    if !file.metadata().await?.is_file() {
+        return Err(bad("Not a regular file"));
+    }
+    Ok(file)
+}
+
 pub(crate) async fn download_with_range(
     path: PathBuf,
     range: Option<&str>,
 ) -> Result<Response, ApiError> {
-    let mut file = tokio::fs::File::open(&path).await?;
+    let mut file = open_regular_file(&path).await?;
     let meta = file.metadata().await?;
-    if !meta.is_file() {
-        return Err(bad("Not a regular file"));
-    }
     let size = meta.len();
     let (start, length, partial) = if let Some(range) = range {
         let invalid = || {

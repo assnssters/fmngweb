@@ -116,17 +116,17 @@ function terminalResult(sent) {
     return text.join('');
 }
 
-test('Vietnamese composition suppresses intermediate fragments and final duplicate', () => {
+test('Vietnamese composition commits ASCII prefixes but defers marked text', () => {
     const { input, sent } = bridge();
     input.fire('compositionstart');
     for (const value of ['t', 'ti', 'tie', 'tiê', 'tiế', 'tiếng']) {
         change(input, value, 'insertCompositionText', { isComposing: true });
     }
-    assert.equal(sent.length, 0);
+    assert.equal(sent.join(''), 'tie');
     input.fire('compositionend');
     change(input, 'tiếng', 'insertFromComposition');
     flushTimers();
-    assert.equal(sent.join(''), 'tiếng');
+    assert.equal(sent.join(''), 'tie\x7fếng');
 });
 
 test('composition end before and after final input both commit once', () => {
@@ -142,6 +142,17 @@ test('composition end before and after final input both commit once', () => {
     }
 });
 
+test('ordinary ASCII input is not blocked by a keyboard that keeps composition open', () => {
+    const { input, sent } = bridge();
+    input.fire('compositionstart');
+    for (const value of ['a', 'ab', 'abc']) change(input, value, 'insertText', { data: value.slice(-1), isComposing: false });
+    assert.equal(sent.join(''), 'abc');
+    // The IME can end later without duplicating the already delivered text.
+    input.fire('compositionend');
+    flushTimers();
+    assert.equal(sent.join(''), 'abc');
+});
+
 test('noncomposition Telex and VNI replacements retain their editing context', () => {
     for (const values of [
         ['t', 'ti', 'tie', 'tiê', 'tiế', 'tiếng', 'tiếng Việt'],
@@ -153,6 +164,29 @@ test('noncomposition Telex and VNI replacements retain their editing context', (
         const shortened = Array.from(values.at(-1)).slice(0, -1).join('');
         change(input, shortened, 'deleteContentBackward');
         assert.equal(terminalResult(sent), shortened);
+    }
+});
+
+test('Telex escaping an accent sends complete Unicode replacements before Enter once', () => {
+    for (const composing of [false, true]) {
+        const { input, sent } = bridge();
+        for (const value of ['ba', 'bá', 'bas', 'bash']) {
+            if (composing) input.fire('compositionstart');
+            change(input, value, composing ? 'insertCompositionText' : 'insertReplacementText',
+                { isComposing: composing });
+            if (composing) {
+                input.fire('compositionend');
+                change(input, value, 'insertFromComposition');
+                flushTimers();
+            }
+        }
+        input.fire('keydown', { key: 'Enter' });
+        input.fire('beforeinput', { inputType: 'insertLineBreak' });
+        change(input, '\n', 'insertLineBreak');
+        flushTimers();
+        assert.equal(sent.join(''), 'ba\x7fá\x7fash\r');
+        assert.equal(terminalResult(sent), 'bash\r');
+        assert.equal(input.value, '');
     }
 });
 

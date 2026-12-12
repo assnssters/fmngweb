@@ -89,10 +89,11 @@ test('file row actions preserve Unicode, quotes, backslashes and HTML-like names
     vm.runInContext("currentPath='/home/tiếng Việt';", context);
     const name = 'Tiếng Việt \\ : \' " <img onerror=alert(1)>.txt';
     const fullPath = '/home/tiếng Việt/' + name;
-    let opened, renamed, properties;
+    let opened, renamed, properties, downloaded;
     context.openFileAction = (...args) => { opened = args; };
     context.renamePath = (...args) => { renamed = args; };
     context.showProperties = (...args) => { properties = args; };
+    context.downloadFile = (...args) => { downloaded = args; };
     const row = context.fileRow({ name, is_dir: false, size: 8, mtime: 1 });
     assert.equal(row.checkbox.value, name);
     assert.equal(row.children[2].textContent, name);
@@ -105,7 +106,12 @@ test('file row actions preserve Unicode, quotes, backslashes and HTML-like names
     assert.equal(renamed[1], name);
     row.actions.children[1].onclick();
     assert.equal(properties[0], fullPath);
-    assert.equal(decodeURIComponent(row.actions.children[2].href.split('path=')[1]), fullPath);
+    const download = row.actions.children[2];
+    assert.equal(download.tag, 'button', 'downloads cannot bypass validation through open-link-in-new-tab');
+    let prevented = false;
+    download.onclick({ preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(downloaded[0], fullPath);
 });
 
 test('directory rows and selected files use native joined paths', () => {

@@ -70,7 +70,7 @@
         #terminals-wrapper .xterm, #terminals-wrapper .xterm-viewport { min-height: 0; height: 100%; }
         #terminals-wrapper .terminal-tui-touch { touch-action: none; }
         .terminal-mobile-input {
-            position:fixed; top:var(--shell-input-top, 70px); left:calc(var(--shell-viewport-left, 0px) + 8px);
+            position:fixed; top:var(--shell-input-top, 70px); left:var(--shell-input-left, 8px);
             width:2px; height:2px;
             padding:0; border:0; opacity:0.01; font-size:16px;
             color:transparent; caret-color:transparent; background:transparent;
@@ -94,6 +94,11 @@
         .mobile-key-btn.latched { background:#bd4d1d; border-color:#ffb26d; color:#fff; }
         .mobile-key-btn.scroll-locked { background:#bd4d1d; border-color:#ffb26d; }
         .mobile-key-btn i { pointer-events:none; }
+        .shell-font-size { display:flex; align-items:center; gap:3px; color:#eee; font-size:11px; }
+        .shell-font-size input { width:43px; padding:2px; border:1px solid #666; border-radius:3px; background:#292929; color:#fff; font-size:12px; }
+        .shell-control-strip { display:flex; align-items:center; gap:5px; color:#bbb; font-size:11px; }
+        #shell-take-control { padding:2px 7px; font-size:11px; }
+        #terminals-wrapper > div { overflow:auto; }
         @media (max-width:380px) { .mobile-key-btn { font-size:10px; height:30px; } }
     </style>
 
@@ -106,6 +111,14 @@
             <i class="fas fa-copy"></i> <span data-i18n="shell.select">Select</span>
         </button>
 
+        <label class="shell-font-size" title="Terminal text size" data-i18n-title="shell.textSize">
+            <span aria-hidden="true">A</span>
+            <input id="shell-font-size" type="number" min="8" max="32" step="1" value="14"
+                aria-label="Terminal text size" data-i18n-aria-label="shell.textSize" onchange="setTerminalFontSize(this.value)">
+        </label>
+
+        <span id="shell-control-state" role="status" aria-live="polite" class="shell-control-strip"></span>
+        <button id="shell-take-control" type="button" class="theme-btn" onclick="takeTerminalControl()" hidden data-i18n="shell.takeControl">Take control</button>
         <span id="shell-status" role="status" aria-live="polite" style="font-size:11px;color:#ddd;overflow:hidden;text-overflow:ellipsis;"></span>
         <button onclick="createNewTab('user')" class="theme-btn" data-shell-create
             style="padding:3px 8px; font-size:11px; background:#007acc; border-radius:3px; color:#fff;"
@@ -184,8 +197,58 @@
         'shell.input':'Nhập lệnh terminal', 'shell.creating':'Đang tạo tab…',
         'shell.closing':'Đang đóng tab…', 'shell.timeout':'Kết nối quá lâu. Hãy thử lại.',
         'shell.closeFailed':'Không đóng được tab: ', 'shell.createFailed':'Không tạo được tab: ',
-        'shell.restoreFailed':'Không tải được các tab: '
+        'shell.restoreFailed':'Không tải được các tab: ',
+        'shell.textSize':'Cỡ chữ terminal', 'shell.takeControl':'Nhận điều khiển',
+        'shell.controlled':'Bạn đang điều khiển', 'shell.readOnly':'Chỉ xem — máy khác đang điều khiển',
+        'shell.controlAvailable':'Chỉ xem — có thể nhận điều khiển', 'shell.connecting':'Đang kết nối…'
     } });
+
+    function terminalCanControl(tab) { return tab.controlled === true || tab.controlled === undefined; }
+    function updateTerminalControl() {
+        const tab = activeTerminal();
+        const status = document.getElementById('shell-control-state');
+        const take = document.getElementById('shell-take-control');
+        if (status) status.textContent = !tab ? '' : tab.controlled === null
+            ? shellText('shell.connecting', 'Connecting…') : terminalCanControl(tab)
+            ? shellText('shell.controlled', 'You have control') : tab.controlAvailable
+            ? shellText('shell.controlAvailable', 'Read only — control is available')
+            : shellText('shell.readOnly', 'Read only — another device has control');
+        if (take) {
+            take.hidden = !tab || tab.controlled !== false;
+            take.disabled = !tab?.ws || tab.ws.readyState !== WebSocket.OPEN;
+        }
+    }
+    function applyTerminalControl(tab, state) {
+        const wasControlled = terminalCanControl(tab);
+        tab.controlled = state.controlled === true;
+        tab.controlAvailable = state.available === true;
+        tab.controllerKey = tab.controlled && typeof state.controller_key === 'string' ? state.controller_key : '';
+        tab.term.options.disableStdin = !tab.controlled;
+        tab.inputBridge.input.readOnly = !tab.controlled;
+        if (tab.term.textarea) tab.term.textarea.readOnly = !tab.controlled || tab.mobileInputMode;
+        if (!tab.controlled) {
+            tab.inputBridge.clearContext();
+            if (document.activeElement === tab.inputBridge.input) tab.inputBridge.input.blur();
+            if (wasControlled) { stopMobileKeyRepeat(); clearMobileModifiers(); }
+            if (Number.isInteger(state.cols) && Number.isInteger(state.rows) &&
+                state.cols >= 1 && state.cols <= 1000 && state.rows >= 1 && state.rows <= 1000)
+                tab.term.resize(state.cols, state.rows);
+        } else if (!wasControlled) {
+            // Only the controller's viewport may change the shared PTY grid.
+            lastTerminalLayout = '';
+            refreshMobileViewport();
+        }
+        updateTerminalControl();
+        updateTabMenu();
+    }
+    function takeTerminalControl() {
+        const tab = activeTerminal();
+        if (tab?.controlled === false && tab.ws?.readyState === WebSocket.OPEN) tab.ws.send('\x02control:take');
+    }
+    function setTerminalFontSize(value) {
+        const size = Math.max(8, Math.min(32, Math.round(Number(value) || 14)));
+        window.WinMNGSettings?.set({ terminalFontSize:size });
+    }
 
     // Mobile terminal controls live outside xterm so the Android IME cannot
     // move them away. They use the visual viewport (the area above the IME),
@@ -221,8 +284,8 @@
         const viewport = window.visualViewport || {
             offsetTop:0, offsetLeft:0, width:window.innerWidth, height:window.innerHeight
         };
-        // The bar and shell use the same visible rectangle, including after a
-        // browser pan or pinch zoom. No 100vh/keyboard-height estimate is used.
+        // Only the controls follow the visible rectangle during native pinch
+        // zoom. Resizing the terminal to it would reflow the PTY a second time.
         const top = Math.max(viewport.offsetTop, viewport.offsetTop + viewport.height - bar.offsetHeight);
         bar.style.left = `${viewport.offsetLeft}px`;
         bar.style.width = `${viewport.width}px`;
@@ -231,27 +294,48 @@
         document.documentElement.style.setProperty('--shell-bar-height', `${bar.offsetHeight}px`);
     }
     let viewportFrame = null;
+    let lastTerminalLayout = '';
+    let shellViewportOrigin = { top:0, left:0 };
     function refreshMobileViewport() {
         const viewport = window.visualViewport || {
             offsetTop:0, offsetLeft:0, width:window.innerWidth, height:window.innerHeight
         };
+        const scale = Number.isFinite(viewport.scale) && viewport.scale > 0 ? viewport.scale : 1;
+        if (Math.abs(scale - 1) < 0.01) {
+            shellViewportOrigin = { top:viewport.offsetTop, left:viewport.offsetLeft };
+        }
         const style = document.documentElement.style;
-        style.setProperty('--shell-viewport-top', `${viewport.offsetTop}px`);
-        style.setProperty('--shell-viewport-left', `${viewport.offsetLeft}px`);
-        style.setProperty('--shell-viewport-width', `${viewport.width}px`);
-        style.setProperty('--shell-viewport-height', `${viewport.height}px`);
+        // Native pinch zoom already magnifies the page. Keep the shell in
+        // layout pixels so zoom/pan cannot shrink its grid or persist a new
+        // PTY size. Keyboard and rotation still change the unscaled rectangle.
+        style.setProperty('--shell-viewport-top', `${shellViewportOrigin.top}px`);
+        style.setProperty('--shell-viewport-left', `${shellViewportOrigin.left}px`);
+        const shellWidth = Math.round(viewport.width * scale);
+        const shellHeight = Math.round(viewport.height * scale);
+        style.setProperty('--shell-viewport-width', `${shellWidth}px`);
+        style.setProperty('--shell-viewport-height', `${shellHeight}px`);
         const header = document.querySelector('.navbar');
         const headerHeight = header?.offsetHeight || 0;
         style.setProperty('--shell-navbar-height', `${headerHeight}px`);
         // Keep the IME target inside the visible shell; an offscreen textarea
         // makes Android pan the entire document to bring its caret into view.
         style.setProperty('--shell-input-top', `${viewport.offsetTop + Math.min(headerHeight + 8, viewport.height - 4)}px`);
+        style.setProperty('--shell-input-left', `${viewport.offsetLeft + 8}px`);
         placeMobileTerminalBar();
+        // Android emits visualViewport scroll events while the IME caret is
+        // being kept visible. A pan or pinch should move the controls only;
+        // fitting xterm for every such event repeatedly resizes the PTY and
+        // makes ordinary typing feel stalled. Fit only when the terminal's
+        // actual layout rectangle changes (keyboard/rotation/zoom reset).
+        const barHeight = document.getElementById('mobileTerminalBar')?.offsetHeight || 0;
+        const layout = `${activeTabId}|${shellWidth}x${shellHeight}|${headerHeight}|${barHeight}`;
+        if (layout === lastTerminalLayout) return;
+        lastTerminalLayout = layout;
         if (viewportFrame !== null) return;
         viewportFrame = requestAnimationFrame(() => {
             viewportFrame = null;
             const tab = activeTerminal();
-            if (tab && tab.container.clientWidth > 0 && tab.container.clientHeight > 0) tab.fitAddon.fit();
+            if (tab && terminalCanControl(tab) && tab.container.clientWidth > 0 && tab.container.clientHeight > 0) tab.fitAddon.fit();
         });
     }
     function terminalAtBottom(tab) {
@@ -531,7 +615,15 @@
             }
         });
         listen('input', event => {
-            if (isComposing(event)) return;
+            // Some Android keyboards leave compositionstart active while
+            // emitting ordinary ASCII snapshots. Deliver those snapshots so
+            // English typing stays responsive and a Telex prefix can be
+            // replaced safely; hold only snapshots containing non-ASCII text
+            // until compositionend so Vietnamese marks/emoji remain atomic.
+            const compositionPayload = event.isComposing || event.inputType === 'insertCompositionText' ||
+                (event.inputType === 'insertFromComposition' && composing);
+            const asciiComposition = compositionPayload && /^[\x00-\x7f]*$/.test(input.value);
+            if (compositionPayload && !asciiComposition) return;
             if (ignoredInput === event.inputType || (handledKey && handledKey === inputAction(event.inputType))) {
                 ignoredInput = null;
                 input.value = committed;
@@ -546,7 +638,10 @@
                        !input.value && !committed) {
                 control('\x7f');
             } else {
-                commit();
+                // A stale composition session must not hold ordinary ASCII
+                // snapshots. Force that commit while keeping replacement and
+                // composition payloads deferred for Telex/autocorrection.
+                commit(asciiComposition || (composing && event.inputType === 'insertText'));
             }
         });
         listen('keydown', event => {
@@ -620,6 +715,7 @@
 
     function sendTerminalData(tab, data) {
         if (!data) return true;
+        if (!terminalCanControl(tab)) return false;
         const ws = tab.ws;
         if (!ws || ws.readyState !== WebSocket.OPEN) return false;
         // Split large pastes below the server's 64 KiB message limit, preserving
@@ -642,6 +738,7 @@
     }
 
     function sendTerminalBinary(tab, data) {
+        if (!terminalCanControl(tab)) return false;
         if (!tab.ws || tab.ws.readyState !== WebSocket.OPEN) return false;
         const bytes = typeof data === 'string'
             ? Uint8Array.from(data, character => character.charCodeAt(0) & 255) : data;
@@ -754,6 +851,7 @@
     }
 
     function focusTerminal(tab, mobile = tab.mobileInputMode) {
+        if (!terminalCanControl(tab)) return;
         if (tab.mobileInputMode !== mobile) tab.inputBridge.clearContext();
         tab.mobileInputMode = mobile;
         if (tab.term.textarea) tab.term.textarea.readOnly = mobile;
@@ -800,7 +898,7 @@
         // Close old WS if any
         if (t.ws) { try { t.ws.onclose = null; t.ws.close(); } catch(e){} }
 
-        const ws = new WebSocket(buildWsUrl(`/ws/shell?sid=${encodeURIComponent(t.sid)}&output_ack=true`));
+        const ws = new WebSocket(buildWsUrl(`/ws/shell?sid=${encodeURIComponent(t.sid)}&output_ack=true&control=true`));
         t.ws = ws;
         ws.binaryType = 'arraybuffer';
         const outputDecoder = new TextDecoder('utf-8');
@@ -833,6 +931,18 @@
                 const bytes = new Uint8Array(e.data);
                 if (bytes.length === 4 && bytes[0] === 87 && bytes[1] === 77 && bytes[2] === 83 && bytes[3] === 49) {
                     acknowledgeOutput = true;
+                    // Older servers emit only WMS1. New servers send WMC1
+                    // first, so viewers stay read-only throughout handshake.
+                    if (t.controlled === null) {
+                        t.controlled = true;
+                        t.term.options.disableStdin = false;
+                        t.inputBridge.input.readOnly = false;
+                        updateTerminalControl();
+                    }
+                    return;
+                }
+                if (bytes.length > 4 && bytes[0] === 87 && bytes[1] === 77 && bytes[2] === 67 && bytes[3] === 49) {
+                    try { applyTerminalControl(t, JSON.parse(outputDecoder.decode(bytes.subarray(4)))); } catch (_) { ws.close(); }
                     return;
                 }
             }
@@ -852,6 +962,9 @@
         ws.onclose = () => {
             // Auto-reconnect if the tab still exists (session is alive on server)
             if (tabs[tabId] === t && t.ws === ws && !t.closing && !shellPageStopped) {
+                t.controlled = null;
+                t.controllerKey = '';
+                updateTerminalControl();
                 t.reconnectTimer = setTimeout(() => {
                     if (tabs[tabId] === t && t.ws === ws) connectWS(tabId);
                 }, 2000);
@@ -894,7 +1007,8 @@
 
         const t = { id: tabId, sid, name, type, term, fitAddon, container, ws:null,
                     mobileInputMode:prefersMobileKeyboard(), scrollLocked:mobileToolbarState.scrollLocked,
-                    mouseEncoding:'legacy' };
+                    mouseEncoding:'legacy', controlled:null, controlAvailable:false, controllerKey:'' };
+        term.options.disableStdin = true;
         const input = document.createElement('textarea');
         input.className = 'terminal-mobile-input';
         input.setAttribute('aria-label', shellText('shell.input', 'Terminal command input'));
@@ -911,13 +1025,14 @@
         if (term.textarea) {
             term.textarea.readOnly = t.mobileInputMode;
             term.textarea.addEventListener('focus', () => {
-                if (t.mobileInputMode) t.inputBridge.focus();
+                if (t.mobileInputMode && terminalCanControl(t)) t.inputBridge.focus();
             });
         }
         setupTerminalTouch(t);
         setupTerminalOutput(t);
         container.addEventListener('pointerdown', event => {
             if (event.pointerType === 'mouse') {
+                if (!terminalCanControl(t)) return;
                 if (t.mobileInputMode) t.inputBridge.clearContext();
                 t.mobileInputMode = false;
                 if (term.textarea) term.textarea.readOnly = false;
@@ -928,7 +1043,7 @@
         term.onResize(size => {
             restoreTerminalScroll(t);
             const w = tabs[tabId]?.ws;
-            if (w && w.readyState === WebSocket.OPEN) {
+            if (terminalCanControl(t) && w && w.readyState === WebSocket.OPEN) {
                 w.send('\x01' + size.cols + ';' + size.rows);
             }
         });
@@ -968,9 +1083,16 @@
         shellStatus(shellText('shell.closing', 'Closing tab…'));
         updateTabMenu();
 
+        // A viewer closes only its local view; server-side session deletion
+        // remains protected by the controller key.
+        if (t.controlled === false) {
+            disposeLocalTab(tabId, t);
+            return;
+        }
+
         // Tell server to kill the PTY
         try {
-            await shellRequest(`/api/shell/sessions/${encodeURIComponent(t.sid)}`, { method:'DELETE' }, true);
+            await shellRequest(`/api/shell/sessions/${encodeURIComponent(t.sid)}${t.controllerKey ? '?controller_key=' + encodeURIComponent(t.controllerKey) : ''}`, { method:'DELETE' }, true);
         } catch (error) {
             t.closing = false;
             shellStatus(shellText('shell.closeFailed', 'Could not close tab: ') + error.message);
@@ -978,21 +1100,24 @@
             if (!shellPageStopped && (!t.ws || t.ws.readyState > WebSocket.OPEN)) connectWS(tabId);
             return;
         }
-        // Disconnect WS
-        if (t.ws) { t.ws.onclose = null; try { t.ws.close(); } catch(e) {} }
-        t.inputBridge.dispose();
-        t.heldScrollMarker?.dispose();
-        t.term.dispose();
-        t.container.remove();
+        disposeLocalTab(tabId, t);
+    }
+    function disposeLocalTab(tabId, tab = tabs[tabId]) {
+        if (!tab) return;
+        if (tab.ws) { tab.ws.onclose = null; try { tab.ws.close(); } catch(e) {} }
+        tab.inputBridge.dispose();
+        tab.heldScrollMarker?.dispose();
+        tab.term.dispose();
+        tab.container.remove();
         delete tabs[tabId];
         shellStatus();
-
         if (activeTabId === tabId) {
             const keys = Object.keys(tabs);
             if (keys.length > 0) switchTab(keys[0]);
             else activeTabId = null;
         }
         updateTabMenu();
+        updateTerminalControl();
     }
 
     function switchTab(tabId) {
@@ -1011,6 +1136,7 @@
         // terminal taps and the Keyboard key are the mobile focus actions.
         setTimeout(() => { refreshMobileViewport(); if (!t.mobileInputMode) focusTerminal(t); }, 50);
         updateTabMenu();
+        updateTerminalControl();
     }
 
     function updateTabMenu() {
@@ -1056,11 +1182,15 @@
     }
 
     window.WinMNGSettings?.subscribe(settings => {
+        const fontSize = document.getElementById('shell-font-size');
+        if (fontSize) fontSize.value = settings.terminalFontSize;
         Object.values(tabs).forEach(tab => {
             tab.term.options.fontSize = settings.terminalFontSize;
             tab.container.classList.toggle('terminal-tui-touch', terminalTouchActive(tab));
         });
         updateTabMenu();
+        updateTerminalControl();
+        lastTerminalLayout = '';
         refreshMobileViewport();
     });
 

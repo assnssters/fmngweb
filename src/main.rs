@@ -460,7 +460,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let opts = options().map_err(std::io::Error::other)?;
     if opts.help {
         println!(
-            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--admin requests Windows administrator privileges.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
+            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
         );
         return Ok(());
     }
@@ -562,13 +562,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         transport::load_tls(&root, &config.http)?
     };
     if opts.admin {
-        windows_agent::elevate()?;
+        windows_agent::elevate(&root)?;
     }
     if !root.join("pass.hash").try_exists()?
         && std::io::stdin().is_terminal()
         && std::io::stdout().is_terminal()
     {
         auth::setup_password_interactive(&root)?;
+    }
+    if windows_agent::automatic_system(&root).await? {
+        return Ok(());
     }
     #[cfg(winmng_feature = "modules")]
     std::fs::create_dir_all(root.join("modules"))?;
@@ -651,6 +654,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             listener.local_addr()?
         );
     }
+    windows_agent::notify_ready()?;
     #[cfg(winmng_feature = "shell")]
     let shell = s.shell.clone();
     #[cfg(winmng_feature = "modules")]
@@ -698,6 +702,8 @@ async fn shutdown_signal() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    windows_agent::attach_parent_console();
     let workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2)

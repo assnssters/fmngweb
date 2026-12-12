@@ -30,7 +30,8 @@ async function main() {
         fixtures = await sourceFixtures();
         const html = await fs.readFile(path.join(fixtures.directory, 'file_manager.html'), 'utf8');
         server = http.createServer(async (request, response) => {
-            const pathname = new URL(request.url, 'http://localhost').pathname;
+            const url = new URL(request.url, 'http://localhost');
+            const pathname = url.pathname;
             const asset = publicAssetPath(pathname);
             if (asset) {
                 try {
@@ -38,6 +39,15 @@ async function main() {
                     response.writeHead(200, { 'content-type': asset.endsWith('.js') ? 'text/javascript' : asset.endsWith('.css') ? 'text/css' : 'font/woff2' }).end(bytes);
                 } catch { response.writeHead(404).end(); }
             } else if (pathname.startsWith('/api/')) {
+                if (pathname === '/api/files/download') {
+                    const disappearing = url.searchParams.get('path') === '/tmp/disappeared-after-check';
+                    if (disappearing && request.method === 'HEAD') {
+                        response.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment; filename="temporary.txt"' }).end();
+                    } else {
+                        response.writeHead(disappearing ? 404 : 403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: disappearing ? 'File disappeared after download check' : 'Permission denied for special file' }));
+                    }
+                    return;
+                }
                 const value = pathname === '/api/files/drives' ? { drives: [] }
                     : pathname === '/api/files/archive/capabilities' ? { compress_formats: ['zip'] }
                         : pathname === '/api/files/properties' ? { properties: {
@@ -109,6 +119,18 @@ async function main() {
         await call('Emulation.setDeviceMetricsOverride', { width: 1365, height: 900, deviceScaleFactor: 1, mobile: false });
         await call('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/file_manager` });
         await until(() => evaluate('document.readyState === "complete" && typeof openFileAction === "function" && !!window.WinMNGSettings'), 'file page');
+        const pageUrl = await evaluate('location.href');
+        await evaluate(`downloadFile('/tmp/forbidden-special-file');true`);
+        await until(() => evaluate('document.getElementById("messageModal").style.display==="flex" && document.getElementById("messageModalBody").textContent.includes("Permission denied for special file")'), 'failed download shows server error in dialog');
+        assert.equal(await evaluate('location.href'), pageUrl, 'download failures never navigate to a JSON page');
+        await key('Escape');
+        await evaluate(`downloadFile('/tmp/disappeared-after-check');true`);
+        await until(() => evaluate('document.getElementById("messageModal").style.display==="flex" && document.getElementById("messageModalBody").textContent.includes("File disappeared after download check")'), 'download that disappears after HEAD still reports dialog');
+        assert.equal(await evaluate('location.href'), pageUrl, 'late streamed-download failure leaves File Manager open');
+        await key('Escape');
+        await evaluate(`downloadFile('/tmp/known-device',false);true`);
+        await until(() => evaluate('document.getElementById("messageModal").style.display==="flex" && document.getElementById("messageModalBody").textContent.includes("Not a regular file")'), 'known device is rejected by the file dialog');
+        await key('Escape');
         await evaluate(`document.getElementById('current-path').focus();window.__opener=document.activeElement;renamePath(${JSON.stringify('/tmp/' + hostile)},${JSON.stringify(hostile)});true`);
         assert.equal(await evaluate('document.activeElement.id'), 'rename-input', 'rename focuses its input immediately');
         assert.equal(await evaluate('document.activeElement.value'), hostile, 'Unicode/quotes remain in rename value');
@@ -174,7 +196,7 @@ async function main() {
         await key('Escape');
         assert.equal(await evaluate('!!window.compromised'), false);
         assert.deepEqual(errors, [], errors.join('\n'));
-        console.log('File dialogs Chromium smoke passed: theme, 1365/390/320/280px, short viewport scroll, rename/action/properties/notice, safe UTF-8, focus/Tab/Escape and copy fallback.');
+        console.log('File dialogs Chromium smoke passed: failed and disappearing downloads stay in dialogs, theme, 1365/390/320/280px, short viewport scroll, rename/action/properties/notice, safe UTF-8, focus/Tab/Escape and copy fallback.');
     } finally {
         socket?.close();
         if (chrome && chrome.exitCode === null && chrome.signalCode === null) {

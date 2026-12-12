@@ -2,6 +2,143 @@
 
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
+## Ổ Linux, dialog lỗi file và Windows tự chuẩn bị build — 2026-12-12
+
+- `src/features/files/backend.rs`: chỉ hiện mount là thư mục có quyền đọc
+  và truy cập; bỏ bind mount dạng file của Docker. Danh sách file trả
+  `is_file` và nhận diện đúng target của symlink, giữ đường dẫn Unix.
+  `src/common/fs.rs` kiểm tra regular file trước/sau open, dùng O_NONBLOCK
+  trên Unix để đổi path thành FIFO không làm treo worker; editor và download
+  cùng dùng helper này, giữ hỗ trợ byte range và tải theo luồng.
+- `file_manager.html`: file đặc biệt, lỗi thư mục/editor/upload/tải file và
+  thao tác quản lý đều hiện trong dialog. Nút tải không điều hướng trang;
+  HEAD xác minh rồi giao attachment cho trình duyệt qua iframe sandbox,
+  tối đa 8 iframe có hạn sống. Lỗi GET sau HEAD vẫn hiện dialog. Không tải
+  toàn bộ file vào Blob; hủy request/dọn frame khi rời trang.
+- `build.bat`, `build-windows.ps1`: chỉ cần cài Rust/rustup thủ công, script
+  tự lấy Rust GNU và compiler LLVM-MinGW portable ghim phiên bản/SHA-256,
+  cache ngoài repository; không cài Visual Studio/MSVC/SDK hay đổi PATH hệ
+  thống. Giữ lựa chọn MSVC có sẵn. `build.yml` thêm job Windows với PATH
+  chỉ có Rust/công cụ Windows, build rồi kiểm tra runtime; bốn target
+  artifact musl/MSVC và static CRT hiện có vẫn được giữ.
+- `windows_agent.rs`: khi chuyển LocalSystem, giữ stdout/stderr/stdin
+  được redirect bằng cách duplicate handle từ parent trước runtime, để
+  log/readiness vẫn tới chương trình gọi. Không đổi thư mục dữ liệu.
+- Thêm regression Rust cho mount/special file/symlink, test client dialog
+  và native smoke với FIFO/socket/device/missing file. Fmt, Clippy
+  `-D warnings`, **132 test Rust** và **159 test Node** đạt. Script
+  PowerShell qua parse và kiểm tra luồng giả lập; runtime Windows sẽ do CI
+  xác nhận. Browser smoke vẫn bị môi trường Chromium treo khi mở HTTP
+  localhost, kể cả trang thử độc lập; không báo lượt browser này đạt.
+- Release Linux x64 GNU **10.604.480 byte** đã build/chạy; native file
+  smoke xác minh Docker file mount bị ẩn, 21 trường hợp special/missing/
+  directory trả lỗi nhanh, symlink thường và byte range vẫn dùng được.
+  Standalone smoke đạt. Chép bản mới ra `./winmng` ngoài Git và restart
+  cùng thư mục dữ liệu tạm tại `http://127.0.0.1:8767`; HTTP login/CSS/JS
+  200, hash process trùng release và dữ liệu tạm đã có không đổi.
+
+## Chống xung đột từng terminal, Remote vẫn dùng đồng thời — 2026-12-12
+
+- Làm rõ trong README: quyền input/resize/delete chỉ thuộc từng phiên
+  terminal; nhiều người vẫn mở các terminal riêng và làm việc cùng lúc.
+  Remote desktop giữ hai kết nối xem/điều khiển đồng thời khi Allow input
+  được bật, không thêm cơ chế lấy quyền độc quyền cho Remote.
+- `src/features/shell/shell.html`: đưa tab đang chọn vào khóa cache layout;
+  chuyển giữa hai terminal trong cùng viewport vẫn căn kích thước của
+  terminal được chọn. Viewer tiếp tục giữ grid của người điều khiển;
+  pinch zoom không tự resize PTY.
+- `tests/shell_viewport.test.cjs`, `tests/shell_ownership_smoke.cjs`: kiểm
+  tra chuyển tab, hai terminal cùng chạy lệnh và giữ grid riêng; takeover,
+  disconnect/delete của một terminal không ảnh hưởng terminal kia. Khóa
+  điều khiển của phiên này không thể xóa phiên khác.
+- `tests/native_remote_smoke.cjs`: hai phiên đăng nhập riêng đồng thời
+  nhận ảnh desktop X11 và gửi phím thật; đóng một phiên giải phóng nút
+  chuột của phiên đó, phiên còn lại vẫn nhận hình và điều khiển. Kiểm tra
+  trực tiếp và qua outbound relay đều đạt bằng release cục bộ; lượt
+  trực tiếp cuối chạy với binary có bản sửa layout terminal mới nhất.
+- Kiểm chứng: fmt, Clippy `-D warnings`, **128 test Rust**, **153 test
+  Node** đạt. Release Linux x64 GNU build thành công; terminal ownership,
+  native X11 và standalone smoke đạt với bản cuối, dùng dữ liệu tạm.
+- Chromium smoke chưa đạt: timeout ngay `Page.navigate` trước login.
+  Một trang HTTP localhost tối giản độc lập WinMNG cũng treo trước khi
+  gửi request, kể cả khi tắt extension/network nền/proxy; ghi nhận giới
+  hạn môi trường browser hiện tại, không coi đó là lượt UI test thành công.
+- Chép release **10.594.416 byte** ra `./winmng` ngoài Git và khởi động lại
+  `http://127.0.0.1:8767` bằng cùng thư mục dữ liệu tạm. HTTP login/CSS/JS
+  trả 200; hash binary đang chạy trùng release, file cấu hình/dữ liệu tạm
+  đã có được giữ nguyên. Chưa kiểm chứng runtime Windows/Android thật
+  hoặc CI đa target trong lượt này.
+
+## Script build nhanh cho Linux/Termux và Windows — 2026-12-12
+
+- Thêm `build.sh` và `build.bat`: build release với `--locked`, mặc định
+  dùng target của `rustc`, nhận một target tuỳ chọn và chép binary ra gốc
+  project. Gọi được từ thư mục khác; hỗ trợ `CARGO_TARGET_DIR`, giữ cache
+  Cargo cho lần sau, không tự chạy server hoặc thay đổi dữ liệu người dùng.
+- Bash thay binary qua file tạm rồi đổi tên để build lại được khi server
+  Unix đang chạy. Batch yêu cầu Windows MSVC, bật CRT tĩnh và báo lỗi nếu
+  build/copy thất bại; giữ đường dẫn có khoảng trắng và dấu `!`. README
+  bổ sung lệnh nhanh, điều kiện toolchain và phân biệt native với Linux musl.
+- Kiểm chứng cục bộ: Bash syntax/help/tham số sai đạt; gọi script thực từ
+  `/tmp` với `CARGO_TARGET_DIR` build release Linux x64 GNU thành công.
+  Standalone smoke đạt với binary mới; build lại dùng cache mất 0,24 giây
+  trong Cargo, thay binary khi server đang chạy và HTTP tiếp tục trả 200.
+- Bản mới đang chạy tại `http://127.0.0.1:8767` với home/`--root` tạm;
+  login/CSS trả 200 và hash process trùng `./winmng`. Không đổi dữ liệu thật.
+  Batch đã review, chưa chạy trên Windows; chưa chạy CI đa target hoặc
+  kiểm chứng runtime Termux/ARM64 trong lượt này.
+
+## Quyền Windows, terminal nhiều máy và Remote Desktop codec — 2026-12-12
+
+- `src/windows_agent.rs`, `src/main.rs`: Windows manager đang elevated
+  Administrator tự tìm token LocalSystem và thử handoff bằng tiến trình con
+  có giám sát; tài khoản thường giữ identity hiện tại. Giữ CLI, biến môi
+  trường, working directory và thư mục dữ liệu canonical ban đầu. Listener
+  báo readiness sau bind; timeout/lỗi quyền dọn tiến trình con thuộc lượt
+  này rồi fallback về Administrator. Không cài service/scheduled task và
+  không đổi nhánh Linux. Có test ghép tham số Windows.
+- `src/features/shell/`: cỡ chữ 8–32 px chỉnh trực tiếp trên Console và
+  lưu trong tùy chọn trình duyệt. Nhiều client chia sẻ cùng đầu ra PTY, nhưng
+  một client giữ quyền input/resize/delete; client khác xem read-only và có
+  thể Take/Release control. Ngắt kết nối giải phóng quyền; số viewer giới
+  hạn và API terminal polling cũ không thể chèn vào terminal mới. Handshake
+  quyền điều khiển đến trước output để viewer không có khoảng ghi khi nối.
+- `src/features/monitor/`: Remote có JPEG, Raw RGBA, H.264, H.265/HEVC và
+  AV1; capabilities dò encoder FFmpeg có sẵn ở máy host, trình duyệt dò
+  WebCodecs trước khi bật codec. Có chọn ưu tiên giải mã phần cứng/phần mềm.
+  Codec video dùng frame đầy đủ, bounded pipe/output queue và ACK sau decode;
+  kích thước lẻ hoặc lỗi decoder quay về JPEG. Raw giữ damage rectangle.
+  Không thêm dependency Rust; FFmpeg chỉ cần cho codec video.
+- Chuột PC: sửa press ngay tại điểm bắt đầu kéo, hỗ trợ trái/phải/giữa và
+  chords, giữ pointer capture ngoài canvas, nhả nút khi mất focus và giữ tọa
+  độ đúng sau zoom. Thêm browser smoke dùng API giả lập nên không inject input
+  vào desktop host.
+- Kiểm chứng cục bộ: fmt, Clippy `-D warnings`, **128 test Rust** và **151
+  test Node** đạt; FFmpeg encode thực tế H.264/H.265/AV1 đạt trên host Linux.
+  Release smoke standalone, Chromium desktop/mobile/Remote, terminal multi-
+  client ownership và backpressure đạt bằng binary mới; PC mouse Chromium
+  kiểm tra click/drag/chords/wheel/zoom. Full MSVC build và runtime Windows,
+  Android IME thực tế, cùng codec WebCodecs trên trình duyệt mục tiêu chưa
+  xác minh trong lượt này.
+- Bản release sau cùng và URL kiểm tra tạm sẽ được ghi sau khi hoàn tất
+  restart HTTP smoke; không sửa dữ liệu thật.
+
+## Sửa Remote sidebar, Telex PTY và pinch zoom terminal — 2026-12-11
+
+- `src/features/monitor/monitor.html`: tăng nút điều khiển thanh bên từ 32 lên
+  41,6 px (30%), giữ nguyên hai hàng phím shortcut. Chặn compatibility click
+  bị retarget vào nút vừa lộ ra sau khi mở tay nắm; chạm mới vẫn thao tác được.
+- `src/features/shell/shell.html`: pinch zoom native không còn làm terminal tự
+  đổi grid hoặc giữ scale mới; thanh phím và ô IME vẫn bám visual viewport,
+  còn bàn phím và xoay màn hình tiếp tục cập nhật vùng terminal.
+- `src/features/shell/backend.rs`: bật IUTF8 trên PTY Linux/Android để thao
+  tác thay thế Telex `ba → bá → bas → bash` và xoá emoji không để byte UTF-8
+  lỗi trong canonical input. Thêm regression đọc PTY thật.
+- Kiểm thử nguồn Chromium Remote và toàn bộ 150 test client đạt; test PTY
+  native đạt. Release Linux x64 musl 10.505.920 byte đã build, standalone
+  smoke và Chromium mobile/Remote smoke đều đạt. Binary mới đang chạy tại
+  `http://127.0.0.1:8767` bằng thư mục dữ liệu tạm; HTTP login trả 200.
+
 ## Yêu cầu xuyên suốt
 
 - Viết lại backend hoàn toàn bằng Rust, ưu tiên tốc độ và mức dùng RAM thấp.

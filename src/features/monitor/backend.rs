@@ -29,8 +29,11 @@ mod remote_gpu;
 #[cfg(not(windows))]
 #[path = "remote_linux.rs"]
 mod remote_linux;
+#[path = "remote_codec.rs"]
+mod remote_codec;
 const MAX_CAPTURE_PIXELS: u64 = 8_388_608;
 const MAX_JPEG_BYTES: usize = 24 * 1024 * 1024;
+const MAX_DESKTOP_PACKET: usize = MAX_CAPTURE_PIXELS as usize * 4 + 16;
 const MAX_TEXT_BYTES: usize = 4096;
 const FRAME_STALL_TIMEOUT: Duration = Duration::from_secs(30);
 static STOPPING: AtomicBool = AtomicBool::new(false);
@@ -169,6 +172,7 @@ struct CaptureConfig {
     environment: remote_linux::DesktopEnvironment,
     allow_input: bool,
     frame_ack: bool,
+    codec: String,
 }
 impl Default for CaptureConfig {
     fn default() -> Self {
@@ -183,6 +187,7 @@ impl Default for CaptureConfig {
             environment: remote_linux::DesktopEnvironment::default(),
             allow_input: false,
             frame_ack: false,
+            codec: "jpeg".into(),
         }
     }
 }
@@ -192,6 +197,11 @@ fn number(v: &Value) -> Option<f64> {
 }
 impl CaptureConfig {
     fn update(&mut self, v: &Value) {
+        if let Some(codec) = v.get("codec").and_then(Value::as_str)
+            && matches!(codec, "jpeg" | "raw" | "h264" | "h265" | "av1")
+        {
+            self.codec = codec.into();
+        }
         if let Some(ack) = v.get("frame_ack").and_then(Value::as_bool) {
             self.frame_ack = ack;
         }
@@ -215,7 +225,7 @@ impl CaptureConfig {
         }
     }
     fn json(&self) -> Value {
-        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"backend":self.backend,"session_id":self.session_id,"allow_input":self.allow_input,"frame_ack":self.frame_ack})
+        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"backend":self.backend,"session_id":self.session_id,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"codec":self.codec})
     }
 }
 fn capture_config(state: &RemoteState) -> CaptureConfig {
@@ -239,6 +249,7 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         backend: c.backend,
         allow_input: c.allow_input,
         frame_ack: false,
+        codec: "jpeg".into(),
     }
 }
 fn remember(state: &RemoteState, key: &str, cfg: &CaptureConfig) {
@@ -696,6 +707,7 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
                 Some(Ok(frame))=>{
                     if let Some((width,height))=frame.size
                         && send_socket(&mut socket,Message::Text(json!({"type":"desktop_size","width":width,"height":height}).to_string().into())).await.is_err(){break}
+                    if send_socket(&mut socket,Message::Text(frame.format.to_string().into())).await.is_err(){break}
                     if send_socket(&mut socket,Message::Binary(frame.packet.into())).await.is_err(){break}
                     if frame_ack { awaiting_frame=Some(Instant::now()); }
                     else { capture_ready.store(true,Ordering::Release); }
@@ -765,7 +777,7 @@ async fn proxy_socket(
     let max_message_size = if input_only {
         64 * 1024
     } else {
-        MAX_JPEG_BYTES + 16
+        MAX_DESKTOP_PACKET
     };
     let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(max_message_size))
@@ -846,7 +858,10 @@ fn capture_loop(
     capture_ready: Arc<AtomicBool>,
 ) {
     let mut capturer = None;
-    let mut current = (0usize, 0u64, 0u32);
+    let mut current = (0usize, 0u64, 0u32, 0u8, String::new());
+    let mut encoder: Option<remote_codec::Encoder> = None;
+    let mut encoder_size = (0, 0);
+    let stream_start = Instant::now();
     let mut previous = Vec::new();
     let mut last_full = Instant::now();
     let mut last_size = (0, 0);
@@ -856,9 +871,10 @@ fn capture_loop(
         }
         let cfg = config.borrow_and_update().clone();
         let tick = Instant::now();
-        let identity = (cfg.monitor, cfg.scale.to_bits(), cfg.fps);
+        let identity = (cfg.monitor, cfg.scale.to_bits(), cfg.fps, cfg.quality, cfg.codec.clone());
         if current != identity {
             capturer = None;
+            encoder = None;
             previous.clear();
             current = identity;
         }
@@ -901,16 +917,68 @@ fn capture_loop(
             }
             continue;
         }
+        // YUV420 encoders require even dimensions. Fractional scaling can
+        // legitimately produce an odd edge; keep the stream usable by
+        // falling back to the built-in JPEG damage path for that frame size.
+        if let Some(codec) = remote_codec::Codec::parse(&cfg.codec)
+            .filter(|_| width.is_multiple_of(2) && height.is_multiple_of(2))
+        {
+            if encoder_size != (width, height) {
+                encoder = None;
+                encoder_size = (width, height);
+            }
+            if encoder.is_none() {
+                match remote_codec::Encoder::new(codec, width, height, cfg.fps, cfg.quality) {
+                    Ok(value) => encoder = Some(value),
+                    Err(error) => { let _ = blocking_send(&tx, Err(error)); break; }
+                }
+            }
+            let video = encoder.as_mut().unwrap();
+            let packet = video.poll().and_then(|pending| {
+                if pending.is_some() { return Ok(pending); }
+                // Annex-B access units need the next AUD to delimit a frame.
+                // Continue feeding while no output is ready, including an
+                // unchanged desktop; stop feeding while awaiting browser ACK.
+                video.submit(pixels, stream_start.elapsed().as_micros() as u64)?;
+                video.poll()
+            });
+            match packet {
+                Ok(Some(frame)) => {
+                    let mut packet = Vec::with_capacity(16 + frame.data.len());
+                    for n in [0, 0, width, height] { packet.extend_from_slice(&(n as i32).to_le_bytes()); }
+                    packet.extend_from_slice(&frame.data);
+                    let format = json!({"type":"desktop_format","codec":codec.name(),"codec_string":frame.codec_string,"keyframe":frame.keyframe,"timestamp_us":frame.timestamp_us});
+                    let size = (last_size != (width, height)).then_some((width, height));
+                    capture_ready.store(false, Ordering::Release);
+                    match tx.try_send(Ok(DesktopFrame { packet, size, format })) {
+                        Ok(()) => last_size = (width, height),
+                        // Dropping an inter frame would break decoding. This
+                        // producer sends only after the previous ACK, so a
+                        // full queue indicates a failed transport invariant.
+                        Err(_) => break,
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => { let _ = blocking_send(&tx, Err(error)); break; }
+            }
+            if let Some(wait) = Duration::from_secs_f64(1. / cfg.fps as f64).checked_sub(tick.elapsed()) {
+                std::thread::sleep(wait);
+            }
+            continue;
+        }
         let force = previous.len() != pixels.len()
             || last_size != (width, height)
             || last_full.elapsed() >= Duration::from_secs(10);
         if let Some(rect) = damage_rect(pixels, &previous, width, height, force) {
-            let packet = encode_rect(pixels, width, rect, cfg.quality);
+            let wire_codec = if cfg.codec == "raw" { "raw" } else { "jpeg" };
+            let packet = if wire_codec == "raw" { encode_raw_rect(pixels, width, rect) }
+                else { encode_rect(pixels, width, rect, cfg.quality) };
             match packet {
                 Ok(packet) => {
                     let size = (last_size != (width, height)).then_some((width, height));
                     capture_ready.store(false, Ordering::Release);
-                    match tx.try_send(Ok(DesktopFrame { packet, size })) {
+                    let format = json!({"type":"desktop_format","codec":wire_codec});
+                    match tx.try_send(Ok(DesktopFrame { packet, size, format })) {
                         Ok(()) => {
                             last_size = (width, height);
                             previous.clear();
@@ -941,6 +1009,7 @@ fn capture_loop(
 struct DesktopFrame {
     packet: Vec<u8>,
     size: Option<(u32, u32)>,
+    format: Value,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Rect {
@@ -1027,6 +1096,26 @@ impl jpeg_encoder::ImageBuffer for BgraView<'_> {
     }
 }
 struct CappedJpeg<'a>(&'a mut Vec<u8>);
+fn encode_raw_rect(pixels: &[u8], stride: u32, r: Rect) -> Result<Vec<u8>, String> {
+    let row_bytes = stride as usize * 4;
+    if row_bytes == 0 || r.width == 0 || r.height == 0
+        || r.width as u64 * r.height as u64 > MAX_CAPTURE_PIXELS
+        || !pixels.len().is_multiple_of(row_bytes)
+        || r.x.checked_add(r.width).is_none_or(|end| end > stride)
+        || r.y.checked_add(r.height).is_none_or(|end| end as usize > pixels.len() / row_bytes)
+    { return Err("Invalid raw desktop rectangle".into()); }
+    let mut packet = Vec::with_capacity(16 + r.width as usize * r.height as usize * 4);
+    for n in [r.x, r.y, r.width, r.height] { packet.extend_from_slice(&(n as i32).to_le_bytes()); }
+    for y in r.y..r.y + r.height {
+        let start = y as usize * row_bytes + r.x as usize * 4;
+        let row = &pixels[start..start + r.width as usize * 4];
+        for bgra in row.as_chunks::<4>().0 {
+            // Capture alpha is platform dependent; desktop pixels are opaque.
+            packet.extend_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
+        }
+    }
+    Ok(packet)
+}
 impl std::io::Write for CappedJpeg<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if self.0.len().saturating_add(bytes.len()) > MAX_JPEG_BYTES {
@@ -1465,26 +1554,27 @@ async fn rdp_capabilities(
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
     let cfg = request_selection(&state.remote, &headers, &query);
-    #[cfg(not(windows))]
-    {
-        let value = tokio::task::spawn_blocking(move || {
-            let mut value = remote_linux::capabilities_in(&cfg.environment);
-            value["input_ws"] = json!(true);
-            value["frame_ack"] = json!(true);
-            value
-        })
-        .await
-        .map_err(|e| desktop_error(e.to_string()))?;
-        Ok(Json(value))
-    }
-    #[cfg(windows)]
-    {
-        let _ = cfg;
-        Ok(Json(
-            json!({"platform":"windows","capture":{"windows":true,"gpu":false},"input":{"windows":true},"clipboard":{"windows":true},"input_ws":true,"frame_ack":true}),
-        ))
-    }
+    let value = tokio::task::spawn_blocking(move || {
+        #[cfg(not(windows))]
+        let mut value = remote_linux::capabilities_in(&cfg.environment);
+        #[cfg(windows)]
+        let mut value = {
+            let _ = cfg;
+            json!({"platform":"windows","capture":{"windows":true,"gpu":false},"input":{"windows":true},"clipboard":{"windows":true}})
+        };
+        value["input_ws"] = json!(true);
+        value["frame_ack"] = json!(true);
+        let mut codecs = vec![
+            json!({"codec":"jpeg","encoder":"builtin","codec_string":"","hardware":false}),
+            json!({"codec":"raw","encoder":"builtin","codec_string":"","hardware":false}),
+        ];
+        codecs.extend(remote_codec::available().into_iter().map(|info| json!(info)));
+        value["codecs"] = json!(codecs);
+        value
+    }).await.map_err(|e| desktop_error(e.to_string()))?;
+    Ok(Json(value))
 }
+
 fn desktop_operation(state: &RemoteState) -> Result<OwnedSemaphorePermit, ApiError> {
     state
         .desktop_operations
@@ -2766,6 +2856,17 @@ mod tests {
         assert_eq!(&out[out.len() - 2..], &[0xff, 0xd9]);
     }
     #[test]
+    fn raw_frame_is_rgba_and_keeps_damage_coordinates() {
+        let pixels = [
+            1, 2, 3, 4, 5, 6, 7, 8,
+            9, 10, 11, 12, 13, 14, 15, 16,
+        ];
+        let out = encode_raw_rect(&pixels, 2, Rect { x: 1, y: 0, width: 1, height: 2 }).unwrap();
+        for (i, n) in [1i32, 0, 1, 2].iter().enumerate() { assert_eq!(&out[i * 4..i * 4 + 4], &n.to_le_bytes()); }
+        assert_eq!(&out[16..], &[7, 6, 5, 255, 15, 14, 13, 255]);
+        assert!(encode_raw_rect(&pixels, 2, Rect { x: 2, y: 0, width: 1, height: 1 }).is_err());
+    }
+    #[test]
     fn capture_config_bounds_and_session() {
         let mut c = CaptureConfig::default();
         c.update(&json!({"fps":1000,"quality":"2","scale":0,"monitor":-8,"session_id":42}));
@@ -2776,6 +2877,10 @@ mod tests {
         assert_eq!(c.session_id, Some(42));
         c.update(&json!({"session_id":null}));
         assert_eq!(c.session_id, None);
+        c.update(&json!({"codec":"av1"}));
+        assert_eq!(c.codec, "av1");
+        c.update(&json!({"codec":"../invalid"}));
+        assert_eq!(c.codec, "av1");
     }
     #[test]
     fn socket_actions_keep_the_connection_destination_and_pointer_type() {

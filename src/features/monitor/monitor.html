@@ -169,16 +169,17 @@ window.WinMNGSettings?.registerTranslations({
 
     #floating-toolbar button {
         flex: 0 0 auto;
-        width: 32px;
-        height: 32px;
+        width: 41.6px;
+        height: 41.6px;
         padding: 2px;
         border: 1px solid var(--card-border);
         border-radius: 4px;
         background: color-mix(in srgb, var(--bg-color) 72%, transparent);
         color: var(--text-color);
         cursor: pointer;
-        font: 600 14px/1 system-ui, sans-serif;
+        font: 600 18.2px/1 system-ui, sans-serif;
         touch-action: manipulation;
+        -webkit-tap-highlight-color: transparent;
     }
 
     #floating-toolbar button[aria-expanded="true"] { background: var(--primary); color: #fff; }
@@ -189,8 +190,30 @@ window.WinMNGSettings?.registerTranslations({
         color: #fff;
         box-shadow: inset 0 2px 4px #0008;
     }
-    #view-controls-btn { font-size: 11px !important; }
-    #zoom-badge { display: block; font-size: 9px; line-height: 10px; }
+    /* Opening the dock can produce a delayed Android compatibility click at
+       the old handle coordinates. The event is ignored in JS, but Chromium
+       may still paint :active on the newly exposed button for one frame. */
+    #remote-toolbar-dock.toolbar-open-suppress #floating-toolbar button:active {
+        transform: none !important;
+        box-shadow: none !important;
+        transition: none !important;
+        background: color-mix(in srgb, var(--bg-color) 72%, transparent) !important;
+        color: var(--text-color) !important;
+    }
+    /* Do not let a delayed compatibility pointer paint a button as pressed.
+       The capture listener removes this class on the next real pointerdown,
+       so a deliberate tap immediately after opening still works. */
+    #remote-toolbar-dock.toolbar-open-suppress #floating-toolbar button[aria-pressed="true"]:active {
+        background: #bd3348 !important;
+        border-color: #ff8b9b !important;
+        color: #fff !important;
+    }
+    #remote-toolbar-dock.toolbar-open-suppress #floating-toolbar button[aria-expanded="true"]:active {
+        background: var(--primary) !important;
+        color: #fff !important;
+    }
+    #view-controls-btn { font-size: 14.3px !important; }
+    #zoom-badge { display: block; font-size: 11.7px; line-height: 13px; }
     #remote-view-controls {
         position: absolute;
         top: 12px;
@@ -402,6 +425,20 @@ window.WinMNGSettings?.registerTranslations({
                         <input id="setting-audio" type="checkbox" onchange="toggleAudio()">
                     </label>
                     <p id="rdp-settings-status" class="rdp-status" role="status" aria-live="polite"></p>
+                    <div class="rdp-setting">
+                        <label for="setting-codec" class="rdp-label">Encoding / Mã hoá</label>
+                        <select id="setting-codec" class="rdp-field" onchange="updateDesktopCodec()">
+                            <option value="jpeg">JPEG</option><option value="raw">Raw (RGBA)</option>
+                            <option value="h264" disabled>H.264</option><option value="h265" disabled>H.265 / HEVC</option><option value="av1" disabled>AV1</option>
+                        </select>
+                    </div>
+                    <div class="rdp-setting">
+                        <label for="setting-decoder" class="rdp-label">Decoding / Giải mã</label>
+                        <select id="setting-decoder" class="rdp-field" onchange="updateDesktopCodec()">
+                            <option value="no-preference">Auto</option><option value="prefer-hardware">Hardware / Phần cứng</option><option value="prefer-software">Software / Phần mềm</option>
+                        </select>
+                        <small id="rdp-codec-status" class="rdp-help" role="status" aria-live="polite"></small>
+                    </div>
                     <div class="rdp-setting">
                         <label for="setting-monitor" class="rdp-label" data-i18n="Monitor">Monitor</label>
                         <select id="setting-monitor" class="rdp-field" onchange="updateRDPConfig()"><option value="1">Display 1</option></select>
@@ -670,6 +707,20 @@ window.WinMNGSettings?.registerTranslations({
         }
     }
     let toolbarGesture = null, toolbarPointerActivation = -Infinity;
+    remoteToolbarDock.addEventListener('pointerdown', () => {
+        // A new gesture may use an exposed control immediately after opening.
+        toolbarPointerActivation = -Infinity;
+        remoteToolbarDock.classList.remove('toolbar-open-suppress');
+    }, true);
+    remoteToolbarDock.addEventListener('click', event => {
+        // Expanding moves the grip away from the release point. Android may
+        // retarget its compatibility click to a newly exposed toolbar button.
+        // Capture it before the button's own action or keyboard toggle runs.
+        if (event.detail > 0 && Date.now() - toolbarPointerActivation < 750) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+    }, true);
     remoteToolbarHandle.addEventListener('pointerdown', event => {
         if (event.button !== 0 || event.isPrimary === false) return;
         event.preventDefault();
@@ -696,9 +747,14 @@ window.WinMNGSettings?.registerTranslations({
         const moved = toolbarGesture.moved;
         toolbarGesture = null;
         remoteToolbarDock.classList.remove('dragging');
+        const wasCollapsed = remoteToolbarState.collapsed;
         if (!cancelled && !moved) remoteToolbarState.collapsed = !remoteToolbarState.collapsed;
         if (remoteToolbarHandle.hasPointerCapture?.(event.pointerId)) remoteToolbarHandle.releasePointerCapture(event.pointerId);
         toolbarPointerActivation = Date.now();
+        if (!cancelled && !moved && wasCollapsed && !remoteToolbarState.collapsed) {
+            remoteToolbarDock.classList.add('toolbar-open-suppress');
+            setTimeout(() => remoteToolbarDock.classList.remove('toolbar-open-suppress'), 750);
+        }
         if (remoteToolbarState.collapsed) { viewControls.hidden = true; viewControlsButton.setAttribute('aria-expanded', 'false'); }
         positionRemoteToolbar(); saveRemoteToolbar();
     }
@@ -831,6 +887,8 @@ window.WinMNGSettings?.registerTranslations({
         const sel = document.getElementById('setting-monitor');
         const opt = sel.options[sel.selectedIndex];
         const cfg = {
+            codec: document.getElementById('setting-codec').value,
+            decoder: document.getElementById('setting-decoder').value,
             fps: document.getElementById('setting-fps').value,
             scale: document.getElementById('setting-scale').value,
             quality: document.getElementById('setting-quality').value,
@@ -842,11 +900,45 @@ window.WinMNGSettings?.registerTranslations({
         };
         localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(cfg));
     }
+    async function updateDesktopCodec() {
+        saveRDPConfig();
+        await startWebSocketRDP(getCurrentCfg());
+    }
+    async function loadDesktopCodecOptions() {
+        const select = document.getElementById('setting-codec');
+        const status = document.getElementById('rdp-codec-status');
+        const choices = new Map([...select.options].map(option => [option.value, option]));
+        try {
+            const capability = await remoteJson('/api/rdp/capabilities');
+            const supported = new Map((capability.codecs || []).map(item => [item.codec, item]));
+            for (const codec of ['h264', 'h265', 'av1']) {
+                const option = choices.get(codec), info = supported.get(codec);
+                option.disabled = !info || !('VideoDecoder' in window) || !VideoDecoder.isConfigSupported;
+                option.title = !info ? 'Server encoder (FFmpeg) is unavailable'
+                    : option.disabled ? 'WebCodecs decoder is not available in this browser'
+                        : `Server encoder: ${info.encoder}`;
+                if (info && !option.disabled) {
+                    try {
+                        const decoded = await VideoDecoder.isConfigSupported({ codec: info.codec_string, codedWidth: 1280, codedHeight: 720, hardwareAcceleration: document.getElementById('setting-decoder').value });
+                        option.disabled = !decoded.supported;
+                        if (!decoded.supported) option.title = 'This browser does not support decoding this profile';
+                    } catch (_) { option.disabled = true; option.title = 'This browser cannot decode this profile'; }
+                }
+            }
+            if (choices.get(select.value)?.disabled) select.value = 'jpeg';
+            status.textContent = supported.size > 2
+                ? 'Compressed video uses FFmpeg on the host and WebCodecs in this browser; raw uses more bandwidth.'
+                : 'JPEG and raw are built in. H.264, H.265 and AV1 require matching FFmpeg encoders and browser WebCodecs support.';
+        } catch (error) { status.textContent = error.message; }
+        if (choices.get(select.value)?.disabled) select.value = 'jpeg';
+    }
     function loadRDPConfig() {
         try {
             const saved = localStorage.getItem(RDP_STORAGE_KEY);
             if (!saved) return;
             const cfg = JSON.parse(saved);
+            if (['jpeg', 'raw', 'h264', 'h265', 'av1'].includes(cfg.codec)) document.getElementById('setting-codec').value = cfg.codec;
+            if (['no-preference', 'prefer-hardware', 'prefer-software'].includes(cfg.decoder)) document.getElementById('setting-decoder').value = cfg.decoder;
             if (cfg.fps) { document.getElementById('setting-fps').value = cfg.fps; document.getElementById('val-fps').innerText = cfg.fps; }
             if (cfg.scale) { document.getElementById('setting-scale').value = cfg.scale; document.getElementById('val-scale').innerText = cfg.scale; }
             if (cfg.quality) { document.getElementById('setting-quality').value = cfg.quality; document.getElementById('val-quality').innerText = cfg.quality; }
@@ -862,6 +954,8 @@ window.WinMNGSettings?.registerTranslations({
         const sessionId = opt && opt.dataset.sessionId !== '' ? parseInt(opt.dataset.sessionId) : null;
         const monitorIdx = opt ? parseInt(opt.dataset.monitorIdx || '1') : 1;
         return {
+            codec: document.getElementById('setting-codec').value,
+            decoder: document.getElementById('setting-decoder').value,
             fps: parseInt(document.getElementById('setting-fps').value),
             scale: parseInt(document.getElementById('setting-scale').value) / 100,
             quality: parseInt(document.getElementById('setting-quality').value),
@@ -914,9 +1008,18 @@ window.WinMNGSettings?.registerTranslations({
         connection.binaryType = 'arraybuffer';
         let acknowledgeFrames = false;
         let recoverFrame = false;
-        const renderer = createDesktopFrameRenderer(canvas, ctx,
+        const renderer = createDesktopFrameRenderer(canvas, ctx, cfg.decoder || 'no-preference',
             () => switchToken === rdpSwitchToken,
-            () => { if (switchToken === rdpSwitchToken) { recoverFrame = true; connection.close(1000, 'Request a fresh desktop frame'); } },
+            failedCodec => {
+                if (switchToken !== rdpSwitchToken) return;
+                recoverFrame = true;
+                if (['h264', 'h265', 'av1'].includes(failedCodec)) {
+                    document.getElementById('setting-codec').value = 'jpeg';
+                    saveRDPConfig();
+                    document.getElementById('rdp-codec-status').textContent = 'Video decoding failed; switched to JPEG.';
+                }
+                connection.close(1000, 'Request a fresh desktop frame');
+            },
             () => {
                 if (acknowledgeFrames && connection.readyState === 1 && switchToken === rdpSwitchToken)
                     connection.send(JSON.stringify({ type: 'frame_ack' }));
@@ -993,10 +1096,19 @@ window.WinMNGSettings?.registerTranslations({
         };
     }
 
-    function createDesktopFrameRenderer(target, context, isCurrent, onFailure, onRendered = () => {}) {
+    function createDesktopFrameRenderer(target, context, decoderPreference, isCurrent, onFailure, onRendered = () => {}) {
+        // Keep the original helper signature for existing embedded clients
+        // and browser regression fixtures: (target, ctx, isCurrent, fail, ack).
+        if (typeof decoderPreference === 'function') {
+            onRendered = onFailure || (() => {});
+            onFailure = isCurrent;
+            isCurrent = decoderPreference;
+            decoderPreference = 'no-preference';
+        }
         let queue = [], queuedBytes = 0, decoding = false, stopped = false, sized = false;
         let activeImage = null, activeUrl = null, decodeTimer = null;
         let wireWidth = 0, wireHeight = 0;
+        let frameFormat = { codec: 'jpeg' }, streamCodec = 'jpeg', videoDecoder = null, videoConfigKey = '';
         const validSize = (w, h) => Number.isInteger(w) && Number.isInteger(h)
             && w > 0 && h > 0 && w <= 65535 && h <= 65535 && w * h <= 8388608;
         function stop() {
@@ -1007,11 +1119,12 @@ window.WinMNGSettings?.registerTranslations({
             if (activeImage) { activeImage.onload = null; activeImage.onerror = null; activeImage.src = ''; }
             if (activeUrl) URL.revokeObjectURL(activeUrl);
             activeImage = activeUrl = null;
+            if (videoDecoder) { try { videoDecoder.close(); } catch (_) {} videoDecoder = null; videoConfigKey = ''; }
         }
         function fail() {
             if (stopped) return;
             stop();
-            onFailure();
+            onFailure(streamCodec);
         }
         function drain() {
             if (decoding || stopped || !isCurrent()) return;
@@ -1064,17 +1177,63 @@ window.WinMNGSettings?.registerTranslations({
                     document.getElementById('loading-txt').style.display = '';
                     stop(); return;
                 }
+                if (meta.type === 'desktop_format') {
+                    if (meta.codec !== 'raw' && meta.codec !== 'jpeg' && !['h264', 'h265', 'av1'].includes(meta.codec)) { fail(); return; }
+                    if (meta.codec === 'h264' || meta.codec === 'h265' || meta.codec === 'av1') {
+                        if (typeof meta.codec_string !== 'string' || meta.codec_string.length > 64 || !Number.isSafeInteger(meta.timestamp_us) || meta.timestamp_us < 0) { fail(); return; }
+                    }
+                    const nextKey = `${meta.codec}:${meta.codec_string || ''}:${wireWidth}x${wireHeight}`;
+                    if (videoDecoder && nextKey !== videoConfigKey) { try { videoDecoder.close(); } catch (_) {} videoDecoder = null; videoConfigKey = ''; }
+                    frameFormat = meta;
+                    streamCodec = meta.codec;
+                    return;
+                }
                 if (meta.type !== 'desktop_size') return;
                 if (!validSize(meta.width, meta.height)) { fail(); return; }
                 wireWidth = meta.width; wireHeight = meta.height;
                 queue.push({ size: true, width: meta.width, height: meta.height });
             } else {
-                if (!(data instanceof ArrayBuffer) || data.byteLength < 18 || data.byteLength > 25165840) { fail(); return; }
+                if (!(data instanceof ArrayBuffer) || data.byteLength < 17 || data.byteLength > 33554448) { fail(); return; }
                 const view = new DataView(data);
                 const x = view.getInt32(0, true), y = view.getInt32(4, true);
                 const width = view.getInt32(8, true), height = view.getInt32(12, true);
                 if (x < 0 || y < 0 || !validSize(width, height)) { fail(); return; }
                 if (!wireWidth && !x && !y) { wireWidth = width; wireHeight = height; }
+                if (frameFormat.codec === 'raw') {
+                    if (data.byteLength !== 16 + width * height * 4 || x + width > wireWidth || y + height > wireHeight) { fail(); return; }
+                    try {
+                        if (target.width !== wireWidth || target.height !== wireHeight) { target.width = wireWidth; target.height = wireHeight; sized = true; }
+                        context.putImageData(new ImageData(new Uint8ClampedArray(data.slice(16)), width, height), x, y);
+                        frameFormat = { codec: 'jpeg' };
+                        onRendered();
+                    } catch (_) { fail(); }
+                    return;
+                }
+                if (['h264', 'h265', 'av1'].includes(frameFormat.codec)) {
+                    if (!wireWidth || !wireHeight || x !== 0 || y !== 0 || width !== wireWidth || height !== wireHeight || !('VideoDecoder' in window)) { fail(); return; }
+                    try {
+                        if (!videoDecoder) {
+                            videoDecoder = new VideoDecoder({
+                                output(frame) {
+                                    clearTimeout(decodeTimer); decodeTimer = null;
+                                    if (stopped || !isCurrent()) { frame.close(); return; }
+                                    try { context.drawImage(frame, 0, 0, wireWidth, wireHeight); }
+                                    catch (_) { frame.close(); fail(); return; }
+                                    frame.close(); queuedBytes = 0; decoding = false; onRendered(); drain();
+                                },
+                                error() { fail(); }
+                            });
+                            videoDecoder.configure({ codec: frameFormat.codec_string, codedWidth: wireWidth, codedHeight: wireHeight, hardwareAcceleration: decoderPreference });
+                            videoConfigKey = `${frameFormat.codec}:${frameFormat.codec_string}:${wireWidth}x${wireHeight}`;
+                        }
+                        if (videoDecoder.decodeQueueSize >= 2 || (videoDecoder.decodeQueueSize === 0 && frameFormat.keyframe !== true && !decoding)) { fail(); return; }
+                        decoding = true; queuedBytes += data.byteLength;
+                        decodeTimer = setTimeout(fail, 5000);
+                        videoDecoder.decode(new EncodedVideoChunk({ type: frameFormat.keyframe ? 'key' : 'delta', timestamp: frameFormat.timestamp_us || 0, data: data.slice(16) }));
+                        frameFormat = { codec: 'jpeg' };
+                    } catch (_) { fail(); }
+                    return;
+                }
                 // A full frame supersedes every older delta. Legacy peers may
                 // still run ahead of decoding; discard their obsolete backlog
                 // only at this safe boundary, keeping the newest full image.
@@ -1131,7 +1290,7 @@ window.WinMNGSettings?.registerTranslations({
         document.getElementById('setting-audio').checked = audioActive;
     }
 
-    let isMouseDown = false, lastX = 0, lastY = 0, dragDistance = 0, clickTimeout = null, lastMoveTime = 0;
+    let lastX = 0, lastY = 0, lastMoveTime = 0;
     function getMonitorIdx() { return getCurrentCfg().monitor; }
     let desktopInputSocket = null, desktopSocketTarget = null, nextDesktopInputId = 0;
     const desktopInputAcks = new Map();
@@ -1271,11 +1430,11 @@ window.WinMNGSettings?.registerTranslations({
                 return;
             }
         }
-        // Reserve two queue slots for releasing accepted mouse buttons. Move
+        // Reserve three queue slots for releasing accepted mouse buttons. Move
         // and scroll traffic coalesces above; click floods remain bounded.
         if (action !== 'mouseup' && pointerQueue.length >= 30) return;
         if (action === 'mousedown') {
-            if (pointerButtons.has(button) || pointerButtons.size >= 2) return;
+            if (pointerButtons.has(button) || pointerButtons.size >= 3) return;
             pointerButtons.set(button, { monitor: config.monitor, session_id: config.session_id });
         } else if (action === 'mouseup') {
             pointerButtons.delete(button);
@@ -1305,53 +1464,70 @@ window.WinMNGSettings?.registerTranslations({
         return { x_percent: Math.max(0, Math.min(1, (cX - rect.left) / Math.max(1, rect.width))), y_percent: Math.max(0, Math.min(1, (cY - rect.top) / Math.max(1, rect.height))), button: button === 2 ? 'right' : button === 1 ? 'middle' : 'left' };
     }
 
-    let mouseButton = 0;
-    function nativeCoords(event) {
-        const coords = getCoords(event.clientX, event.clientY, isMouseDown ? mouseButton : event.button);
+    const nativeButtons = new Map();
+    const nativeButtonMasks = [[0, 1], [2, 2], [1, 4]];
+    let nativePointerId = null;
+    function nativeCoords(event, button = nativeButtons.keys().next().value ?? event.button) {
+        lastX = event.clientX; lastY = event.clientY;
+        const coords = getCoords(lastX, lastY, button);
         desktopTouch.sync(coords);
         remoteCursor.style.visibility = 'hidden';
         return coords;
     }
+    function syncNativeButtons(event) {
+        // Pointer Events reports chorded presses/releases as pointermove, not
+        // another pointerdown/up. Reconcile the mask to retain every button.
+        for (const [button, mask] of nativeButtonMasks) {
+            const down = !!(event.buttons & mask);
+            if (down === nativeButtons.has(button)) continue;
+            flushNativeMove();
+            const coords = nativeCoords(event, button);
+            if (down) nativeButtons.set(button, event.pointerType);
+            else nativeButtons.delete(button);
+            sendAction(down ? 'mousedown' : 'mouseup', coords, event.pointerType);
+        }
+    }
 
     img.addEventListener('pointerdown', e => {
-        if (!e.isPrimary || e.pointerType === 'touch') return;
+        if (!e.isPrimary || e.pointerType === 'touch' || ![0, 1, 2].includes(e.button)) return;
+        if (nativePointerId !== null && nativePointerId !== e.pointerId) return;
         flushNativeMove();
-        e.preventDefault(); img.setPointerCapture(e.pointerId); isMouseDown = true;
-        mouseButton = e.button;
-        dragDistance = 0; lastX = e.clientX; lastY = e.clientY;
-        nativeCoords(e);
-        clickTimeout = setTimeout(() => { if (isMouseDown) { sendAction('mousedown', getCoords(lastX, lastY, mouseButton), e.pointerType); clickTimeout = null; } }, 150);
+        e.preventDefault(); img.setPointerCapture(e.pointerId);
+        nativePointerId = e.pointerId;
+        // Send the original press immediately. Delaying it until movement
+        // would start a remote drag at its destination and lose selections.
+        syncNativeButtons(e);
     });
 
     img.addEventListener('pointermove', e => {
         if (!e.isPrimary) return;
         if (e.pointerType === 'touch') return;
-        if (e.pointerType === 'mouse' && !isMouseDown) {
+        if (nativePointerId === e.pointerId) syncNativeButtons(e);
+        if (e.pointerType === 'mouse' && !nativeButtons.size) {
             queueNativeMove(nativeCoords(e), e.pointerType, 30);
             return;
         }
-        if (!isMouseDown) return;
-        const dx = e.clientX - lastX, dy = e.clientY - lastY;
-        dragDistance += Math.sqrt(dx * dx + dy * dy);
-        lastX = e.clientX; lastY = e.clientY;
-        if (clickTimeout && dragDistance > 10) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('mousedown', nativeCoords(e), e.pointerType); }
-        if (clickTimeout === null) queueNativeMove(nativeCoords(e), e.pointerType, 24);
+        if (nativePointerId !== e.pointerId || !nativeButtons.size) return;
+        queueNativeMove(nativeCoords(e), e.pointerType, 24);
     });
 
     img.addEventListener('pointerup', e => {
-        if (!e.isPrimary || e.pointerType === 'touch' || !isMouseDown) return;
-        const coords = nativeCoords(e);
+        if (!e.isPrimary || e.pointerType === 'touch' || nativePointerId !== e.pointerId) return;
         cancelNativeMove();
-        isMouseDown = false; img.releasePointerCapture(e.pointerId);
-        if (clickTimeout) { clearTimeout(clickTimeout); clickTimeout = null; sendAction('click', coords, e.pointerType); }
-        else sendAction('mouseup', coords, e.pointerType);
+        syncNativeButtons(e);
+        if (!nativeButtons.size) {
+            nativePointerId = null;
+            if (img.hasPointerCapture?.(e.pointerId)) img.releasePointerCapture(e.pointerId);
+        }
     });
 
     function releaseNativePointer() {
         flushNativeMove();
-        if (!isMouseDown) return; isMouseDown = false;
-        if (clickTimeout) { clearTimeout(clickTimeout); clickTimeout = null; }
-        else sendAction('mouseup', getCoords(lastX, lastY, mouseButton));
+        for (const [button, pointerType] of nativeButtons) sendAction('mouseup', getCoords(lastX, lastY, button), pointerType);
+        nativeButtons.clear();
+        const pointerId = nativePointerId;
+        nativePointerId = null;
+        if (pointerId !== null && img.hasPointerCapture?.(pointerId)) img.releasePointerCapture(pointerId);
     }
     img.addEventListener('pointercancel', e => {
         if (e.pointerType !== 'touch') releaseNativePointer();
@@ -1563,6 +1739,8 @@ window.WinMNGSettings?.registerTranslations({
             const rect = remoteViewport.getBoundingClientRect();
             setZoom(zoomLevel * Math.exp(-delta * 0.002), { x: event.clientX - rect.left, y: event.clientY - rect.top });
         } else {
+            flushNativeMove();
+            sendAction('mousemove', nativeCoords(event), 'mouse');
             wheelRemainder += delta;
             const notches = Math.trunc(wheelRemainder / 40);
             if (notches) {
@@ -2122,7 +2300,7 @@ window.WinMNGSettings?.registerTranslations({
 
     loadRDPConfig();
     applyRemoteControls(remoteControls);
-    loadRemoteControls(true).catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; }).then(() => populateMonitorList()).then(() => startWebSocketRDP(getCurrentCfg())).catch(error => console.error(error));
+    loadDesktopCodecOptions().finally(() => loadRemoteControls(true).catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; }).then(() => populateMonitorList()).then(() => startWebSocketRDP(getCurrentCfg()))).catch(error => console.error(error));
     window.addEventListener('pagehide', () => {
         leavingRemote = true;
         rdpRunning = false;

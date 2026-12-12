@@ -139,7 +139,7 @@ async function main() {
         assert.ok(boxes.keys.height >= 64 && boxes.keys.height <= 74, 'the two shortcut rows use their original compact size');
         assert.equal(boxes.up.x, boxes.down.x, 'Up stays directly above Down');
         assert.ok(boxes.up.y < boxes.down.y);
-        assert.ok(boxes.tool.width >= 28 && boxes.tool.width <= 36 && boxes.tool.height >= 28 && boxes.tool.height <= 36, 'sidebar buttons stay compact');
+        assert.ok(Math.abs(boxes.tool.width - 41.6) < 0.1 && Math.abs(boxes.tool.height - 41.6) < 0.1, 'sidebar buttons are 30% larger than their original 32px size');
         assert.equal(await evaluate('document.querySelectorAll("#floating-toolbar > button").length'), 5, 'sidebar has exactly Settings, Keyboard, Zoom, Fullscreen and shortcut toggle');
         assert.ok(boxes.side.x <= 1 || boxes.side.right >= 389, 'sidebar attaches flush to a screen edge');
         assert.ok(boxes.toolbar.height > boxes.toolbar.width, 'five controls form a vertical sidebar');
@@ -179,6 +179,17 @@ async function main() {
             renderer.push(JSON.stringify({error:'Capture unavailable for keyboard regression'}));
             renderer.stop();
         })()`);
+        const rawFrame = await evaluate(`(() => {
+            const target=document.createElement('canvas'),context=target.getContext('2d');let acks=0,failed=false;
+            const renderer=createDesktopFrameRenderer(target,context,'no-preference',()=>true,()=>{failed=true},()=>acks++);
+            renderer.push(JSON.stringify({type:'desktop_size',width:2,height:1}));
+            renderer.push(JSON.stringify({type:'desktop_format',codec:'raw'}));
+            const packet=new ArrayBuffer(24),view=new DataView(packet);
+            [0,0,2,1].forEach((n,i)=>view.setInt32(i*4,n,true));
+            new Uint8Array(packet,16).set([3,2,1,255,6,5,4,255]);renderer.push(packet);
+            const result={pixels:[...context.getImageData(0,0,2,1).data],acks,failed};renderer.stop();return result;
+        })()`);
+        assert.deepEqual(rawFrame, { pixels: [3,2,1,255,6,5,4,255], acks: 1, failed: false }, 'raw RGBA frame reaches the canvas and ACK follows rendering');
         assert.equal(await evaluate('document.activeElement===hiddenInput && remoteKeyboard.isOpen()'), true, 'capture failure preserves the requested IME and its input focus');
         await evaluate('canvas.width=1600;canvas.height=900;setZoom(1);document.getElementById("loading-txt").style.display="none";true'); await settle();
         if (process.env.REMOTE_SCREENSHOT) { const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(process.env.REMOTE_SCREENSHOT,Buffer.from(shot.data,'base64')); }
@@ -234,6 +245,26 @@ async function main() {
         assert.ok(boxes.handle.x<=1, 'collapsed grip can move back to the left edge');
         await tap('#remote-toolbar-handle');
         assert.equal(await evaluate('document.getElementById("floating-toolbar").getClientRects().length>0'), true, 'same grip reopens controls without another tab');
+        // Real touch release changes the layout beneath the collapsed grip.
+        // Chromium targets the grip's compatibility click; Android versions
+        // that hit-test it again can target the newly exposed Zoom button.
+        // Exercise both paths, then prove a fresh touch can use Zoom at once.
+        for (const side of ['left', 'right']) {
+            await evaluate(`remoteToolbarState.side=${JSON.stringify(side)};remoteToolbarState.position=0.5;remoteToolbarState.collapsed=true;positionRemoteToolbar();true`);
+            await settle();
+            const oldGrip = await evaluate(`(() => {const r=remoteToolbarHandle.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+            const beforeOpen = await evaluate('({keyboard:remoteKeyboard.isOpen(),keys:remoteKeybar.hidden,zoom:viewControls.hidden,settings:document.getElementById("rdp-settings-modal").style.display,fullscreen:!!document.fullscreenElement})');
+            await tap('#remote-toolbar-handle');
+            assert.equal(await evaluate('remoteToolbarState.collapsed'), false, 'trusted touch opens the '+side+' sidebar once');
+            assert.equal(await evaluate('remoteToolbarDock.classList.contains("toolbar-open-suppress")'), true, 'opening suppresses the delayed button press paint');
+            const retargeted = await evaluate(`(() => {const button=document.elementFromPoint(${oldGrip.x},${oldGrip.y}).closest('button');button.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1,clientX:${oldGrip.x},clientY:${oldGrip.y}}));return button.id;})()`);
+            assert.equal(retargeted, 'view-controls-btn', 'opening puts a control beneath the previous grip on the '+side);
+            assert.deepEqual(await evaluate('({keyboard:remoteKeyboard.isOpen(),keys:remoteKeybar.hidden,zoom:viewControls.hidden,settings:document.getElementById("rdp-settings-modal").style.display,fullscreen:!!document.fullscreenElement})'), beforeOpen, 'opening never activates the newly exposed control');
+            await tap('#view-controls-btn');
+            assert.equal(await evaluate('remoteToolbarDock.classList.contains("toolbar-open-suppress")'), false, 'a fresh control tap restores normal button feedback');
+            assert.equal(await evaluate('viewControls.hidden'), false, 'a fresh touch may use the sidebar immediately');
+            await tap('#view-controls-btn');
+        }
         await evaluate('__testViewport.resize(390,500);true'); await settle();
         // All remote dialogs follow the common theme, contain focus and fit a short visual viewport.
         await evaluate('toggleSettingsModalRDP();true'); await settle();

@@ -354,6 +354,40 @@ async function main() {
             console.error('Terminal diagnostics:', terminalDiagnostics);
             throw error;
         }
+        // Telex can commit each intermediate word without composition events.
+        // Verify bytes read by both Bash/readline and the kernel's canonical
+        // line editor; Unicode-only mocks cannot detect partial UTF-8 erasure.
+        async function telexWord(prefix = '', suffix = '') {
+            for (const word of ['ba', 'bá', 'bas', 'bash']) {
+                await evaluate(`(() => {
+                    const input=activeTerminal().inputBridge.input;
+                    input.value=${JSON.stringify(prefix)}+${JSON.stringify(word)};
+                    input.dispatchEvent(new InputEvent('input',{inputType:'insertReplacementText',bubbles:true}));
+                })()`);
+                await pause(40);
+            }
+            await evaluate(`(() => {
+                const input=activeTerminal().inputBridge.input;
+                input.value+=${JSON.stringify(suffix)};
+                input.dispatchEvent(new InputEvent('input',{inputType:'insertText',bubbles:true}));
+                input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+                input.dispatchEvent(new InputEvent('beforeinput',{inputType:'insertLineBreak',bubbles:true,cancelable:true}));
+                input.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',bubbles:true}));
+            })()`);
+        }
+        const telexReadline = path.join(temporary, 'telex-readline.txt');
+        await telexWord("printf '%s' '", `' > '${telexReadline}'`);
+        await until(async () => (await fs.readFile(telexReadline)).equals(Buffer.from('bash')), 'Telex replacements reach Bash as exact UTF-8');
+        if (process.platform === 'linux') {
+            const canonicalFile = path.join(temporary, 'telex-canonical.txt');
+            const canonicalScript = path.join(temporary, 'telex-read.sh');
+            await fs.writeFile(canonicalScript, `stty icanon -echo\nprintf '\\143anonical-telex-ready\\n'\nIFS= read -r word\nprintf '%s' "$word" > '${canonicalFile}'\nstty echo\n`);
+            await evaluate(`activeTerminal().inputBridge.control(${JSON.stringify(`sh '${canonicalScript}'\r`)}); true`);
+            await until(() => terminalHas('canonical-telex-ready'), 'canonical PTY reader starts');
+            await telexWord();
+            await until(async () => (await fs.readFile(canonicalFile)).equals(Buffer.from('bash')), 'Telex replacements reach canonical PTY reader as exact UTF-8');
+        }
+        console.log('Telex ba → bá → bas → bash passed through actual PTY input.');
         if (process.env.WINMNG_HTOP_SMOKE === '1') {
             await evaluate(`(() => {
                 window.__htopWrites=0;

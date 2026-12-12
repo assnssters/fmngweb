@@ -19,6 +19,7 @@ class Image {
 }
 const sandbox = vm.createContext({
     ArrayBuffer, DataView, Uint8Array, Blob, Image,
+    window: {},
     URL: { createObjectURL() { return 'blob:' + images.length; }, revokeObjectURL(url) { revoked.push(url); } },
     document: { getElementById() { return { style: {} }; } },
     setTimeout(fn) { timers.push(fn); return fn; },
@@ -126,11 +127,11 @@ function frame(x, y, w, h) {
 function renderer(drawImage) {
     images.length = 0;
     const target = { width: 0, height: 0 }, draws = [];
-    let current = true, failures = 0, rendered = 0;
+    let current = true, failures = 0, failedCodec = null, rendered = 0;
     const renderer = sandbox.createDesktopFrameRenderer(target, {
         drawImage(image, x, y) { if (drawImage) drawImage(image, x, y); draws.push([x, y]); }
-    }, () => current, () => failures++, () => rendered++);
-    return { target, draws, renderer, stale() { current = false; }, failures: () => failures, rendered: () => rendered };
+    }, () => current, codec => { failures++; failedCodec = codec; }, () => rendered++);
+    return { target, draws, renderer, stale() { current = false; }, failures: () => failures, failedCodec: () => failedCodec, rendered: () => rendered };
 }
 test('desktop size changes and JPEG deltas render in wire order', () => {
     const { target, draws, renderer: client } = renderer();
@@ -167,6 +168,13 @@ test('invalid desktop metadata and truncated frames close safely', () => {
         const state = renderer(); state.renderer.push(invalid);
         assert.equal(state.failures(), 1);
     }
+});
+test('video decoder failures identify the codec so reconnect can fall back to JPEG', () => {
+    const state = renderer();
+    state.renderer.push(JSON.stringify({ type:'desktop_format', codec:'h264', codec_string:'avc1.42C01E', timestamp_us:1, keyframe:true }));
+    state.renderer.push(frame(0, 0, 20, 10));
+    assert.equal(state.failures(), 1);
+    assert.equal(state.failedCodec(), 'h264');
 });
 test('desktop frame acknowledgement follows successful draw and excludes stale or invalid decodes', () => {
     const state = renderer();
