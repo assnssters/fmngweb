@@ -211,6 +211,15 @@ try {
         }
         Assert-SubmittedFolder $content 'INSTALLFOLDER' $expectedInstallFolder $Label
         Assert-SubmittedFolder $content 'DATADIR' $dataFolder $Label
+        # AppSearch ran in UI and will be skipped in execute. Its secure public
+        # results must survive elevation independently of the editable targets.
+        Assert-SubmittedFolder $content 'PREVIOUSINSTALLFOLDER' $installFolder $Label
+        Assert-SubmittedFolder $content 'PREVIOUSDATADIR' $dataFolder $Label
+        if ($Restored) {
+            foreach ($entry in @(@('PREVIOUSPATH', $PathChoice), @('PREVIOUSSERVICE', $ServiceChoice))) {
+                if ($content -notmatch ('(?m)^Property\(S\): ' + $entry[0] + ' = ' + $entry[1] + '\s*$')) { throw "$Label lost searched $($entry[0]) during UI-to-execute transfer." }
+            }
+        }
         if (Test-Path -LiteralPath $installFolder) { throw "$Label wrote the installation directory before the abort." }
         if (Test-Path -LiteralPath $expectedInstallFolder) { throw "$Label wrote the selected installation directory before the abort." }
         if (Test-Path -LiteralPath $dataFolder) { throw "$Label wrote the data directory before the abort." }
