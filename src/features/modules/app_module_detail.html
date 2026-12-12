@@ -10,6 +10,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
   'Overview':'Tổng quan','Output':'Đầu ra','Files':'Tệp','Upload':'Tải lên','Update ZIP':'Cập nhật ZIP',
   'Running':'Đang chạy','Stopped':'Đã dừng','Previous':'Trước','Next':'Sau','Filter files':'Lọc tên tệp',
   'Choose ZIP':'Chọn ZIP','No file selected':'Chưa chọn file','Choose a ZIP file first.':'Hãy chọn file ZIP trước.',
+  'Browse':'Duyệt','File picker is unavailable.':'Không thể mở hộp chọn tệp.',
   'ZIP packages must be no larger than 128 MiB.':'Gói ZIP không được quá 128 MiB.',
   'Uploading…':'Đang tải lên…','Updating…':'Đang cập nhật…','Update complete':'Cập nhật hoàn tất',
   'Update failed: ':'Cập nhật lỗi: ','Configuration saved':'Đã lưu cấu hình','Saving…':'Đang lưu…',
@@ -139,7 +140,33 @@ window.WinMNGSettings?.registerTranslations({vi:{
       const type = String(f.type || 'text').toLowerCase(), value = detail.config?.[key] === undefined ? f.default : detail.config[key];
       if (['toggle','checkbox','boolean'].includes(type)) { input.type = 'checkbox'; input.checked = !!value; input.style.width = 'auto'; }
       else { input.type = ['number','password','email','url'].includes(type) ? type : 'text'; input.value = value == null ? '' : String(value); }
-      input.addEventListener('change',scheduleSave); row.append(input); host.append(row);
+      input.addEventListener('change',scheduleSave); row.append(input);
+      if (['file','directory','folder'].includes(type)) {
+        const browse = document.createElement('button'); browse.type = 'button'; browse.className = 'theme-btn'; browse.textContent = text('Browse'); browse.setAttribute('data-i18n','Browse');
+        browse.setAttribute('aria-label',`${text('Browse')}: ${label.textContent}`);
+        browse.addEventListener('click',async () => {
+          if (browse.disabled || stopped || updating || updatePending) return;
+          browse.disabled = true;
+          try {
+            if (!window.WinMNGFiles?.pick) throw new Error(text('File picker is unavailable.'));
+            const mode = type === 'file' ? 'file' : 'directory';
+            let path = input.value;
+            if (mode === 'file') {
+              const windows = detail?.platform?.os === 'windows', parts = path.split(windows ? /[\\/]/ : '/');
+              parts.pop(); path = parts.join(windows ? '\\' : '/');
+              if (!path && input.value.startsWith('/')) path = '/';
+              if (windows && /^[a-z]:$/i.test(path)) path += '\\';
+            }
+            const selected = await window.WinMNGFiles.pick({mode,path});
+            if (!selected || typeof selected.path !== 'string' || stopped || updating || updatePending || $(`module-field-${key}`) !== input) return;
+            input.value = selected.path; await save({[key]:selected.path});
+            if (!stopped) notice(text('Configuration saved'));
+          } catch (error) { showError(error); }
+          finally { browse.disabled = false; }
+        });
+        row.append(browse);
+      }
+      host.append(row);
     }
     host.hidden = !host.children.length;
   }

@@ -148,6 +148,16 @@ stream dữ liệu, phân trang danh sách và hiển thị lỗi trong dialog; 
 socket và thiết bị đặc biệt bị từ chối. Trên Linux/Termux dùng đường dẫn
 `/...` bản địa. Quyền thao tác phụ thuộc tài khoản chạy server.
 
+Các tab có thể mở hộp chọn đường dẫn trên server bằng
+`await window.WinMNGFiles.pick({mode: 'file', path: '/thu-muc'})`.
+`mode` nhận `file`, `directory` hoặc `any` (mặc định); `path` là thư mục
+ban đầu, bỏ trống để mở danh sách ổ/root của server. Hộp chọn có tạo file,
+tạo thư mục, đổi tên và upload. Bấm file để đánh dấu; bấm thư mục để vào
+trong rồi chọn thư mục hiện tại. Chỉ nút **Select** trả kết quả
+`{path, name, isDirectory}`; đóng hoặc **Cancel** trả `null`. Đường dẫn
+thuộc máy chạy server, giữ nguyên UTF-8 và cú pháp Linux/Windows. Trong
+iframe module cùng origin, lời gọi tự mở hộp chọn ở trang cha.
+
 **Terminal:** bắt đầu ở `terminal_home`. Nhiều người xem cùng đầu ra nhưng
 chỉ một kết nối điều khiển từng tab; **Take control** chuyển quyền. Các tab
 khác vẫn hoạt động độc lập. Thanh phím mobile bám viewport/bàn phím ảo, hỗ trợ
@@ -190,6 +200,11 @@ giữ quyền hiện tại. MSI có tùy chọn cài service. Android/Termux có
 nút start/stop chung. **Install package** nhận `.json` hoặc `.zip` tối đa
 128 MiB; ZIP chứa `manifest.json` ở gốc hoặc trong một thư mục bao ngoài.
 Nếu khai báo `entry`, file đó phải tồn tại trong gói.
+Trường trong `ui.fields` có `type: "file"`, `"directory"` hoặc `"folder"`
+hiển thị ô đường dẫn kèm nút **Browse** gọi hộp chọn File Manager;
+`folder` tương đương `directory`. Giá trị đã chọn lưu như chuỗi qua cơ chế
+lưu cấu hình hiện có; hủy không đổi giá trị. HTML GUI cũng có thể gọi
+`WinMNGFiles.pick()` trực tiếp rồi gán `result.path` vào input của mình.
 
 **Update ZIP** yêu cầu cùng ID và module đã dừng. Cập nhật giữ
 `module_config.json`, dữ liệu đã có trong `data/` và file cũ không có trong

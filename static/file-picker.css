@@ -1,0 +1,30 @@
+#wm-file-picker {
+    position: fixed; margin: 0; box-sizing: border-box; max-width: none; max-height: none;
+    display: flex; flex-direction: column; gap: 8px; padding: 12px;
+    background: var(--card-bg, #fff); color: var(--text-color, #222);
+    border: 1px solid var(--card-border, #ccc); border-radius: 6px;
+    box-shadow: 0 8px 30px #0006; font: 14px/1.4 system-ui, sans-serif; overflow: auto;
+}
+#wm-file-picker:not([open]), #wm-file-picker [hidden] { display: none !important; }
+#wm-file-picker::backdrop { background: #0008; }
+#wm-file-picker h2 { margin: 0; font-size: 18px; }
+#wm-file-picker button, #wm-file-picker input { box-sizing: border-box; font: inherit; color: inherit; border: 1px solid var(--card-border, #ccc); border-radius: 4px; padding: 6px 9px; background: var(--bg-color, #f7f7f7); min-width: 0; }
+#wm-file-picker button { cursor: pointer; touch-action: manipulation; }
+#wm-file-picker button:disabled { opacity: .5; cursor: default; }
+#wm-file-picker :focus-visible { outline: 2px solid var(--primary, #0678d4); outline-offset: 1px; }
+#wm-picker-navigation, #wm-picker-actions, #wm-picker-name-form, #wm-picker-footer, #wm-picker-pagination { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; flex-shrink: 0; }
+#wm-picker-path { flex: 1 1 180px; width: 100%; }
+#wm-picker-name { flex: 1 1 150px; }
+#wm-picker-list { flex: 1 0 60px; overflow: auto; min-height: 60px; border: 1px solid var(--card-border, #ccc); border-radius: 4px; }
+#wm-file-picker .wm-picker-row { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; border-bottom: 1px solid var(--card-border, #ccc); overflow-wrap: anywhere; white-space: pre-wrap; }
+#wm-file-picker .wm-picker-row[aria-pressed=true] { background: var(--primary, #0678d4); color: #fff; }
+#wm-picker-status, #wm-picker-selection { margin: 0; overflow-wrap: anywhere; flex-shrink: 0; }
+#wm-picker-status:empty { display: none; }
+#wm-picker-status[data-error=true] { color: #d33; }
+#wm-picker-pagination, #wm-picker-footer { justify-content: flex-end; }
+#wm-file-picker #wm-picker-select { background: var(--primary, #0678d4); color: #fff; }
+@media (max-height: 420px) {
+    #wm-file-picker { gap: 4px; padding: 6px; }
+    #wm-file-picker h2 { font-size: 14px; }
+    #wm-file-picker button, #wm-file-picker input { padding: 3px 6px; }
+}

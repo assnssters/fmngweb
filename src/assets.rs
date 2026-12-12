@@ -35,6 +35,14 @@ pub fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../static/navigation.js") as &'static [u8],
         )),
+        "file-picker.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/file-picker.js") as &'static [u8],
+        )),
+        "file-picker.css" => Some((
+            "text/css; charset=utf-8",
+            include_bytes!("../static/file-picker.css") as &'static [u8],
+        )),
         "public.css" => Some(("text/css; charset=utf-8", include_bytes!("ui/public.css"))),
         "login.css" => Some(("text/css; charset=utf-8", include_bytes!("ui/login.css"))),
         "public.js" => Some((

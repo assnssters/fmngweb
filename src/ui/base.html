@@ -3,6 +3,9 @@
 {% block head %}
 {{ super() }}
 <script defer src="{{ url_for('static', filename='navigation.js') }}"></script>
+{% if builtin_enabled('files') %}
+<script defer src="{{ url_for('static', filename='file-picker.js') }}"></script>
+{% endif %}
 {% endblock %}
 {% block body_class %}index-body{% endblock %}
 {% block body %}

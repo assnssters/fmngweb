@@ -126,6 +126,8 @@ impl FilesState {
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/files/list", post(files_list))
+        .route("/api/files/create", post(files_create))
+        .route("/api/files/pick", post(files_pick))
         .route("/api/files/search", post(files_search))
         .route("/api/files/drives", get(files_drives))
         .route("/api/files/download", get(files_download))
@@ -269,6 +271,79 @@ async fn files_list(Json(data): Json<Value>) -> Result<Json<Value>, ApiError> {
         let mut result = list_directory(&path)?;
         result["path"] = json!(client_path(&path));
         Ok(Json(result))
+    })
+    .await
+}
+
+fn picker_path(data: &Value) -> Result<PathBuf, ApiError> {
+    let raw = required(data, "path")?;
+    if raw.len() > 32 * 1024 || raw.contains('\0') {
+        return Err(bad("Invalid path"));
+    }
+    Ok(native_path(raw))
+}
+
+/// Create one child without replacing an existing file, folder or symlink.
+async fn files_create(Json(data): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let parent = picker_path(&data)?;
+    let name = data["name"]
+        .as_str()
+        .filter(|name| name.len() <= 32 * 1024)
+        .ok_or_else(|| bad("Invalid filename"))?
+        .to_owned();
+    safe_child(&parent, &name)?;
+    let directory = match data["kind"].as_str() {
+        Some("file") => false,
+        Some("directory") => true,
+        _ => return Err(bad("Invalid create kind")),
+    };
+    blocking(move || {
+        let parent = fs::canonicalize(parent)?;
+        if !fs::metadata(&parent)?.is_dir() {
+            return Err(bad("Destination is not a folder"));
+        }
+        let path = safe_child(&parent, &name)?;
+        if directory {
+            fs::create_dir(&path)?;
+        } else {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+        }
+        Ok(Json(json!({"status":"ok","path":client_path(&path)})))
+    })
+    .await
+}
+
+/// Revalidate a picker selection without reading file contents or walking a folder.
+async fn files_pick(Json(data): Json<Value>) -> Result<Json<Value>, ApiError> {
+    let path = picker_path(&data)?;
+    let mode = match data.get("mode") {
+        None => "any",
+        Some(Value::String(mode)) if matches!(mode.as_str(), "file" | "directory" | "any") => {
+            mode.as_str()
+        }
+        _ => return Err(bad("Invalid picker mode")),
+    }
+    .to_owned();
+    blocking(move || {
+        let path = fs::canonicalize(path)?;
+        let metadata = fs::metadata(&path)?;
+        let directory = metadata.is_dir();
+        if !directory && !metadata.is_file() {
+            return Err(bad("Select a regular file or folder"));
+        }
+        if (mode == "file" && directory) || (mode == "directory" && !directory) {
+            return Err(bad("Selection does not match picker mode"));
+        }
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        Ok(Json(
+            json!({"path":client_path(&path),"name":name,"isDirectory":directory}),
+        ))
     })
     .await
 }
@@ -1465,6 +1540,149 @@ mod tests {
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn picker_creates_native_unicode_children_without_overwriting() {
+        let dir = TestDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        let file_name = "tiếng Việt 'quoted' file.txt";
+        let folder_name = "thư mục 🗂";
+        for (name, kind) in [(file_name, "file"), (folder_name, "directory")] {
+            let Json(created) = files_create(Json(json!({"path":root,"name":name,"kind":kind})))
+                .await
+                .unwrap();
+            let child = root.join(name);
+            assert_eq!(created["path"], client_path(&child));
+            assert_eq!(child.is_dir(), kind == "directory");
+            assert_eq!(child.is_file(), kind == "file");
+            let Json(picked) = files_pick(Json(json!({"path":child,"mode":kind})))
+                .await
+                .unwrap();
+            assert_eq!(picked["path"], created["path"]);
+            assert_eq!(picked["name"], name);
+            assert_eq!(picked["isDirectory"], kind == "directory");
+        }
+        let original = root.join(file_name);
+        fs::write(&original, "keep existing content").unwrap();
+        for kind in ["file", "directory"] {
+            let error = files_create(Json(json!({"path":root,"name":file_name,"kind":kind})))
+                .await
+                .unwrap_err();
+            assert_eq!(error.0, StatusCode::CONFLICT);
+            assert_eq!(
+                fs::read_to_string(&original).unwrap(),
+                "keep existing content"
+            );
+            let error = files_create(Json(json!({"path":root,"name":folder_name,"kind":kind})))
+                .await
+                .unwrap_err();
+            assert_eq!(error.0, StatusCode::CONFLICT);
+        }
+    }
+
+    #[tokio::test]
+    async fn picker_rejects_invalid_names_paths_modes_and_mismatched_types() {
+        let dir = TestDir::new();
+        let file = dir.0.join("file.txt");
+        fs::write(&file, "original").unwrap();
+        for name in ["", ".", "..", "../outside", "nested/file", "null\0name"] {
+            let error = files_create(Json(json!({"path":dir.0,"name":name,"kind":"file"})))
+                .await
+                .unwrap_err();
+            assert_eq!(error.0, StatusCode::BAD_REQUEST, "{name:?}");
+        }
+        for data in [
+            json!({"path":dir.0,"name":"new","kind":"unsupported"}),
+            json!({"path":"x".repeat(32 * 1024 + 1),"name":"new","kind":"file"}),
+            json!({"path":"null\0path","name":"new","kind":"file"}),
+            json!({"name":"new","kind":"file"}),
+            json!({"path":file,"name":"new","kind":"file"}),
+        ] {
+            assert_eq!(
+                files_create(Json(data)).await.unwrap_err().0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for data in [
+            json!({"path":dir.0,"mode":"file"}),
+            json!({"path":file,"mode":"directory"}),
+            json!({"path":file,"mode":"unsupported"}),
+            json!({"path":file,"mode":false}),
+            json!({"path":"x".repeat(32 * 1024 + 1)}),
+            json!({"path":"null\0path"}),
+            json!({}),
+        ] {
+            assert_eq!(
+                files_pick(Json(data)).await.unwrap_err().0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(
+            files_pick(Json(json!({"path":dir.0.join("missing")})))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        let Json(picked) = files_pick(Json(json!({"path":file}))).await.unwrap();
+        assert_eq!(picked["isDirectory"], false);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn picker_follows_links_and_rejects_special_files_without_opening_them() {
+        use std::os::unix::{ffi::OsStrExt, fs::symlink, net::UnixListener};
+        let dir = TestDir::new();
+        let root = fs::canonicalize(&dir.0).unwrap();
+        let name = "C:\\tiếng Việt ' \\";
+        let target = root.join(name);
+        let Json(created) = files_create(Json(json!({"path":root,"name":name,"kind":"file"})))
+            .await
+            .unwrap();
+        assert_eq!(created["path"], target.to_string_lossy().as_ref());
+        let link = root.join("link");
+        symlink(&target, &link).unwrap();
+        let Json(picked) = files_pick(Json(json!({"path":link,"mode":"file"})))
+            .await
+            .unwrap();
+        assert_eq!(picked["path"], target.to_string_lossy().as_ref());
+        let error = files_create(Json(json!({"path":root,"name":"link","kind":"file"})))
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, StatusCode::CONFLICT);
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        symlink("missing", root.join("broken")).unwrap();
+        assert_eq!(
+            files_create(Json(json!({"path":root,"name":"broken","kind":"file"})))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            files_pick(Json(json!({"path":root.join("broken")})))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        let fifo = root.join("fifo");
+        let fifo_name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo_name.as_ptr(), 0o600) }, 0);
+        let socket = root.join("socket");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        for path in [fifo, socket] {
+            assert_eq!(
+                files_pick(Json(json!({"path":path}))).await.unwrap_err().0,
+                StatusCode::BAD_REQUEST
+            );
         }
     }
 

@@ -1981,6 +1981,7 @@ async fn gui_frame(State(s): State<AppState>, Path(id): Path<String>) -> Result<
     let fragment = fragment(&s.modules, &id).await?;
     let safe_id = serde_json::to_string(&id)?.replace('<', "\\u003c");
     let head = r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Module GUI</title>
+<script src="/static/file-picker.js"></script>
 <style>body{margin:12px;font:14px system-ui;background:#0f0f0f;color:#e6e6e6}button,input,textarea,select{font:inherit;color:inherit}input,textarea,select{background:#1a1a1a;border:1px solid #444;border-radius:6px;padding:6px 8px}button{cursor:pointer;padding:6px 12px;border-radius:6px;border:1px solid #555;background:#2a2a2a}</style>
 <script>window.__MODULE_ID__=__ID__;
 async function moduleShell(cmd){const r=await fetch('/api/modules/shell_exec',{method:'POST',headers:{'Content-Type':'application/json'},credentials:'same-origin',body:JSON.stringify({id:__MODULE_ID__,cmd:String(cmd||'')})});let j={};try{j=await r.json()}catch(e){j={error:'bad json'}}if(window.parent&&window.parent!==window)window.parent.postMessage({type:'am-module-console-refresh',moduleId:__MODULE_ID__},location.origin);return j}
