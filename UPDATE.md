@@ -2,6 +2,21 @@
 
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
+## Rút gọn README vận hành — 2026-12-13
+
+- Chỉ xử lý tác vụ đầu tiên trong `UTODO.md`: viết lại `README.md` từ 492
+  dòng còn 219 dòng, giữ hướng dẫn chạy nhanh, root dữ liệu, cấu hình,
+  HTTPS/relay, tính năng, build và kiểm tra; bỏ nội dung lặp và chi tiết API.
+- Đối chiếu mã nguồn và review độc lập: ghi đúng ưu tiên token/CLI, reset ID
+  ngẫu nhiên, vị trí cấu hình Remote và vòng đời log. Không sửa backend/client
+  hoặc thay đổi các dòng công việc trong `UTODO.md`.
+- Kiểm chứng Linux x64 GNU: fmt, Clippy `-D warnings`, 135 test Rust, 159
+  test Node và build release đạt. Standalone, HTTPS/WSS và relay smoke đạt
+  bằng release, dùng dữ liệu tạm. Không chạy browser hoặc runtime target khác.
+- Chép release ra `./winmng` ngoài Git và restart cùng root tạm tại
+  `http://127.0.0.1:8767`; login/CSS/Settings JS trả 200, hash process khớp
+  release và toàn bộ file dữ liệu tạm đã có được giữ nguyên (trừ log).
+
 ## Bỏ smoke test khỏi build Linux/Windows — 2026-12-12
 
 - `.github/workflows/build.yml`: bỏ toàn bộ smoke/runtime test, chạy
