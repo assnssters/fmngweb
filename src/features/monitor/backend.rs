@@ -173,6 +173,8 @@ struct CaptureConfig {
     allow_input: bool,
     frame_ack: bool,
     codec: String,
+    encoder: String,
+    preset: String,
 }
 impl Default for CaptureConfig {
     fn default() -> Self {
@@ -188,6 +190,8 @@ impl Default for CaptureConfig {
             allow_input: false,
             frame_ack: false,
             codec: "jpeg".into(),
+            encoder: "auto".into(),
+            preset: "auto".into(),
         }
     }
 }
@@ -199,8 +203,25 @@ impl CaptureConfig {
     fn update(&mut self, v: &Value) {
         if let Some(codec) = v.get("codec").and_then(Value::as_str)
             && matches!(codec, "jpeg" | "raw" | "h264" | "h265" | "av1")
+            && self.codec != codec
         {
             self.codec = codec.into();
+            self.encoder = "auto".into();
+            self.preset = "auto".into();
+        }
+        // Keep these strings bounded before resolving against the encoder's
+        // allowlist. They are never interpreted as command-line fragments.
+        if let Some(encoder) = v.get("encoder").and_then(Value::as_str)
+            && !encoder.is_empty() && encoder.len() <= 64
+            && self.encoder != encoder
+        {
+            self.encoder = encoder.into();
+            self.preset = "auto".into();
+        }
+        if let Some(preset) = v.get("preset").and_then(Value::as_str)
+            && !preset.is_empty() && preset.len() <= 64
+        {
+            self.preset = preset.into();
         }
         if let Some(ack) = v.get("frame_ack").and_then(Value::as_bool) {
             self.frame_ack = ack;
@@ -225,7 +246,7 @@ impl CaptureConfig {
         }
     }
     fn json(&self) -> Value {
-        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"backend":self.backend,"session_id":self.session_id,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"codec":self.codec})
+        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"backend":self.backend,"session_id":self.session_id,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"codec":self.codec,"encoder":self.encoder,"preset":self.preset})
     }
 }
 fn capture_config(state: &RemoteState) -> CaptureConfig {
@@ -250,6 +271,8 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         allow_input: c.allow_input,
         frame_ack: false,
         codec: "jpeg".into(),
+        encoder: "auto".into(),
+        preset: "auto".into(),
     }
 }
 fn remember(state: &RemoteState, key: &str, cfg: &CaptureConfig) {
@@ -2889,6 +2912,27 @@ mod tests {
         assert_eq!(c.codec, "av1");
         c.update(&json!({"codec":"../invalid"}));
         assert_eq!(c.codec, "av1");
+    }
+    #[test]
+    fn encoder_settings_are_bounded_and_reset_between_codec_families() {
+        let mut c = CaptureConfig::default();
+        c.update(&json!({"codec":"h264","encoder":"libx264","preset":"slow"}));
+        assert_eq!(c.json()["encoder"], "libx264");
+        assert_eq!(c.json()["preset"], "slow");
+        c.update(&json!({"fps":30}));
+        assert_eq!(c.preset, "slow");
+        c.update(&json!({"encoder":"h264_nvenc"}));
+        assert_eq!(c.preset, "auto");
+        c.update(&json!({"preset":"p3"}));
+        c.update(&json!({"encoder":"x".repeat(65),"preset":"y".repeat(65)}));
+        assert_eq!(c.encoder, "h264_nvenc");
+        assert_eq!(c.preset, "p3");
+        c.update(&json!({"codec":"av1"}));
+        assert_eq!(c.encoder, "auto");
+        assert_eq!(c.preset, "auto");
+        c.update(&json!({"codec":"h265","encoder":"libx265","preset":"medium"}));
+        assert_eq!(c.encoder, "libx265");
+        assert_eq!(c.preset, "medium");
     }
     #[test]
     fn socket_actions_keep_the_connection_destination_and_pointer_type() {
