@@ -32,6 +32,35 @@ thiết lập tại `/login`. Có thể đọc mật khẩu từ dòng đầu c�
 `--reg-pass-once-file PATH`; lệnh này không tự xóa file. Các lệnh đặt mật khẩu
 cập nhật hash rồi thoát; khởi động lại server để áp dụng mật khẩu mới.
 
+### Cài bằng installer
+
+Chạy riêng [Build installers](.github/workflows/installers.yml) trong Actions,
+rồi tải artifact đúng x64/ARM64. Linux dùng `.sh` chứa sẵn binary musl tĩnh:
+
+```sh
+sh winmng-2.0.0-linux-x64.sh --check
+sh winmng-2.0.0-linux-x64.sh --yes --prefix "$HOME/.local"
+```
+
+Tải trọn file trước khi chạy; installer kiểm tra Linux/kiến trúc, checksum
+và khả năng chạy trước khi cài. Không cần libc riêng trên máy đích. Bỏ
+`--prefix` để dùng `/usr/local` khi root, `~/.local` khi user thường; binary
+ở `<prefix>/bin/winmng`. Dữ liệu `~/.winmng` được giữ khi cập nhật/gỡ.
+
+Windows dùng `.msi`, yêu cầu admin, cho chọn thư mục cài; **Add to PATH** và
+**Install service** bật sẵn. Service `WinMNG` tự chạy bằng LocalSystem với
+dữ liệu tại `%ProgramData%\WinMNG`; chạy console vẫn dùng `%USERPROFILE%\.winmng`.
+Đổi mật khẩu service trong Command Prompt admin rồi khởi động lại:
+
+```bat
+winmng.exe --root "%ProgramData%\WinMNG" --setpass "mat-khau-it-nhat-8-ky-tu"
+sc.exe stop WinMNG
+sc.exe start WinMNG
+```
+
+Mở terminal mới sau khi đổi PATH. Chi tiết build/gỡ và tùy chọn nằm trong
+[Linux installer](installer/linux/README.md) và [Windows MSI](installer/windows/README.md).
+
 ## Dữ liệu và cấu hình
 
 Dữ liệu mặc định ở `~/.winmng` (Windows: `%USERPROFILE%\.winmng`).
@@ -139,7 +168,7 @@ compositor, `grim`, `wtype`, `wl-copy`/`wl-paste`. GPU/DRM cần FFmpeg có
 
 Trên Windows, `--admin` yêu cầu UAC. Manager đã elevated tự thử LocalSystem,
 giữ thư mục dữ liệu và fallback Administrator khi thất bại; tài khoản thường
-giữ quyền hiện tại. Không tự cài service. Android/Termux có thể hạn chế
+giữ quyền hiện tại. MSI có tùy chọn cài service. Android/Termux có thể hạn chế
 `/proc` và các thao tác hệ thống; bản Linux musl không thay bản Android.
 
 **Module:** manifest tự định nghĩa HTML/file phụ, input/toggle, nút hành
