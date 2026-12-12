@@ -19,8 +19,10 @@
     <Property Id="OTHERARCHINSTALLFOLDER"><RegistrySearch Id="FindOtherArchitecture" Root="HKLM" Key="Software\WinMNG\$(var.OtherArchitecture)" Name="InstallFolder" Type="raw" Bitness="always64" /></Property>
     <!-- FirstSequence preserves an unchecked UI choice when execute sequence starts.
          Separate search properties allow explicit command-line values, including 0. -->
-    <SetProperty Id="INSTALLFOLDER" Value="[PREVIOUSINSTALLFOLDER]" After="AppSearch" Sequence="first" Condition="NOT INSTALLFOLDER AND PREVIOUSINSTALLFOLDER" />
-    <SetProperty Id="DATADIR" Action="RestoreDataDirectory" Value="[PREVIOUSDATADIR]" After="SetINSTALLFOLDER" Sequence="first" Condition="NOT DATADIR AND PREVIOUSDATADIR" />
+    <!-- Maintenance keeps component keypaths and the service root together.
+         Fresh installs/major upgrades may still override either directory. -->
+    <SetProperty Id="INSTALLFOLDER" Value="[PREVIOUSINSTALLFOLDER]" After="AppSearch" Sequence="first" Condition="PREVIOUSINSTALLFOLDER AND (Installed OR NOT INSTALLFOLDER)" />
+    <SetProperty Id="DATADIR" Action="RestoreDataDirectory" Value="[PREVIOUSDATADIR]" After="SetINSTALLFOLDER" Sequence="first" Condition="PREVIOUSDATADIR AND (Installed OR NOT DATADIR)" />
     <SetProperty Id="DATADIR" Action="DefaultDataDirectory" Value="[CommonAppDataFolder]WinMNG" After="RestoreDataDirectory" Sequence="first" Condition="NOT DATADIR" />
     <SetProperty Id="INSTALLSERVICE" Action="RestoreServiceChoice" Value="[PREVIOUSSERVICE]" After="DefaultDataDirectory" Sequence="first" Condition="NOT INSTALLSERVICE AND PREVIOUSSERVICE" />
     <SetProperty Id="INSTALLSERVICE" Action="DefaultServiceChoice" Value="1" After="RestoreServiceChoice" Sequence="first" Condition="NOT INSTALLSERVICE" />

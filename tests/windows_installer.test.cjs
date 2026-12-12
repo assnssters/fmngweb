@@ -48,6 +48,8 @@ test('repair restores installed roots and choices while fresh installs accept ex
   const source = read('Product.wxs');
   for (const property of ['INSTALLFOLDER', 'DATADIR', 'INSTALLSERVICE', 'ADDTOPATH']) {
     assert.match(source, new RegExp('<Property Id="' + property + '" Secure="yes"'));
+  }
+  for (const property of ['INSTALLSERVICE', 'ADDTOPATH']) {
     assert.match(source, new RegExp('<SetProperty Id="' + property + '"[^>]*Condition="NOT ' + property));
   }
   assert.match(source, /Condition="INSTALLSERVICE = &quot;1&quot;"/);
@@ -75,6 +77,16 @@ test('maintenance rejects changed choices in UI and quiet execution before compo
   const parsed = cp.spawnSync(powershell, ['-NoProfile', '-Command', script], { cwd: root, encoding: 'utf8' });
   assert.equal(parsed.status, 0, parsed.stdout + parsed.stderr);
   const authored = JSON.parse(parsed.stdout);
+  for (const [property, previous, actionId] of [
+    ['INSTALLFOLDER', 'PREVIOUSINSTALLFOLDER', 'SetINSTALLFOLDER'],
+    ['DATADIR', 'PREVIOUSDATADIR', 'RestoreDataDirectory'],
+  ]) {
+    const restore = authored.Defaults.find(action => (action.Action || 'Set' + action.Id) === actionId);
+    assert.ok(restore, property + ' restore action exists');
+    assert.equal(restore.Value, '[' + previous + ']');
+    assert.equal(restore.Condition, previous + ' AND (Installed OR NOT ' + property + ')');
+    assert.equal(restore.Sequence, 'first');
+  }
   const list = value => Array.isArray(value) ? value : [value];
   const guards = list(authored.Guard);
   assert.equal(guards.length, 1);

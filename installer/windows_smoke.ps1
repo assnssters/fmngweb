@@ -116,6 +116,20 @@ function Assert-RejectedChoiceChanges([string]$Folder, [int]$PathChoice, [int]$S
         Assert-Preserved
     }
 }
+function Assert-RepairKeepsRoots([string]$Folder, [int]$PathChoice, [int]$ServiceChoice, [string]$Label) {
+    $otherInstall = Join-Path $temporary ($Label + '-ignored-install')
+    $otherData = Join-Path $temporary ($Label + '-ignored-data')
+    Invoke-Msi @('/fa', ('"' + $activeMsi + '"'), ('INSTALLFOLDER="' + $otherInstall + '"'), ('DATADIR="' + $otherData + '"')) ($Label + '-repair-keeps-roots')
+    if ($ServiceChoice) { Assert-Service $Folder $data } else { Assert-Console $Folder }
+    Assert-Path $Folder ([bool]$PathChoice)
+    Assert-Preserved
+    if ((Test-Path -LiteralPath $otherInstall) -or (Test-Path -LiteralPath $otherData)) { throw 'Repair moved installed resources to the supplied directories.' }
+    $keys = @('HKLM:\Software\WinMNG\x64', 'HKLM:\Software\WinMNG\arm64') | Where-Object { Test-Path -LiteralPath $_ }
+    if (@($keys).Count -ne 1) { throw 'Repair changed installation registration.' }
+    $choices = Get-ItemProperty -LiteralPath @($keys)[0]
+    if ($choices.InstallFolder.TrimEnd('\') -ine $Folder.TrimEnd('\') -or $choices.DataFolder.TrimEnd('\') -ine $data.TrimEnd('\')) { throw 'Repair changed saved installation/data roots.' }
+    if ($choices.Path -cne [string]$PathChoice -or $choices.Service -cne [string]$ServiceChoice) { throw 'Repair changed saved choices.' }
+}
 function Remove-Installed([string]$Folder, [string]$Label) {
     Invoke-Msi @('/x', ('"' + $activeMsi + '"')) $Label
     $script:installed = $false
@@ -133,6 +147,7 @@ try {
     Invoke-Msi @('/fa', ('"' + $Msi + '"')) 'repair'
     Assert-Service $install $data
     Assert-Path $install $true
+    Assert-RepairKeepsRoots $install 1 1 'defaults'
     Stop-Service WinMNG
     (Get-Service WinMNG).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
     Start-Service WinMNG
@@ -161,6 +176,7 @@ try {
         Invoke-Msi @('/fa', ('"' + $activeMsi + '"')) ($label + '-repair')
         if ($serviceChoice) { Assert-Service $console $data } else { Assert-Console $console }
         Assert-Path $console ([bool]$pathChoice)
+        Assert-RepairKeepsRoots $console $pathChoice $serviceChoice $label
         if ($UpgradeMsi) {
             Invoke-Msi @('/i', ('"' + $UpgradeMsi + '"')) ($label + '-upgrade')
             $activeMsi = $UpgradeMsi

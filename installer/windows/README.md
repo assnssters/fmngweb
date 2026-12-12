@@ -26,7 +26,8 @@ the executable, service and managed PATH entry while retaining configuration,
 modules, passwords, IDs and other data. No firewall rule is added automatically.
 
 Unattended installation supports INSTALLFOLDER, DATADIR, ADDTOPATH=0|1
-and INSTALLSERVICE=0|1. Repair restores the installed paths and choices;
+and INSTALLSERVICE=0|1. Repair restores the installed paths and choices even
+when different paths are supplied on the command line;
 changing PATH/service choices during repair is rejected before installation.
 Change these options or move installation/data directories during a major
 version upgrade or after uninstalling and reinstalling. Explicit command-line
