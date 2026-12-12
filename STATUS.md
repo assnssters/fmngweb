@@ -33,3 +33,10 @@ Chưa làm / giới hạn:
 - Không chạy browser smoke hoặc runtime Windows/ARM64/Termux trong lượt này.
 - Giữ phần thay đổi UPDATE có sẵn trước lượt làm việc ngoài commit của worker;
   các file `.run`, `BLOCKED.md`, `TODO.md`, `UTODO.md`, `z` có sẵn không đưa vào commit.
+
+Reviewer đang xác minh (2026-12-13):
+- Hai agent rà soát độc lập source/README; sửa thiếu điều kiện FFmpeg cho
+  capture X11/GPU và ghi rõ Node.js 22+ cho bộ kiểm tra trình duyệt.
+- Tự chạy fmt, Clippy `-D warnings`, 135 test Rust, 159 test Node và
+  build release Linux x64 GNU: đạt. Đang kiểm tra smoke và chạy lại preview.
+- Giữ nguyên dòng UTODO cho tới khi kiểm chứng runtime hoàn tất.

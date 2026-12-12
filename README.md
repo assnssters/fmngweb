@@ -129,12 +129,13 @@ giữ Ctrl/Alt, nhấn giữ phím điều hướng, IME tiếng Việt, emoji v
 bàn rê chuột, chạm để click, hai ngón để cuộn/zoom; PC hỗ trợ kéo thả, wheel
 và Ctrl+wheel để zoom. Keyboard mở/ẩn bàn phím; thanh bên có phím tắt và Fit.
 
-JPEG/Raw chạy bằng binary độc lập. H.264, H.265/HEVC và AV1 cần FFmpeg có
+Bộ mã hóa JPEG/Raw được nhúng. H.264, H.265/HEVC và AV1 cần FFmpeg có
 encoder tương ứng trên host và WebCodecs trên trình duyệt; lỗi codec quay
 về JPEG. WebCodecs thường cần HTTPS hoặc localhost. Linux tự dò Wayland,
 X11 rồi GPU/DRM; không tạo desktop ảo. Cần quyền truy cập desktop/display:
-X11 dùng `DISPLAY`/Xauthority và XTEST; Wayland tùy compositor, `grim`,
-`wtype`, `wl-copy`/`wl-paste`. GPU/DRM có thể chỉ xem được hình.
+X11 cần FFmpeg có `x11grab`, `DISPLAY`/Xauthority và XTEST; Wayland tùy
+compositor, `grim`, `wtype`, `wl-copy`/`wl-paste`. GPU/DRM cần FFmpeg có
+`kmsgrab` và quyền truy cập `/dev/dri`; có thể chỉ xem được hình.
 
 Trên Windows, `--admin` yêu cầu UAC. Manager đã elevated tự thử LocalSystem,
 giữ thư mục dữ liệu và fallback Administrator khi thất bại; tài khoản thường
@@ -200,6 +201,8 @@ Các mục tích hợp ở `src/features/`; `build.rs` tự đăng ký mục có
 Khung chung ở `src/ui/`; tài nguyên đi qua `src/assets.rs`. Giữ file client
 nguồn và build lại sau khi sửa HTML/CSS. Hướng dẫn agent ở [AGENTS.md](AGENTS.md),
 nhật ký thay đổi ở [UPDATE.md](UPDATE.md).
+
+Các lệnh kiểm tra JavaScript/trình duyệt bên dưới dùng Node.js 22 trở lên.
 
 ```sh
 cargo fmt --all -- --check
