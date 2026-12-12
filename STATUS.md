@@ -68,3 +68,8 @@ Root: /tmp/fmngweb-build-preview-g6Py8I/data.
 Login/CSS/settings JS HTTP 200; process SHA matches latest x64 musl release
 and ./winmng. Existing config hash preserved. Binary/artifacts outside Git.
 No real user data changed or client files removed.
+
+Worker continuation 2026-12-13: closing installer review gaps only.
+Agents auditing DATADIR ACL, native MSI UI tests and Linux ARM64 runtime.
+Root extending MSI upgrade smoke and rerunning local build/tests.
+UTODO unchanged; native Windows evidence remains pending.
