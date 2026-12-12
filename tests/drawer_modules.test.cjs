@@ -100,3 +100,11 @@ test('leaving the page aborts an uninstall request and cannot trigger navigation
     f.events.get('pagehide')();assert.equal(signal.aborted,true);mutation.resolve(response({status:'ok'}));await pending;
     assert.equal(f.location.href,'https://relay.invalid/app_modules/qemu');assert.equal(f.timers.size,0);
 });
+test('uninstall failure restores replacement controls after a concurrent list refresh',async()=>{
+    const mutation=deferred();
+    const f=fixture(async url=>url.endsWith('/delete')?mutation.promise:response({modules:[{id:'qemu',name:'QEMU'}]}));await tick();
+    const old=f.list.children[0],pending=old.children[2].emit('click');await f.window.WinMNGNavigation.refreshModules();const current=f.list.children[0];
+    assert.notEqual(current,old);assert.equal(current.children[2].disabled,true);
+    mutation.resolve(response({error:'Module is busy'},409));await pending;
+    assert.equal(current.children[0].disabled,false);assert.equal(current.children[2].disabled,false);assert.equal(f.nodes.get('drawer-module-status').textContent,'Module is busy');
+});

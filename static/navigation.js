@@ -155,7 +155,14 @@
                         window.dispatchEvent(new CustomEvent('winmng:modules-changed'));
                         if (link.getAttribute('aria-current') === 'page') location.href = storeBase || '/module_store';
                     } catch (error) { if (!closed) notice(String(error.message || error), true); }
-                    finally { clearTimeout(timer); mutations.delete(abort); busy.delete(item.id); remove.disabled = false; grip.disabled = false; }
+                    finally {
+                        clearTimeout(timer); mutations.delete(abort); busy.delete(item.id); remove.disabled = false; grip.disabled = false;
+                        // A manual/event refresh may have replaced these controls while
+                        // the uninstall was waiting. Restore the current row as well.
+                        for (const currentRow of moduleList.children) if (currentRow.dataset.moduleId === item.id) {
+                            currentRow.children[0].disabled = false; currentRow.children[2].disabled = false;
+                        }
+                    }
                 });
                 row.append(grip, link, remove); fragment.append(row);
             }
