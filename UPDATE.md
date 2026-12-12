@@ -2,6 +2,38 @@
 
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
+## Review tiếp installer: repair MSI và đường dẫn UI — 2026-12-13
+
+- Chỉ review dòng `- ` đầu UTODO, đối chiếu diff mới nhất và phối hợp ba
+  agent theo Linux, UI MSI và thành phần Windows. Giữ nguyên tác vụ vì
+  chưa có bằng chứng MSI native Windows x64/ARM64 và workflow hosted.
+- `installer/windows/Product.wxs`: chặn đổi PATH/service khi repair trước
+  costing để registry không lệch các component đã cài; repair luôn khôi
+  phục thư mục binary/data đã cài. Cài mới/major upgrade vẫn ưu tiên CLI.
+  README và regression XML đồng bộ; không dùng Transitive cho hai component
+  dùng chung executable. `windows_smoke.ps1` kiểm tra từ chối từng lựa chọn
+  và thử đổi hai root trong cả bốn tổ hợp; xác minh service/PATH/registry/
+  dữ liệu giữ nguyên. Nếu gỡ cleanup lỗi, giữ fixture/log để phục hồi.
+- `installer/windows_ui_smoke.ps1`: thêm PathEdit và Browse/OK với đường
+  dẫn Unicode/chứa `&`, readback và chuyển focus qua Windows API. Kiểm tra
+  INSTALLFOLDER/DATADIR cuối trong log và không tạo thư mục trước abort.
+- Kiểm chứng cục bộ: fmt, Clippy `-D warnings`, **137 test Rust**, **178
+  test Node** không skip, release GNU/x64 musl, standalone cả hai binary,
+  HTTPS/WSS, relay, actionlint và diff check đạt. GNU Windows chỉ type-check
+  với hai cảnh báo import cfg có sẵn, không phải runtime Windows.
+- Linux x64 chạy trực tiếp; ARM64 qua QEMU/binfmt và BusyBox ARM64: đóng
+  gói thật, `--check`, cài vào path có dấu/nháy/ký tự đặc biệt, so byte/mode,
+  giữ config tạm và standalone HTTP/API đạt. Chưa chạy ARM64 phần cứng thật.
+- WiX 5.0.2 dưới Wine compile/link/default ICE cả x64/ARM64 bằng PE fixture
+  vô hại; query MSI xác minh restore/default 51–57, guard 58 trước costing
+  800 ở cả hai sequence. Parser PowerShell/C# UI đạt; các smoke native mới
+  vẫn cần chạy trên Windows thật. Browser thử lại vẫn timeout CDP
+  `Page.navigate`, không khẳng định browser pass.
+- Release musl chạy tại `http://127.0.0.1:8767`, PID 2925904, cùng root tạm;
+  login/CSS/settings JS HTTP 200, hash process trùng release/`./winmng`,
+  hash config giữ nguyên. STATUS gộp dưới 100 dòng, ghi rõ phần còn thiếu;
+  không đổi dữ liệu thật, client hoặc các tác vụ khác.
+
 ## Review độc lập installer, sửa trạng thái checkbox MSI — 2026-12-13
 
 - Chỉ review tác vụ installer ở dòng `- ` đầu UTODO; giữ nguyên dòng này

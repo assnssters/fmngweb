@@ -1,77 +1,73 @@
 # Independent reviewer status — 2026-12-13
 
 NOT READY: first `- ` task in UTODO.md (Linux self-extracting installers,
-Windows MSI, separate Actions workflow). That exact task remains unchanged.
+Windows MSI, separate Actions workflow). Exact task text remains unchanged.
 Only this task was reviewed; no subsequent task was taken.
 
-Review fix committed:
-- f286a60: restored/CLI MSI opt-outs (`0`) previously appeared checked.
-  UI.wxs now uses separate nullable UI properties and submits explicit 0/1
-  execution choices. XML-driven regression exercises all 16 combinations
-  of starting values and independent toggles.
-- 058dfb2: early independent-review checkpoint.
+Implementation and prior review retained:
+- Linux archives embed a single gzip static ELF per architecture; validate
+  OS/CPU/SHA/runtime, colored output and atomic executable replacement.
+- MSI offers elevated path/PATH/service installation, protected service data,
+  native SCM host, explicit absolute --root and graceful service shutdown.
+- Manual Build installers workflow builds four musl/MSVC targets with target
+  caches/static-link checks; uploads only installers, no private data/source.
+- 105f4b9 refreshes ACL component for changed roots; 58199b6/4345a91 add
+  native UI, upgrade, option/repair and changed-root smoke scripts to CI.
+- f286a60 fixed checked UI state for restored/CLI opt-outs (0).
 
-Implementation retained from prior worker:
-- Linux .sh embeds one gzip static ELF per architecture, validates OS/CPU,
-  SHA/runtime before writing, colored UI and atomic executable replacement.
-- Native per-machine MSI offers admin/path/PATH/service, defaults ON;
-  protected persistent service data; no source or private data bundled.
-- Native SCM host, explicit absolute --root, RUNNING after bind, graceful stop.
-- Manual Build installers workflow: four musl/MSVC targets, per-target cache,
-  static-link checks, installer-only upload and isolated smoke tests.
-- Implementation commits: 92ec01c, ef0cc70, 52d2cf6, c19a4a1; handoff 94a0655.
+This review's committed fixes:
+- 7ee5bd1: native UI smoke edits Unicode PathEdit and Browse/OK paths;
+  verifies submitted INSTALLFOLDER/DATADIR and aborts before installation.
+- a0e05bc: repair rejects changed PATH/service choices before costing,
+  preventing saved choices from disagreeing with installed components.
+- d759b4d: repair restores installed binary/data roots even when CLI paths
+  differ. Fresh installs/major upgrades keep explicit path overrides.
+- 5818d70: preserve isolated fixture/logs if cleanup uninstall fails.
+- Native smoke now checks rejected option changes and attempted root moves
+  for all four installed option combinations, including saved registry state.
 
-Reviewer verification completed locally:
-```sh
-cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked                         # 137 passed
-node --test tests/*.test.cjs                 # 177 passed after fix
-cargo build --release --locked
-cargo build --release --locked --target x86_64-unknown-linux-musl
-cargo check --tests --locked --target x86_64-pc-windows-gnu
-node tests/standalone_smoke.cjs ./target/release/winmng
-node tests/https_smoke.cjs ./target/release/winmng
-node tests/relay_smoke.cjs ./target/release/winmng
-/tmp/fmngweb-actionlint/actionlint .github/workflows/installers.yml
-git diff --check
-```
-Windows GNU was type-check only; two existing cfg-specific unused-import
-warnings in files/shell. No Windows runtime claim. Musl ELF has no interpreter
-or NEEDED entries. Independent Linux reviewer packaged the real musl binary,
-ran --check, installed to a temporary path with spaces, compared bytes and
-passed standalone HTTP/API smoke. No Linux blocker found.
+Reviewer verification completed locally on final source:
+    cargo fmt --all -- --check
+    cargo clippy --all-targets --locked -- -D warnings
+    cargo test --locked                         # 137 passed
+    node --test tests/*.test.cjs                 # 178 passed, none skipped
+    cargo build --release --locked
+    cargo build --release --locked --target x86_64-unknown-linux-musl
+    cargo check --tests --locked --target x86_64-pc-windows-gnu
+    node tests/standalone_smoke.cjs ./target/release/winmng
+    node tests/https_smoke.cjs ./target/release/winmng
+    node tests/relay_smoke.cjs ./target/release/winmng
+    node tests/standalone_smoke.cjs ./target/x86_64-unknown-linux-musl/release/winmng
+    /tmp/fmngweb-actionlint/actionlint .github/workflows/installers.yml
+    git diff --check
+Windows GNU is type-check only; two existing cfg-specific import warnings.
+Linux x64 runs natively; ARM64 real payload runs via QEMU/binfmt plus ARM64
+BusyBox shell. Both static payloads passed fresh packaging, --check, install
+into Unicode/quotes/semicolon/dollar paths, bytes/mode/data preservation and
+installed standalone HTTP/API smoke. No Linux blocker found.
+Artifacts: /tmp/winmng-independent-linux-review-VHNsc4 (outside Git).
 
-Both current x64/ARM64 WiX definitions compile/link/bind/default ICE validate
-under Wine WiX 5.0.2 with harmless PE fixtures; not WinMNG Windows runtime.
-Fixture outputs: /tmp/winmng-msi-review-fixtures/.
+Final x64/ARM64 WiX definitions compile/link/default ICE validate under Wine
+WiX 5.0.2 using harmless PE fixtures, NOT WinMNG Windows runtime. Compiled
+MSI COM query: restore/default actions 51–57, guard 58, CostInitialize 800
+in both UI/execute sequences. UI embedded C# also compiles locally.
+Fixtures: /tmp/winmng-review-roots-{x64,arm64}.msi (outside Git).
 
-Still missing before this task can be marked DONE:
-- Native Windows x64/ARM64 real MSI install, repair, service stop/start,
-  uninstall, PATH opt-out and data-preservation smoke.
-- Actual interactive UI/defaults/restored opt-out checks and major-upgrade
-  tests (current windows_smoke.ps1 does not test UI/major upgrades).
-- Verify reinstall/upgrade with changed DATADIR applies the private ACL to
-  the new location; permanent component keypath reuse warrants checking.
-- Real Linux ARM64 install/runtime. Hosted workflow has not run; origin
-  workflow lookup returned HTTP 404. No push or external workflow triggered.
-Native command: ./installer/windows_smoke.ps1 -Msi PATH_TO_REAL_MSI
-Build MSI first with installer/windows/build.ps1 on native Windows.
+Still missing before DONE:
+- Native Windows x64/ARM64 execution of real MSVC MSI: UI/defaults/restored
+  opt-outs/Unicode chooser, install, repair, SCM stop/start, uninstall, PATH,
+  maintenance guards, major upgrades, changed-root ACL and data preservation.
+- Native Linux ARM64 install/runtime (QEMU evidence is recorded above).
+- Actual hosted Build installers workflow result; no push/dispatch performed.
+Build using installer/windows/build.ps1 on native Windows, run
+installer/windows_ui_smoke.ps1 -Msi REAL_MSI, then windows_smoke.ps1
+-Msi REAL_MSI -UpgradeMsi HIGHER_VERSION_MSI. CI already invokes both.
 
-Browser smoke attempted: default Chromium command missing; using installed
-google-chrome reached CDP but timed out at Page.navigate before UI tests.
-This run cannot claim browser smoke passed. HTTP/API smoke above did pass.
+Browser smoke retried with installed Google Chrome: CDP Page.navigate
+timed out before UI tests; cannot claim browser smoke passed. HTTP/API did.
 
-Release preview restarted using the same temporary data directory:
-URL: http://127.0.0.1:8767 ; PID 2509915.
-Root: /tmp/fmngweb-build-preview-g6Py8I/data.
-Login/CSS/settings JS HTTP 200; process SHA matches latest x64 musl release
-and ./winmng. Existing config hash preserved. Binary/artifacts outside Git.
-No real user data changed or client files removed.
-
-Independent review continuation 2026-12-13 (HEAD 4345a91):
-- Reviewing new UI smoke, major upgrades and changed-root ACL fix with three
-  read-only agents; rerunning local build/test and actual Linux installation.
-- Commits 105f4b9/58199b6/4345a91 add ACL refresh and native UI/upgrade
-  coverage. These scripts still need real Windows execution evidence.
-- Only first UTODO task is in scope; its exact line remains unchanged.
+Latest release preview is running: http://127.0.0.1:8767 ; PID 2925904.
+Root: /tmp/fmngweb-build-preview-g6Py8I/data (same temporary root).
+Login/CSS/settings JS HTTP 200; process SHA matches final x64 musl release
+and ./winmng. Existing config hash preserved; binaries remain outside Git.
+No real user data changed, client files removed or other UTODO tasks edited.
