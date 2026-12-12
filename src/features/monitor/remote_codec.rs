@@ -198,8 +198,15 @@ fn vaapi_device() -> Result<std::path::PathBuf, String> {
 fn configure_encoder(cmd: &mut Command, codec: Codec, info: &CodecInfo, preset: &str, quality: u8) {
     // Preserve quality and exact dimensions. Quantizer scales differ by codec
     // and hardware; all command words below are application-owned/allowlisted.
+    // QSV and VAAPI treat global_quality=0 as unspecified and fall back to
+    // their default quality. Keep their best setting positive; explicit QP
+    // controls on NVENC/AMF can use zero. CPU baseline H.264 rejects CRF=0.
+    let minimum = u32::from(
+        matches!(info.device, "intel" | "vaapi")
+            || (codec == Codec::H264 && info.device == "cpu"),
+    );
     let quantizer = ((100 - quality.clamp(10, 100)) as u32 * 35 / 90)
-        .max(u32::from(codec == Codec::H264 && info.device == "cpu"))
+        .max(minimum)
         .to_string();
     if info.device == "vaapi" {
         cmd.args([
@@ -1135,6 +1142,37 @@ mod tests {
                     assert!(args.contains(&"format=nv12,hwupload"));
                     assert!(args.contains(&"-global_quality"));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn highest_hardware_quality_does_not_select_ffmpeg_default_quality() {
+        for info in implementations()
+            .into_iter()
+            .filter(|info| matches!(info.device, "intel" | "vaapi"))
+        {
+            let codec = Codec::parse(info.codec).unwrap();
+            for quality in 98..=100 {
+                let mut command = Command::new("ffmpeg");
+                configure_encoder(
+                    &mut command,
+                    codec,
+                    &info,
+                    info.default_preset,
+                    quality,
+                );
+                let args: Vec<_> = command
+                    .get_args()
+                    .map(|arg| arg.to_str().unwrap())
+                    .collect();
+                assert!(
+                    args.windows(2)
+                        .any(|pair| pair == ["-global_quality", "1"]),
+                    "{} quality {} must avoid the unspecified quality sentinel",
+                    info.encoder,
+                    quality
+                );
             }
         }
     }
