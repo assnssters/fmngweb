@@ -15,7 +15,7 @@
         en: Object.create(null),
         vi: Object.assign(Object.create(null), {
             'nav.monitor': 'Quản lý tác vụ', 'nav.console': 'Terminal', 'nav.files': 'Quản lý file',
-            'nav.desktop': 'Điều khiển từ xa', 'nav.modules': 'Module ứng dụng', 'nav.settings': 'Cài đặt',
+            'nav.desktop': 'Điều khiển từ xa', 'nav.modules': 'Kho module', 'nav.settings': 'Cài đặt',
             'nav.logout': 'Đăng xuất', 'settings.description': 'Tùy chọn được lưu trong trình duyệt này và áp dụng ngay.',
             'settings.interface': 'Giao diện', 'settings.language': 'Ngôn ngữ', 'settings.appearance': 'Chủ đề',
             'settings.light': 'Sáng', 'settings.dark': 'Tối', 'settings.toggleTheme': 'Chuyển sáng / tối',

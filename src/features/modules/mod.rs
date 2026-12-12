@@ -3,14 +3,16 @@ pub use backend::*;
 
 pub const SECTION: crate::builtins::Section = crate::builtins::Section {
     id: "modules",
-    path: "/app_modules",
-    label: "App Modules",
+    path: "/module_store",
+    label: "Module Store",
     translation_key: "nav.modules",
     icon: "fa-puzzle-piece",
     order: 40,
 };
 pub fn router() -> axum::Router<crate::AppState> {
     axum::Router::new()
+        .route("/module_store", axum::routing::get(page))
+        .route("/module_store/{id}", axum::routing::get(detail))
         .route("/app_modules", axum::routing::get(page))
         .merge(backend::router())
         .route("/app_modules/{id}", axum::routing::get(detail))

@@ -1148,8 +1148,8 @@ mod ui_tests {
             ("files", "file_manager.html", "File Manager"),
             ("shell", "shell.html", "Console"),
             ("monitor", "monitor.html", "Monitor"),
-            ("modules", "app_modules.html", "App Modules"),
-            ("modules", "app_module_detail.html", "App Modules"),
+            ("modules", "app_modules.html", "Module Store"),
+            ("modules", "app_module_detail.html", "Module Store"),
             ("settings", "settings.html", "Settings"),
         ] {
             if !builtins::enabled(feature) {
