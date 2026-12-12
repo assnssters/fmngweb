@@ -284,6 +284,25 @@ test('failed HTTP mouseup remains tracked for View only cleanup', async () => {
     }
 });
 
+test('a rejected HTTP press needs no release while an unconfirmed press still needs cleanup', async () => {
+    for (const failure of ['http', 'network']) {
+        const f = fixture(); f.apply({ allow_input: true });
+        const press = f.send('mousedown', { button: 'left' }); await tick();
+        if (failure === 'http') await f.finishHttp({ ok: false, status: 429 });
+        else await f.failHttp();
+        await press;
+        assert.equal(f.state().httpHeld, failure === 'http' ? 0 : 1);
+        const toggled = f.toggle(true); await tick();
+        if (failure === 'network') {
+            assert.equal(f.saves.length, 0, 'the host may have accepted a press before connection loss');
+            assert.equal(f.sent.at(-1).action, 'mouseup');
+            await f.finishHttp();
+        }
+        assert.equal(f.saves.length, 1, 'explicitly rejected press does not block the mode change');
+        f.saves.shift().resolve({ allow_input: false }); await toggled;
+    }
+});
+
 test('a slider save queued just before View only also waits for HTTP cleanup', async () => {
     const f = fixture(); f.apply({ allow_input: true });
     const press = f.send('mousedown', { button: 'left' }); await tick();

@@ -1576,6 +1576,8 @@ window.WinMNGSettings?.registerTranslations({
                 ...(controller ? { signal: controller.signal } : {})
             }).then(response => {
                 if (response.ok && payload.action === 'mouseup') desktopHttpButtons.delete(buttonKey);
+                if (!response.ok && payload.action === 'mousedown' && desktopHttpButtons.get(buttonKey) === payload)
+                    desktopHttpButtons.delete(buttonKey);
             }).catch(() => {}).finally(() => {
                 if (timer !== null) clearTimeout(timer);
             });
