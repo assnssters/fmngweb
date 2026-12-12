@@ -241,6 +241,28 @@ test('View only permission save waits for HTTP drag cleanup while all normal inp
     assert.deepEqual(f.sent.map(value => value.action), ['mousedown', 'mouseup']);
 });
 
+test('a concurrent slider save cannot persist disabled input before HTTP drag cleanup', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    const press = f.send('mousedown', { button: 'left', x_percent: 0.3, y_percent: 0.4 }); await tick();
+    const toggled = f.toggle(true);
+    f.element('setting-quality').value = '85';
+    const sliderSave = f.sandbox.saveRemoteControls(); await tick();
+    assert.equal(f.saves.length, 0, 'both saves wait while the accepted press is in flight');
+    await f.finishHttp();
+    assert.deepEqual(f.sent.map(value => value.action), ['mousedown', 'mouseup']);
+    assert.equal(f.saves.length, 0, 'slider cannot overtake cleanup mouseup');
+    await f.finishHttp(); await press;
+    assert.equal(f.saves.length, 1, 'the first save starts after cleanup response');
+    assert.equal(f.saves[0].patch.allow_input, false);
+    assert.equal(f.saves[0].patch.quality, 85);
+    f.saves.shift().resolve({ allow_input: false, quality: 85 }); await sliderSave; await tick();
+    assert.equal(f.saves.length, 1, 'toggle save remains serialized after the slider save');
+    assert.equal(f.saves[0].patch.allow_input, false);
+    f.saves.shift().resolve({ allow_input: false, quality: 85 }); await toggled;
+    assert.equal(f.element('setting-view-only').checked, true);
+    assert.equal(f.state().enabled, false);
+});
+
 test('resetting the IME after a mode change cancels composed commits and starts a fresh text context', () => {
     const timers = new Map(), sent = [];
     let nextTimer = 0;

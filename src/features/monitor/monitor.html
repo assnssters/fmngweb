@@ -922,6 +922,7 @@ window.WinMNGSettings?.registerTranslations({
         };
         const status = document.getElementById('rdp-settings-status');
         const save = async () => {
+            await desktopHttpCleanup;
             const value = window.WinMNGSettings?.saveRemoteDesktop
                 ? await window.WinMNGSettings.saveRemoteDesktop(patch)
                 : await remoteJson('/api/rdp/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
@@ -1423,9 +1424,10 @@ window.WinMNGSettings?.registerTranslations({
     let lastX = 0, lastY = 0, lastMoveTime = 0;
     function getMonitorIdx() { return getCurrentCfg().monitor; }
     let remoteInputEnabled = false, desktopInputGeneration = 0;
+    let desktopHttpCleanup = Promise.resolve();
     const desktopHttpButtons = new Map();
     function releaseDesktopHttpButtons() {
-        if (!desktopHttpButtons.size) return Promise.resolve();
+        if (!desktopHttpButtons.size) return desktopHttpCleanup;
         const releases = [...desktopHttpButtons.values()];
         desktopHttpButtons.clear();
         // HTTP has no disconnect cleanup. Finish any press already in flight,
@@ -1445,7 +1447,8 @@ window.WinMNGSettings?.registerTranslations({
         };
         desktopHttpPending++;
         desktopHttpRequest = desktopHttpRequest.then(release, release).finally(() => { desktopHttpPending--; });
-        return desktopHttpRequest;
+        desktopHttpCleanup = desktopHttpRequest;
+        return desktopHttpCleanup;
     }
     function setRemoteInputEnabled(enabled) {
         const changed = remoteInputEnabled !== enabled;
