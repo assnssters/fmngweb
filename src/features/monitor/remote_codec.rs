@@ -1454,6 +1454,45 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn accepted_input_without_encoder_output_times_out() {
+        let mut command = Command::new("sleep");
+        command
+            .arg("10")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        prepare_command(&mut command);
+        let mut child = command.spawn().unwrap();
+        let input = child.stdin.take().unwrap();
+        prepare_read(&input).unwrap();
+        let mut encoder = Encoder {
+            child,
+            input,
+            width: 2,
+            height: 2,
+            shared: Arc::new(Mutex::new(Shared {
+                frames: VecDeque::new(),
+                timestamps: VecDeque::new(),
+                queued_bytes: 0,
+                error: None,
+                diagnostics: Vec::new(),
+            })),
+            stop: Arc::new(AtomicBool::new(false)),
+            reader: None,
+        };
+        encoder.submit(&[0; 16], 123).unwrap();
+        assert!(encoder.has_pending_input());
+        let started = Instant::now();
+        assert_eq!(
+            encoder.poll().err().unwrap(),
+            "Video encoder output timed out"
+        );
+        assert!(started.elapsed() >= IO_TIMEOUT);
+        assert!(started.elapsed() < IO_TIMEOUT + Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn stalled_input_reports_reader_failure_without_relocking_shared_state() {
         let mut command = Command::new("sleep");
         command
