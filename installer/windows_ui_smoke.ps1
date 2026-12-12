@@ -18,8 +18,11 @@ public static class WinMNGInstallerUI {
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumWindow callback, IntPtr parameter);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int maximum);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, UIntPtr word, IntPtr value);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, StringBuilder text, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, string text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, IntPtr value, uint flags, uint timeout, out UIntPtr result);
     public static IntPtr[] Windows(uint process) {
         var windows = new List<IntPtr>();
@@ -35,10 +38,29 @@ public static class WinMNGInstallerUI {
         EnumChildWindows(parent, (window, parameter) => { windows.Add(window); return true; }, IntPtr.Zero);
         return windows.ToArray();
     }
-    public static string Text(IntPtr window) {
+    public static string RawText(IntPtr window) {
         var text = new StringBuilder(4096); UIntPtr result;
         SendMessageTimeout(window, 13, (UIntPtr)4096, text, 2, 2000, out result);
-        return text.ToString().Replace("&", "");
+        return text.ToString();
+    }
+    public static string Text(IntPtr window) { return RawText(window).Replace("&", ""); }
+    public static string ClassName(IntPtr window) {
+        var name = new StringBuilder(256);
+        if (GetClassName(window, name, name.Capacity) == 0) throw new Exception("Cannot read control class.");
+        return name.ToString();
+    }
+    public static bool Visible(IntPtr window) { return IsWindowVisible(window); }
+    public static void Focus(IntPtr window) {
+        // WM_NEXTDLGCTL runs SetFocus on the installer UI thread. Moving from
+        // PathEdit to its button also delivers the real focus-change notification.
+        UIntPtr result;
+        if (SendMessageTimeout(GetParent(window), 0x28, (UIntPtr)(ulong)window.ToInt64(), (IntPtr)1, 2, 5000, out result) == IntPtr.Zero) throw new Exception("Cannot focus installer control.");
+    }
+    public static void SetText(IntPtr window, string text) {
+        Focus(window);
+        UIntPtr result;
+        if (SendMessageTimeout(window, 12, UIntPtr.Zero, text, 2, 5000, out result) == IntPtr.Zero || result == UIntPtr.Zero) throw new Exception("Cannot edit installation folder.");
+        if (RawText(window) != text) throw new Exception("Installation folder edit did not retain Unicode text.");
     }
     public static uint Checked(IntPtr window) {
         UIntPtr result;
@@ -91,7 +113,11 @@ try {
     $dataFolder = Join-Path $temporary 'Dữ liệu kiểm tra'
     $registry.SetValue('InstallFolder', $installFolder)
     $registry.SetValue('DataFolder', $dataFolder)
-    function Invoke-UiCase([string]$Label, [string]$PathChoice, [string]$ServiceChoice, [bool]$TogglePath, [bool]$ToggleService, [bool]$Restored) {
+    function Assert-SubmittedFolder([string]$Content, [string]$Property, [string]$Expected, [string]$Label) {
+        $match = [regex]::Match($Content, '(?m)^Property\(S\): ' + [regex]::Escape($Property) + ' = ([^\r\n]*)\r?$')
+        if (-not $match.Success -or $match.Groups[1].Value.TrimEnd('\') -ine $Expected.TrimEnd('\')) { throw "$Label submitted the wrong $Property folder." }
+    }
+    function Invoke-UiCase([string]$Label, [string]$PathChoice, [string]$ServiceChoice, [bool]$TogglePath, [bool]$ToggleService, [bool]$Restored, [string]$SelectedFolder = '', [bool]$UseBrowse = $false) {
         if ($Restored) {
             $registry.SetValue('Path', $PathChoice)
             $registry.SetValue('Service', $ServiceChoice)
@@ -128,6 +154,43 @@ try {
         $deadline = [DateTime]::UtcNow.AddSeconds(5)
         while (([WinMNGInstallerUI]::Checked($pathControl) -ne $expectedPath -or [WinMNGInstallerUI]::Checked($serviceControl) -ne $expectedService) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
         if ([WinMNGInstallerUI]::Checked($pathControl) -ne $expectedPath -or [WinMNGInstallerUI]::Checked($serviceControl) -ne $expectedService) { throw "$Label did not apply independent checkbox clicks." }
+        $expectedInstallFolder = $installFolder
+        if ($SelectedFolder) {
+            if ($UseBrowse) {
+                if (-not $controls.ContainsKey('Browse...')) { throw "$Label did not expose the folder chooser." }
+                [WinMNGInstallerUI]::Click($controls['Browse...'])
+                $browseEdit = [IntPtr]::Zero
+                $browseOk = [IntPtr]::Zero
+                $deadline = [DateTime]::UtcNow.AddSeconds(10)
+                do {
+                    foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
+                        $children = @([WinMNGInstallerUI]::Children($window) | Where-Object { [WinMNGInstallerUI]::Visible($_) })
+                        $ok = @($children | Where-Object { [WinMNGInstallerUI]::Text($_) -eq 'OK' })
+                        $edits = @($children | Where-Object { [WinMNGInstallerUI]::ClassName($_) -eq 'Edit' -and [WinMNGInstallerUI]::RawText($_).TrimEnd('\') -ieq $installFolder.TrimEnd('\') })
+                        if ($ok.Count -eq 1 -and $edits.Count -eq 1) { $browseEdit = $edits[0]; $browseOk = $ok[0]; break }
+                    }
+                    if ($browseEdit -ne [IntPtr]::Zero) { break }
+                    Start-Sleep -Milliseconds 100
+                } while ([DateTime]::UtcNow -lt $deadline)
+                if ($browseEdit -eq [IntPtr]::Zero) { throw "$Label did not open the folder chooser with one path edit." }
+                [WinMNGInstallerUI]::SetText($browseEdit, $SelectedFolder)
+                [WinMNGInstallerUI]::Focus($browseOk)
+                [WinMNGInstallerUI]::Click($browseOk)
+                $deadline = [DateTime]::UtcNow.AddSeconds(10)
+                while ([WinMNGInstallerUI]::Visible($browseOk) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
+                if ([WinMNGInstallerUI]::Visible($browseOk)) { throw "$Label did not accept the selected folder." }
+            } else {
+                $pathEdits = @(foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
+                    foreach ($control in [WinMNGInstallerUI]::Children($window)) {
+                        if ([WinMNGInstallerUI]::Visible($control) -and [WinMNGInstallerUI]::ClassName($control) -eq 'Edit' -and [WinMNGInstallerUI]::RawText($control).TrimEnd('\') -ieq $installFolder.TrimEnd('\')) { $control }
+                    }
+                })
+                if ($pathEdits.Count -ne 1) { throw "$Label did not show exactly one installation path edit." }
+                [WinMNGInstallerUI]::SetText($pathEdits[0], $SelectedFolder)
+            }
+            [WinMNGInstallerUI]::Focus($controls['Install'])
+            $expectedInstallFolder = $SelectedFolder
+        }
         [WinMNGInstallerUI]::Click($controls['Install'])
         $deadline = [DateTime]::UtcNow.AddSeconds(40)
         do {
@@ -146,7 +209,10 @@ try {
         foreach ($entry in @(@('ADDTOPATH', $expectedPath), @('INSTALLSERVICE', $expectedService))) {
             if ($content -notmatch ('(?m)^Property\(S\): ' + $entry[0] + ' = ' + $entry[1] + '\s*$')) { throw "$Label submitted the wrong $($entry[0]) value." }
         }
+        Assert-SubmittedFolder $content 'INSTALLFOLDER' $expectedInstallFolder $Label
+        Assert-SubmittedFolder $content 'DATADIR' $dataFolder $Label
         if (Test-Path -LiteralPath $installFolder) { throw "$Label wrote the installation directory before the abort." }
+        if (Test-Path -LiteralPath $expectedInstallFolder) { throw "$Label wrote the selected installation directory before the abort." }
         if (Test-Path -LiteralPath $dataFolder) { throw "$Label wrote the data directory before the abort." }
         if ($installer.ProductState($product) -ne -1) { throw "$Label registered a product before the abort." }
         $process.Dispose()
@@ -154,6 +220,8 @@ try {
         Write-Output "MSI UI $Label passed."
     }
     Invoke-UiCase 'defaults' '1' '1' $false $false $false
+    Invoke-UiCase 'unicode-path-edit' '1' '1' $false $false $false (Join-Path $temporary 'Ứng dụng đã chọn & sửa')
+    Invoke-UiCase 'unicode-folder-chooser' '1' '1' $false $false $false (Join-Path $temporary 'Thư mục đã duyệt & chọn') $true
     foreach ($pathChoice in @('0', '1')) {
         foreach ($serviceChoice in @('0', '1')) {
             foreach ($togglePath in @($false, $true)) {
@@ -165,7 +233,7 @@ try {
         }
     }
     $successful = $true
-    Write-Output 'Native MSI UI defaults, 16 independent checkbox combinations and four restored choices passed.'
+    Write-Output 'Native MSI UI defaults, Unicode path edit/folder chooser, 16 independent checkbox combinations and four restored choices passed.'
 } finally {
     if ($process) {
         if (-not $process.HasExited) {
