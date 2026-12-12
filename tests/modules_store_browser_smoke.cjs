@@ -127,9 +127,24 @@ async function main() {
         assert.equal(JSON.parse(await fs.readFile(manifestPath, 'utf8')).version, '2.0.0');
         assert.equal(await fs.readFile(path.join(root, 'modules', id, 'module_config.json'), 'utf8'), retained);
         assert.equal(await fs.readFile(path.join(root, 'modules', id, 'data', 'giữ.txt'), 'utf8'), 'dữ liệu riêng');
+        const retainedId = 'retained-module';
+        await fs.mkdir(path.join(root, 'modules', retainedId));
+        await fs.writeFile(path.join(root, 'modules', retainedId, 'manifest.json'), JSON.stringify({ id: retainedId, name: 'Existing module', version: '1.0', html: '<p>Existing</p>' }));
+        await evaluate('window.dispatchEvent(new Event("winmng:modules-changed"));true');
+        await settled('document.getElementById("drawer-module-links").children.length===2', 'existing module appears alongside store module');
         await click('#drawer-toggle'); await pause(250);
         assert.ok((await evaluate('document.getElementById("drawer-module-links").textContent')).includes(hostile));
         assert.equal(await evaluate('document.querySelectorAll("#drawer-module-links img").length'), 0);
+        const initialOrder = await evaluate('Array.from(document.getElementById("drawer-module-links").children,node=>node.dataset.moduleId)');
+        const dragSource = await evaluate('(()=>{const r=document.querySelector("#drawer-module-links li:first-child .drawer-module-grip").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
+        const dragTarget = await evaluate('(()=>{const r=document.querySelector("#drawer-module-links li:last-child a").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
+        await call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...dragSource });
+        await call('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, ...dragTarget });
+        await call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...dragTarget });
+        assert.deepEqual(await evaluate('Array.from(document.getElementById("drawer-module-links").children,node=>node.dataset.moduleId)'), initialOrder.slice().reverse(), 'pointer drag reorders module tabs');
+        await evaluate('window.dispatchEvent(new Event("winmng:modules-changed"));true');
+        await settled('!document.getElementById("drawer-module-refresh").disabled', 'drawer refresh after reorder');
+        assert.deepEqual(await evaluate('Array.from(document.getElementById("drawer-module-links").children,node=>node.dataset.moduleId)'), initialOrder.slice().reverse(), 'module order persists through refresh');
         const handle = await evaluate('(()=>{const r=document.getElementById("drawer-resize").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
         await call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...handle });
         await call('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: 520, y: handle.y });
@@ -144,13 +159,14 @@ async function main() {
         await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
         assert.ok(Math.abs((await evaluate('document.getElementById("side-drawer").getBoundingClientRect().width')) - 250) <= 2, 'touch drag changes drawer width');
         await click(row + ' .drawer-module-remove');
-        await settled('document.getElementById("drawer-module-links").children.length===0', 'drawer uninstall removes module tab');
+        await settled('!document.querySelector(' + JSON.stringify(row) + ') && document.getElementById("drawer-module-links").children.length===1', 'drawer uninstall removes selected module tab');
         await assert.rejects(fs.stat(path.join(root, 'modules', id)), { code: 'ENOENT' });
+        assert.equal(JSON.parse(await fs.readFile(path.join(root, 'modules', retainedId, 'manifest.json'), 'utf8')).id, retainedId, 'uninstall retains unrelated installed module');
         assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".drawer-links a[data-section]"),node=>node.dataset.section)'), builtins, 'uninstall preserves all default tabs');
         assert.equal(await evaluate('__confirmations.length'), 1);
         assert.deepEqual(errors, [], 'complete store and drawer have no browser exceptions');
         assert.ok(repoLogs.includes('GET /index.json') && repoLogs.includes('GET /1.0.0.json') && repoLogs.includes('GET /2.0.0.json'), 'Python static repo served catalog and both versions');
-        console.log('Module Store release Chromium passed: URL catalog, safe Unicode, version install/update retaining data, dynamic drawer/uninstall, desktop/touch resize, and preserved built-in tabs.');
+        console.log('Module Store release Chromium passed: URL catalog, safe Unicode, version install/update retaining data, dynamic drawer/uninstall/reorder, desktop/touch resize, and preserved built-in tabs.');
     } finally { socket?.close(); await stop(chrome); await stop(server); await stop(repository); await fs.rm(temporary, { recursive: true, force: true }); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
