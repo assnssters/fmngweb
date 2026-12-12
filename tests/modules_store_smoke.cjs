@@ -165,7 +165,7 @@ async function main() {
         assert.deepEqual((await api('/api/modules/list')).modules.map(module => module.id), ['direct_module']);
         await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
         for (const [name, bytes] of protectedFiles) assert.deepEqual(await fs.readFile(path.join(data, name)), bytes, name + ' unchanged');
-        await until(async () => !(await fs.readdir(path.join(data, 'modules'))).some(name => name.startsWith('.stage-') || name.startsWith('.previous-')), 'package staging cleanup');
+        await until(async () => !(await fs.readdir(path.join(data, 'modules'))).some(name => name.startsWith('.import-') || name.startsWith('.stage-') || name.startsWith('.previous-')), 'package staging cleanup');
         console.log('Module store: Python static root/catalog/worker/direct manifest, authenticated install/update, version conflicts, hash/ID rollback, data preservation and uninstall passed.');
     } catch (error) { console.error(output, repositoryOutput); throw error; }
     finally {
