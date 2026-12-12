@@ -7,6 +7,7 @@
 }
 #wm-file-picker:not([open]), #wm-file-picker [hidden] { display: none !important; }
 #wm-file-picker::backdrop { background: #0008; }
+#wm-picker-content { display: flex; flex-direction: column; gap: 8px; flex: 1; min-height: 0; overflow: auto; }
 #wm-file-picker h2 { margin: 0; font-size: 18px; }
 #wm-file-picker button, #wm-file-picker input { box-sizing: border-box; font: inherit; color: inherit; border: 1px solid var(--card-border, #ccc); border-radius: 4px; padding: 6px 9px; background: var(--bg-color, #f7f7f7); min-width: 0; }
 #wm-file-picker button { cursor: pointer; touch-action: manipulation; }
@@ -19,12 +20,14 @@
 #wm-file-picker .wm-picker-row { display: block; width: 100%; text-align: left; border: 0; border-radius: 0; border-bottom: 1px solid var(--card-border, #ccc); overflow-wrap: anywhere; white-space: pre-wrap; }
 #wm-file-picker .wm-picker-row[aria-pressed=true] { background: var(--primary, #0678d4); color: #fff; }
 #wm-picker-status, #wm-picker-selection { margin: 0; overflow-wrap: anywhere; flex-shrink: 0; }
+#wm-picker-selection { max-height: 2.8em; overflow: auto; }
 #wm-picker-status:empty { display: none; }
 #wm-picker-status[data-error=true] { color: #d33; }
 #wm-picker-pagination, #wm-picker-footer { justify-content: flex-end; }
 #wm-file-picker #wm-picker-select { background: var(--primary, #0678d4); color: #fff; }
 @media (max-height: 420px) {
     #wm-file-picker { gap: 4px; padding: 6px; }
+    #wm-picker-content { gap: 4px; }
     #wm-file-picker h2 { font-size: 14px; }
     #wm-file-picker button, #wm-file-picker input { padding: 3px 6px; }
 }

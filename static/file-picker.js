@@ -76,10 +76,11 @@
             const session = { controllers: new Set() }; active = session;
             const opener = document.activeElement;
             let current = '', loaded = false, items = [], page = 0, selection = null;
-            let generation = 0, listing = null, busy = false, editKind = null;
+            let generation = 0, listing = null, busy = false, editKind = null, editTarget = null;
             const dialog = element('dialog', 'wm-file-picker');
             dialog.setAttribute('aria-labelledby', 'wm-picker-title');
-            dialog.append(element('h2', 'wm-picker-title', 'Choose a server path'));
+            const content = element('div', 'wm-picker-content'); dialog.append(content);
+            content.append(element('h2', 'wm-picker-title', 'Choose a server path'));
             const toolbar = element('form', 'wm-picker-navigation');
             const pathInput = element('input', 'wm-picker-path'); pathInput.type = 'text';
             pathInput.autocomplete = 'off'; pathInput.spellcheck = false; pathInput.maxLength = 32768;
@@ -89,27 +90,27 @@
             const drives = button('wm-picker-drives', 'Drives', () => navigate(''));
             toolbar.append(pathInput, go, up, drives);
             toolbar.addEventListener('submit', event => { event.preventDefault(); if (!busy) navigate(pathInput.value); });
-            dialog.append(toolbar);
+            content.append(toolbar);
             const actions = element('div', 'wm-picker-actions');
             const createFile = button('wm-picker-create-file', 'Create file', () => edit('file'));
             const createDirectory = button('wm-picker-create-directory', 'Create folder', () => edit('directory'));
             const rename = button('wm-picker-rename', 'Rename', () => edit('rename'));
             const upload = button('wm-picker-upload', 'Upload', () => uploadInput.click());
             const uploadInput = element('input', 'wm-picker-upload-input'); uploadInput.type = 'file'; uploadInput.multiple = true; uploadInput.hidden = true;
-            actions.append(createFile, createDirectory, rename, upload, uploadInput); dialog.append(actions);
+            actions.append(createFile, createDirectory, rename, upload, uploadInput); content.append(actions);
             const nameForm = element('form', 'wm-picker-name-form'); nameForm.hidden = true;
             const nameLabel = element('label', null, 'Name'); nameLabel.htmlFor = 'wm-picker-name';
             const nameInput = element('input', 'wm-picker-name'); nameInput.required = true; nameInput.autocomplete = 'off'; nameInput.maxLength = 255;
             const nameSubmit = element('button', 'wm-picker-name-submit', 'Save'); nameSubmit.type = 'submit';
             const nameCancel = button('wm-picker-name-cancel', 'Cancel', () => { nameForm.hidden = true; editKind = null; pathInput.focus({ preventScroll: true }); });
-            nameForm.append(nameLabel, nameInput, nameSubmit, nameCancel); dialog.append(nameForm);
-            const status = element('p', 'wm-picker-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); dialog.append(status);
-            const list = element('div', 'wm-picker-list'); list.setAttribute('aria-label', text('Server path')); dialog.append(list);
+            nameForm.append(nameLabel, nameInput, nameSubmit, nameCancel); content.append(nameForm);
+            const status = element('p', 'wm-picker-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); content.append(status);
+            const list = element('div', 'wm-picker-list'); list.setAttribute('aria-label', text('Server path')); content.append(list);
             const pager = element('div', 'wm-picker-pagination');
             const previous = button('wm-picker-prev', 'Previous', () => { page--; render(); });
             const pageLabel = element('span', 'wm-picker-page');
             const next = button('wm-picker-next', 'Next', () => { page++; render(); });
-            pager.append(previous, pageLabel, next); dialog.append(pager);
+            pager.append(previous, pageLabel, next); content.append(pager);
             const selected = element('p', 'wm-picker-selection'); selected.setAttribute('aria-live', 'polite'); dialog.append(selected);
             const footer = element('div', 'wm-picker-footer');
             const cancel = button('wm-picker-cancel', 'Cancel', () => finish(null));
@@ -165,6 +166,7 @@
                     row.dataset.path = path; row.dataset.directory = String(!!item.is_dir);
                     row.addEventListener('click', () => {
                         if (busy) return;
+                        nameForm.hidden = true; editKind = null; editTarget = null;
                         if (item.is_dir) navigate(path);
                         else if (mode !== 'directory') { selection = { path, name: item.name, isDirectory: false }; update(); }
                     });
@@ -209,7 +211,7 @@
             }
             function edit(kind) {
                 if (busy || !loaded || !current) return;
-                editKind = kind; nameForm.hidden = false;
+                editKind = kind; editTarget = selection; nameForm.hidden = false;
                 nameInput.value = kind === 'rename' ? selection.name : '';
                 nameInput.focus({ preventScroll: true }); nameInput.select();
             }
@@ -222,7 +224,7 @@
             }
             nameForm.addEventListener('submit', event => {
                 event.preventDefault(); if (busy || !editKind || !nameInput.value) return;
-                const kind = editKind, value = nameInput.value, target = selection, directory = current;
+                const kind = editKind, value = nameInput.value, target = editTarget, directory = current;
                 mutation(async () => {
                     const data = kind === 'rename'
                         ? await request('/api/files/rename', { old_path: target.path, new_name: value })
@@ -259,10 +261,13 @@
                     if (live()) finish(result);
                 });
             }
-            dialog.addEventListener('cancel', event => { event.preventDefault(); });
+            let composing = false;
+            dialog.addEventListener('compositionstart', () => { composing = true; });
+            dialog.addEventListener('compositionend', () => { composing = false; });
+            dialog.addEventListener('cancel', event => { event.preventDefault(); if (!composing) finish(null); });
             dialog.addEventListener('keydown', event => {
                 event.stopPropagation();
-                if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+                if (event.key === 'Escape' && !composing && !event.isComposing && event.keyCode !== 229) {
                     event.preventDefault();
                     if (!nameForm.hidden && !busy) nameCancel.click(); else finish(null);
                 }
