@@ -151,4 +151,12 @@ case "$1" in -s) printf Linux ;; *) printf ${process.arch === 'x64' ? 'aarch64' 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /dynamic ELF interpreter|shared-library/);
   });
+  await t.test('packaging rejects an existing output directory without leaving an archive inside it', () => {
+    const output = path.join(temporary, 'output directory.sh');
+    fs.mkdirSync(output);
+    const result = packageBinary(binary, target, output);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Output must be a file/);
+    assert.deepEqual(fs.readdirSync(output), []);
+  });
 });

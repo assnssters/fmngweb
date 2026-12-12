@@ -30,6 +30,7 @@ checksum=${checksum%% *}
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 output_dir=$(dirname -- "$output")
 [ -d "$output_dir" ] || { printf 'Output directory does not exist: %s\n' "$output_dir" >&2; exit 1; }
+[ ! -d "$output" ] || { printf 'Output must be a file, not a directory: %s\n' "$output" >&2; exit 1; }
 temporary=$(mktemp "$output_dir/.winmng-package.XXXXXX")
 trap 'rm -f -- "$temporary"' 0
 trap 'exit 1' HUP INT TERM
