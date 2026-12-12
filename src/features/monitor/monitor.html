@@ -35,7 +35,7 @@ window.WinMNGSettings?.registerTranslations({
         "Clipboard sync needs HTTPS or localhost.": "Đồng bộ bảng nhớ tạm cần HTTPS hoặc localhost.",
         "Allow browser clipboard access to receive remote text.": "Cho phép trình duyệt truy cập bảng nhớ tạm để nhận văn bản từ xa.",
         "Connection is slow. Wait before typing again.": "Kết nối chậm. Hãy chờ trước khi nhập tiếp.",
-        "Allow remote keyboard and mouse": "Cho phép bàn phím và chuột từ xa",
+        "View only": "Chỉ xem",
         "Close": "Đóng",
         "No displays available. Start a desktop on this machine.": "Chưa có màn hình. Hãy mở desktop trên máy này.",
         "Could not load displays.": "Không tải được danh sách màn hình.",
@@ -334,6 +334,19 @@ window.WinMNGSettings?.registerTranslations({
         pointer-events: none;
     }
 
+    #remote-cursor.view-only { width: 12px !important; height: 16px !important; }
+    #remote-cursor.view-only::after {
+        content: '';
+        position: absolute;
+        left: 2px;
+        top: 17px;
+        width: 10px;
+        height: 2px;
+        border-radius: 1px;
+        background: #ff6b78;
+        transform: rotate(-45deg);
+    }
+
     #remote-keybar {
         display: grid;
         grid-template-columns: repeat(8, minmax(max-content, 1fr));
@@ -413,8 +426,8 @@ window.WinMNGSettings?.registerTranslations({
                         <button type="button" class="close-btn" onclick="toggleSettingsModalRDP()" aria-label="Close" data-i18n-aria-label="Close">&times;</button>
                     </div>
                     <label class="rdp-toggle">
-                        <span data-i18n="Allow remote keyboard and mouse">Allow remote keyboard and mouse</span>
-                        <input id="setting-allow-input" type="checkbox" onchange="saveRemoteControls().then(() => startWebSocketRDP(getCurrentCfg())).catch(() => {})">
+                        <span data-i18n="View only">View only</span>
+                        <input id="setting-view-only" type="checkbox" role="switch" checked onchange="toggleRemoteViewOnly().catch(() => {})">
                     </label>
                     <label class="rdp-toggle">
                         <span data-i18n="Show shortcut keys">Show shortcut keys</span>
@@ -540,6 +553,7 @@ window.WinMNGSettings?.registerTranslations({
     const remoteText = (key) => window.WinMNGSettings?.t(key, key) || key;
     let remoteControls = window.WinMNGSettings?.getRemoteDesktop() || { backend: 'auto', allow_input: false };
     let remoteSave = Promise.resolve();
+    let remoteControlsRevision = 0;
     let leavingRemote = false;
     const remoteDialogIds = ['rdp-settings-modal', 'tutorial-modal'];
     const remoteDialogFocus = new WeakMap();
@@ -858,7 +872,8 @@ window.WinMNGSettings?.registerTranslations({
 
     function applyRemoteControls(value, applyQuality = false) {
         remoteControls = { ...remoteControls, ...value };
-        document.getElementById('setting-allow-input').checked = !!remoteControls.allow_input;
+        document.getElementById('setting-view-only').checked = !remoteControls.allow_input;
+        setRemoteInputEnabled(!!remoteControls.allow_input);
         if (applyQuality) {
             for (const name of ['fps', 'quality', 'scale']) {
                 const number = name === 'scale' ? Math.round(remoteControls.scale * 100) : remoteControls[name];
@@ -869,16 +884,35 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     async function loadRemoteControls(applyQuality = false) {
+        const revision = remoteControlsRevision;
         const value = window.WinMNGSettings?.loadRemoteDesktop
             ? await window.WinMNGSettings.loadRemoteDesktop()
             : await remoteJson('/api/rdp/settings');
-        applyRemoteControls(value, applyQuality);
+        if (revision === remoteControlsRevision && !document.getElementById('setting-view-only').disabled)
+            applyRemoteControls(value, applyQuality);
         return value;
     }
 
+    async function toggleRemoteViewOnly() {
+        const toggle = document.getElementById('setting-view-only');
+        toggle.disabled = true;
+        // Disabling takes effect before the network round trip. Enabling waits
+        // for confirmation so a failed save cannot permit remote input.
+        if (toggle.checked) setRemoteInputEnabled(false);
+        try {
+            const value = await saveRemoteControls();
+            applyRemoteControls(value);
+            await startWebSocketRDP(getCurrentCfg());
+        } catch (error) {
+            applyRemoteControls(remoteControls);
+            throw error;
+        } finally { toggle.disabled = false; }
+    }
+
     function saveRemoteControls() {
+        remoteControlsRevision++;
         const patch = {
-            allow_input: document.getElementById('setting-allow-input').checked,
+            allow_input: !document.getElementById('setting-view-only').checked,
             fps: Number(document.getElementById('setting-fps').value),
             quality: Number(document.getElementById('setting-quality').value),
             scale: Number(document.getElementById('setting-scale').value) / 100
@@ -1385,6 +1419,34 @@ window.WinMNGSettings?.registerTranslations({
 
     let lastX = 0, lastY = 0, lastMoveTime = 0;
     function getMonitorIdx() { return getCurrentCfg().monitor; }
+    let remoteInputEnabled = false, desktopInputGeneration = 0;
+    function setRemoteInputEnabled(enabled) {
+        const changed = remoteInputEnabled !== enabled;
+        remoteInputEnabled = enabled;
+        remoteCursor.classList.toggle('view-only', !enabled);
+        interactionLayer.style.cursor = enabled ? 'default' : 'none';
+        if (changed) {
+            stopRemoteKeyRepeat();
+            resetRemoteModifiers();
+            desktopInput.reset();
+        }
+        if (!enabled && changed) {
+            desktopInputGeneration++;
+            cancelNativeMove();
+            pointerQueue.length = 0;
+            desktopTouch.cancel();
+            releaseNativePointer();
+            pointerButtons.clear();
+            remoteKeyboard.close();
+            // Disconnect cleanup releases accepted buttons even after the
+            // server's allow_input flag changes. Unsent input is discarded.
+            const socket = desktopInputSocket;
+            if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
+            clearDesktopInputSocket(socket);
+            if (socket) { try { socket.close(); } catch (_) {} }
+        }
+        if (changed) startClipS2C(true);
+    }
     let desktopInputSocket = null, desktopSocketTarget = null, nextDesktopInputId = 0;
     const desktopInputAcks = new Map();
     const desktopInputWaiters = [];
@@ -1412,7 +1474,7 @@ window.WinMNGSettings?.registerTranslations({
         // These events have not reached the wire. Resume their serialized
         // queues through the available transport without replaying sent input.
         for (const waiter of desktopInputWaiters.splice(0))
-            waiter.resolve(sendDesktopAction(waiter.payload, waiter.waitForAck, waiter.onSend));
+            waiter.resolve(sendDesktopAction(waiter.payload, waiter.waitForAck, waiter.onSend, waiter.generation));
     }
     function acknowledgeDesktopInput(message) {
         const pending = desktopInputAcks.get(message.id);
@@ -1424,10 +1486,11 @@ window.WinMNGSettings?.registerTranslations({
             document.getElementById('rdp-settings-status').textContent = message.error;
         while (desktopInputWaiters.length && desktopInputAcks.size < desktopInputWindow) {
             const waiter = desktopInputWaiters.shift();
-            waiter.resolve(sendDesktopAction(waiter.payload, waiter.waitForAck, waiter.onSend));
+            waiter.resolve(sendDesktopAction(waiter.payload, waiter.waitForAck, waiter.onSend, waiter.generation));
         }
     }
-    function sendDesktopAction(source, waitForAck = false, onSend = () => {}) {
+    function sendDesktopAction(source, waitForAck = false, onSend = () => {}, generation = desktopInputGeneration) {
+        if (!remoteInputEnabled || generation !== desktopInputGeneration) { onSend(); return Promise.resolve(); }
         const payload = typeof source === 'function' ? source() : source;
         const socket = desktopInputSocket;
         if (socket?.readyState === 1 && desktopSocketTarget === desktopActionTarget(payload) && desktopHttpPending === 0) {
@@ -1437,7 +1500,7 @@ window.WinMNGSettings?.registerTranslations({
             // The keyboard and pointer drains each wait here before sending
             // another event, so this list has at most two pending entries.
             if (desktopInputAcks.size >= desktopInputWindow)
-                return new Promise(resolve => desktopInputWaiters.push({ payload: source, waitForAck, onSend, resolve }));
+                return new Promise(resolve => desktopInputWaiters.push({ payload: source, waitForAck, onSend, resolve, generation }));
             const id = ++nextDesktopInputId;
             const timer = setTimeout(() => {
                 if (socket !== desktopInputSocket) return;
@@ -1453,6 +1516,7 @@ window.WinMNGSettings?.registerTranslations({
             return acknowledged;
         }
         const send = () => {
+            if (!remoteInputEnabled || generation !== desktopInputGeneration) { onSend(); return; }
             const payload = typeof source === 'function' ? source() : source;
             onSend();
             const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -1490,6 +1554,7 @@ window.WinMNGSettings?.registerTranslations({
         } finally { pointerRequest = false; }
     }
     function sendAction(action, coords, pointerType = 'mouse') {
+        if (!remoteInputEnabled) return Promise.resolve();
         let config = getCurrentCfg();
         const button = coords?.button || 'left';
         // A release must reach the desktop that received the press, even if
@@ -1509,7 +1574,8 @@ window.WinMNGSettings?.registerTranslations({
                 return Promise.resolve();
             }
             keyboardPending++; keyboardPendingBytes += bytes;
-            const send = () => sendDesktopAction(payload).finally(() => { keyboardPending--; keyboardPendingBytes -= bytes; });
+            const generation = desktopInputGeneration;
+            const send = () => sendDesktopAction(payload, false, () => {}, generation).finally(() => { keyboardPending--; keyboardPendingBytes -= bytes; });
             keyboardRequest = keyboardRequest.then(send, send);
             return keyboardRequest;
         }
@@ -1564,9 +1630,10 @@ window.WinMNGSettings?.registerTranslations({
         lastX = event.clientX; lastY = event.clientY;
         const coords = getCoords(lastX, lastY, button);
         desktopTouch.sync(coords);
-        remoteCursor.style.visibility = 'hidden';
+        remoteCursor.style.visibility = remoteInputEnabled ? 'hidden' : 'visible';
         return coords;
     }
+    img.addEventListener('pointerleave', () => { remoteCursor.style.visibility = 'hidden'; });
     function syncNativeButtons(event) {
         // Pointer Events reports chorded presses/releases as pointermove, not
         // another pointerdown/up. Reconcile the mask to retain every button.
@@ -1900,6 +1967,11 @@ window.WinMNGSettings?.registerTranslations({
             }
         }
         function clear() { committed = ''; input.value = ''; }
+        function reset() {
+            clearTimeout(commitTimer); commitTimer = null;
+            composing = skipLineInput = skipEmptyDelete = enterConsumedComposition = false;
+            clear();
+        }
         function enter(event) {
             if (event?.cancelable) event.preventDefault();
             flush(); send('key', { key: 'Enter', ...flags(event) }); clear();
@@ -2003,7 +2075,7 @@ window.WinMNGSettings?.registerTranslations({
             flush();
         });
         input.addEventListener('keyup', keyup);
-        return { keydown, keyup, clear, press, setSticky, resetModifiers, flags, updateModifier };
+        return { keydown, keyup, clear, reset, press, setSticky, resetModifiers, flags, updateModifier };
     }
     const desktopInput = createDesktopInputBridge(hiddenInput, sendAction);
     const remoteKeybar = document.getElementById('remote-keybar');
@@ -2353,7 +2425,7 @@ window.WinMNGSettings?.registerTranslations({
         ready: () => !leavingRemote && document.visibilityState !== 'hidden' && document.hasFocus()
             && document.getElementById('setting-monitor').options.length > 0,
         receive: () => clipS2C,
-        send: () => clipC2S,
+        send: () => clipC2S && remoteInputEnabled,
         canWrite: () => typeof navigator.clipboard?.writeText === 'function',
         fetch: (...args) => fetch(...args),
         writeText: text => navigator.clipboard.writeText(text),

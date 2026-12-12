@@ -153,8 +153,11 @@ chỉ một kết nối điều khiển từng tab; **Take control** chuyển qu
 khác vẫn hoạt động độc lập. Thanh phím mobile bám viewport/bàn phím ảo, hỗ trợ
 giữ Ctrl/Alt, nhấn giữ phím điều hướng, IME tiếng Việt, emoji và paste.
 
-**Remote:** bật **Allow input** trong bánh răng của Remote để điều khiển
-(mặc định tắt). Hai người có thể cùng xem/điều khiển. Điện thoại dùng thao tác
+**Remote:** tắt **View only / Chỉ xem** trong bánh răng của Remote để điều khiển
+(mặc định chỉ xem). Khi chỉ xem, con trỏ nhỏ có gạch chéo bên dưới, bàn phím,
+chuột và gửi clipboard bị chặn; thu phóng vẫn hoạt động. Tuỳ chọn lưu qua
+`remote_desktop.allow_input` hiện có (ngược với View only). Hai người có thể
+cùng xem/điều khiển. Điện thoại dùng thao tác
 bàn rê chuột, chạm để click, hai ngón để cuộn/zoom; PC hỗ trợ kéo thả, wheel
 và Ctrl+wheel để zoom. Keyboard mở/ẩn bàn phím; thanh bên có phím tắt và Fit.
 
