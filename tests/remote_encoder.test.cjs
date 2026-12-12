@@ -195,6 +195,7 @@ function rendererFixture() {
 test('compressed renderer accepts delta frames after the previous frame has finished and ACKs each output', () => {
     const f = rendererFixture();
     f.frame(true); f.decoders[0].output();
+    assert.equal(f.decoders[0].config.optimizeForLatency, true, 'one-frame acknowledgement flow requires immediate decoder output');
     for (let count = 0; count < 3; count++) { f.frame(false); f.decoders[0].output(); }
     assert.deepEqual(f.failed, []);
     assert.deepEqual(f.decoders[0].frames.map(frame => frame.type), ['key', 'delta', 'delta', 'delta']);

@@ -1311,7 +1311,10 @@ window.WinMNGSettings?.registerTranslations({
                                 },
                                 error() { fail(); }
                             });
-                            videoDecoder.configure({ codec: frameFormat.codec_string, codedWidth: wireWidth, codedHeight: wireHeight, hardwareAcceleration: decoderPreference });
+                            // The host waits for an output acknowledgement before
+                            // sending the next frame. Disable decoder buffering so
+                            // the first frame can produce that acknowledgement.
+                            videoDecoder.configure({ codec: frameFormat.codec_string, codedWidth: wireWidth, codedHeight: wireHeight, hardwareAcceleration: decoderPreference, optimizeForLatency: true });
                             videoConfigKey = `${frameFormat.codec}:${frameFormat.codec_string}:${wireWidth}x${wireHeight}`;
                             decoderNeedsKeyframe = true;
                         }
