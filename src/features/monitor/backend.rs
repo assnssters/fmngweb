@@ -881,8 +881,9 @@ fn capture_loop(
     capture_ready: Arc<AtomicBool>,
 ) {
     let mut capturer = None;
-    let mut current = (0usize, 0u64, 0u32, 0u8, String::new());
+    let mut current = None;
     let mut encoder: Option<remote_codec::Encoder> = None;
+    let mut encoding = None;
     let mut encoder_size = (0, 0);
     let stream_start = Instant::now();
     let mut previous = Vec::new();
@@ -894,12 +895,13 @@ fn capture_loop(
         }
         let cfg = config.borrow_and_update().clone();
         let tick = Instant::now();
-        let identity = (cfg.monitor, cfg.scale.to_bits(), cfg.fps, cfg.quality, cfg.codec.clone());
-        if current != identity {
+        let identity = (cfg.monitor, cfg.scale.to_bits(), cfg.fps, cfg.quality, cfg.codec.clone(), cfg.encoder.clone(), cfg.preset.clone());
+        if current.as_ref() != Some(&identity) {
             capturer = None;
             encoder = None;
+            encoding = None;
             previous.clear();
-            current = identity;
+            current = Some(identity);
         }
         if capturer.is_none() {
             #[cfg(not(windows))]
@@ -951,8 +953,12 @@ fn capture_loop(
                 encoder_size = (width, height);
             }
             if encoder.is_none() {
-                match remote_codec::Encoder::new(codec, width, height, cfg.fps, cfg.quality) {
-                    Ok(value) => encoder = Some(value),
+                let selected = match remote_codec::resolve(codec, &cfg.encoder, &cfg.preset) {
+                    Ok(selected) => selected,
+                    Err(error) => { let _ = blocking_send(&tx, Err(error)); break; }
+                };
+                match remote_codec::Encoder::new(codec, width, height, cfg.fps, cfg.quality, &cfg.encoder, &cfg.preset) {
+                    Ok(value) => { encoder = Some(value); encoding = Some(selected); },
                     Err(error) => { let _ = blocking_send(&tx, Err(error)); break; }
                 }
             }
@@ -970,7 +976,8 @@ fn capture_loop(
                     let mut packet = Vec::with_capacity(16 + frame.data.len());
                     for n in [0, 0, width, height] { packet.extend_from_slice(&(n as i32).to_le_bytes()); }
                     packet.extend_from_slice(&frame.data);
-                    let format = json!({"type":"desktop_format","codec":codec.name(),"codec_string":frame.codec_string,"keyframe":frame.keyframe,"timestamp_us":frame.timestamp_us});
+                    let (info, preset) = encoding.as_ref().unwrap();
+                    let format = json!({"type":"desktop_format","codec":codec.name(),"codec_string":frame.codec_string,"keyframe":frame.keyframe,"timestamp_us":frame.timestamp_us,"encoder":info.encoder,"preset":preset});
                     let size = (last_size != (width, height)).then_some((width, height));
                     capture_ready.store(false, Ordering::Release);
                     match tx.try_send(Ok(DesktopFrame { packet, size, format })) {
@@ -1000,7 +1007,7 @@ fn capture_loop(
                 Ok(packet) => {
                     let size = (last_size != (width, height)).then_some((width, height));
                     capture_ready.store(false, Ordering::Release);
-                    let format = json!({"type":"desktop_format","codec":wire_codec});
+                    let format = json!({"type":"desktop_format","codec":wire_codec,"encoder":"builtin","preset":"auto"});
                     match tx.try_send(Ok(DesktopFrame { packet, size, format })) {
                         Ok(()) => {
                             last_size = (width, height);
@@ -1595,8 +1602,8 @@ async fn rdp_capabilities(
         value["input_ws"] = json!(true);
         value["frame_ack"] = json!(true);
         let mut codecs = vec![
-            json!({"codec":"jpeg","encoder":"builtin","codec_string":"","hardware":false}),
-            json!({"codec":"raw","encoder":"builtin","codec_string":"","hardware":false}),
+            json!({"codec":"jpeg","encoder":"builtin","codec_string":"","hardware":false,"device":"cpu","presets":[],"default_preset":"auto"}),
+            json!({"codec":"raw","encoder":"builtin","codec_string":"","hardware":false,"device":"cpu","presets":[],"default_preset":"auto"}),
         ];
         codecs.extend(remote_codec::available().into_iter().map(|info| json!(info)));
         value["codecs"] = json!(codecs);

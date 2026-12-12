@@ -159,8 +159,17 @@ bàn rê chuột, chạm để click, hai ngón để cuộn/zoom; PC hỗ trợ
 và Ctrl+wheel để zoom. Keyboard mở/ẩn bàn phím; thanh bên có phím tắt và Fit.
 
 Bộ mã hóa JPEG/Raw được nhúng. H.264, H.265/HEVC và AV1 cần FFmpeg có
-encoder tương ứng trên host và WebCodecs trên trình duyệt; lỗi codec quay
-về JPEG. WebCodecs thường cần HTTPS hoặc localhost. Linux tự dò Wayland,
+encoder tương ứng trên host và WebCodecs trên trình duyệt. Trong Settings
+của Remote, chọn codec, **Encoder** CPU/GPU và **Preset** riêng của encoder:
+CPU dùng libx264/libx265 (ultrafast đến placebo), libaom-av1 (0–8); GPU
+hỗ trợ NVIDIA NVENC (p1–p7), Intel QSV (veryfast đến veryslow), AMD AMF
+(speed/balanced/quality) và Linux VAAPI (preset mặc định của driver).
+Auto ưu tiên encoder CPU; preset Auto dùng mặc định nhanh của encoder.
+Danh sách dựa trên encoder được biên dịch trong FFmpeg; GPU còn cần đúng
+phần cứng/driver và quyền truy cập. Lỗi khởi tạo/mã hóa/giải mã tự chuyển
+về JPEG và hiển thị lý do. Encoder/preset lưu riêng trong trình duyệt,
+không đổi cấu hình host. WebCodecs thường cần HTTPS hoặc localhost.
+Linux tự dò Wayland,
 X11 rồi GPU/DRM; không tạo desktop ảo. Cần quyền truy cập desktop/display:
 X11 cần FFmpeg có `x11grab`, `DISPLAY`/Xauthority và XTEST; Wayland tùy
 compositor, `grim`, `wtype`, `wl-copy`/`wl-paste`. GPU/DRM cần FFmpeg có

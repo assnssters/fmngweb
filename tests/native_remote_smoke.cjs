@@ -2,6 +2,7 @@
 // xmessage, ss, and a C compiler with Xlib headers; never controls the user's X server.
 // node tests/native_remote_smoke.cjs ./target/release/winmng
 // NATIVE_REMOTE_RELAY=1 repeats the same native checks through an outbound tunnel.
+// NATIVE_REMOTE_CODECS_ONLY=1 runs only negotiated encoder/preset/decoder checks.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -251,6 +252,143 @@ async function frameColor(packet) {
     return [...rgb];
 }
 
+function videoFrames(viewer) {
+    let format;
+    const frames = [];
+    for (const message of viewer.messages) {
+        if (message.opcode === 1) {
+            const value = JSON.parse(message.payload.toString());
+            if (value.error) throw new Error(value.error);
+            if (value.type === 'desktop_format') format = value;
+        } else if (message.opcode === 2) {
+            assert.ok(format, 'video payload follows its format metadata');
+            frames.push({ format, packet: message.payload });
+        }
+    }
+    return frames;
+}
+
+async function decodedVideoColors(codec, frames) {
+    const chunks = [];
+    if (codec === 'av1') {
+        // WebCodecs receives bare AV1 temporal units; reconstruct the standard
+        // IVF envelope for the independent FFmpeg decoder.
+        const header = Buffer.alloc(32);
+        header.write('DKIF'); header.writeUInt16LE(32, 6); header.write('AV01', 8);
+        header.writeUInt16LE(frames[0].packet.readUInt32LE(8), 12);
+        header.writeUInt16LE(frames[0].packet.readUInt32LE(12), 14);
+        header.writeUInt32LE(10, 16); header.writeUInt32LE(1, 20);
+        header.writeUInt32LE(frames.length, 24); chunks.push(header);
+        for (const [index, frame] of frames.entries()) {
+            const data = frame.packet.subarray(16), frameHeader = Buffer.alloc(12);
+            frameHeader.writeUInt32LE(data.length); frameHeader.writeBigUInt64LE(BigInt(index), 4);
+            chunks.push(frameHeader, data);
+        }
+    } else {
+        for (const frame of frames) chunks.push(frame.packet.subarray(16));
+    }
+    const decoder = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1',
+        '-f', codec === 'av1' ? 'ivf' : codec === 'h265' ? 'hevc' : 'h264', '-i', 'pipe:0',
+        '-vf', 'scale=1:1', '-frames:v', String(frames.length), '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
+        { stdio: ['pipe', 'pipe', 'pipe'] });
+    const bytes = [], errors = [];
+    decoder.stdout.on('data', chunk => bytes.push(chunk));
+    decoder.stderr.on('data', chunk => errors.push(chunk));
+    decoder.stdin.on('error', () => {});
+    const timer = setTimeout(() => decoder.kill('SIGKILL'), 10000);
+    decoder.stdin.end(Buffer.concat(chunks));
+    const [code] = await once(decoder, 'exit').finally(() => clearTimeout(timer));
+    assert.equal(code, 0, `${codec}: ${Buffer.concat(errors).toString()}`);
+    const rgb = Buffer.concat(bytes);
+    assert.equal(rgb.length, frames.length * 3, `${codec}: every compressed frame decodes independently of WinMNG`);
+    return Array.from({ length: frames.length }, (_, index) => [...rgb.subarray(index * 3, index * 3 + 3)]);
+}
+
+async function verifyCodecs(base, cookie, capabilities) {
+    const tested = [];
+    const config = { backend: 'x11', fps: 10, scale: 1, quality: 70, monitor: 1, frame_ack: true };
+    async function collect(viewer, count, first = 0) {
+        let acknowledged = first;
+        return until(() => {
+            if (viewer.errors.length) throw viewer.errors[0];
+            const frames = videoFrames(viewer);
+            if (frames.length >= first + count) return frames.slice(first, first + count);
+            while (acknowledged < frames.length) { viewer.send({ type: 'frame_ack' }); acknowledged++; }
+            return false;
+        }, 'compressed frames with decode acknowledgements', 20000);
+    }
+    for (const [codec, encoder, preset] of [
+        ['h264', 'libx264', 'superfast'], ['h265', 'libx265', 'superfast'], ['av1', 'libaom-av1', '7']
+    ]) {
+        const info = capabilities.codecs.find(value => value.codec === codec && value.encoder === encoder);
+        if (!info) continue;
+        assert.equal(info.hardware, false, `${encoder} uses CPU`);
+        assert.equal(info.device, 'cpu');
+        assert.ok(info.presets.includes(preset), `${encoder} advertises its nondefault preset`);
+        let viewer;
+        try {
+            viewer = await desktopSocket(base, cookie, { ...config, codec, encoder, preset });
+            const frames = await collect(viewer, 3);
+            for (const frame of frames) {
+                assert.equal(frame.format.codec, codec);
+                assert.equal(frame.format.encoder, encoder);
+                assert.equal(frame.format.preset, preset);
+                assert.deepEqual([0, 4, 8, 12].map(offset => frame.packet.readInt32LE(offset)), [0, 0, 640, 480]);
+            }
+            assert.equal(frames[0].format.keyframe, true, `${encoder} begins with a keyframe`);
+            assert.ok(frames.slice(1).some(frame => !frame.format.keyframe), `${encoder} retains inter-frame compression`);
+            assert.ok(frames[1].format.timestamp_us > frames[0].format.timestamp_us, `${encoder} timestamps advance`);
+            const colors = await decodedVideoColors(codec, frames);
+            for (const rgb of colors) assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `${encoder} decodes the actual green X11 desktop: ${rgb}`);
+            if (codec === 'h264') {
+                const before = videoFrames(viewer).length;
+                viewer.send({ preset: 'veryfast' });
+                viewer.send({ type: 'frame_ack' });
+                let next = before;
+                const changed = await until(async () => {
+                    const frames = await collect(viewer, 1, next);
+                    next++;
+                    if (frames[0].format.preset === 'veryfast') return frames;
+                    viewer.send({ type: 'frame_ack' });
+                    return false;
+                }, 'same-socket encoder replacement', 20000);
+                assert.equal(changed[0].format.encoder, encoder);
+                assert.equal(changed[0].format.preset, 'veryfast', 'same-socket preset change restarts the encoder');
+                assert.equal(changed[0].format.keyframe, true, 'replacement encoder starts a decodable stream');
+                await decodedVideoColors(codec, changed);
+            }
+            tested.push(`${encoder}/${preset}`);
+        } finally {
+            viewer?.socket.destroy();
+            await pause(200);
+        }
+    }
+    if (process.env.NATIVE_REMOTE_CODECS_ONLY === '1') {
+        assert.ok(tested.length, 'FFmpeg must provide at least one supported CPU encoder for the codec-only smoke');
+    }
+    if (capabilities.codecs.some(value => value.encoder === 'libx264')) {
+        let invalid;
+        try {
+            invalid = await desktopSocket(base, cookie, { ...config, codec: 'h264', encoder: 'libx264', preset: 'not-a-valid-preset' });
+            const error = await until(() => invalid.messages.filter(message => message.opcode === 1)
+                .map(message => JSON.parse(message.payload.toString())).find(value => value.error), 'invalid preset rejection');
+            assert.match(error.error, /preset/i);
+            assert.equal(invalid.messages.some(message => message.opcode === 2), false, 'invalid preset never starts a video stream');
+        } finally { invalid?.socket.destroy(); await pause(200); }
+    }
+    // Explicitly restore the remembered browser selection before the original
+    // JPEG damage/backpressure checks, including FFmpeg builds without x264.
+    let recovered;
+    try {
+        recovered = await desktopSocket(base, cookie, { ...config, codec: 'jpeg', encoder: 'auto', preset: 'auto' });
+        const frames = await collect(recovered, 1);
+        assert.equal(frames[0].format.codec, 'jpeg', 'JPEG reconnect recovers after encoder selection');
+        const rgb = await frameColor(frames[0].packet);
+        assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `JPEG recovery shows actual desktop: ${rgb}`);
+    } finally { recovered?.socket.destroy(); await pause(200); }
+    return tested;
+}
+
 async function main() {
     assert.equal(process.platform, 'linux', 'native X11 smoke runs on Linux');
     assert.ok(process.argv[2], 'provide a freshly built binary path');
@@ -327,6 +465,14 @@ async function main() {
             const text = await response.text();
             assert.equal(response.status, 200, `${route}: ${text}`);
             return JSON.parse(text);
+        }
+        const codecCapabilities = await request('/api/rdp/capabilities');
+        const paintMark = events.length; fixture.stdin.write('PAINT 00ff00\n');
+        await until(() => events.slice(paintMark).some(event => event.kind === 'painted' && event.color === 0x00ff00), 'codec fixture green desktop');
+        const testedCodecs = await verifyCodecs(base, cookie, codecCapabilities);
+        if (process.env.NATIVE_REMOTE_CODECS_ONLY === '1') {
+            console.log(`Native X11 codec smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}: ${testedCodecs.join(', ')}, independent FFmpeg decode, key/delta frames, actual encoder/preset metadata, same-socket preset replacement, invalid preset rejection and JPEG recovery.`);
+            return;
         }
         const monitors = await request('/api/monitor/list');
         assert.ok(monitors.some(item => item.width === 640 && item.height === 480), JSON.stringify(monitors));

@@ -52,13 +52,6 @@ impl Codec {
             Self::Av1 => "av1",
         }
     }
-    fn encoder(self) -> &'static str {
-        match self {
-            Self::H264 => "libx264",
-            Self::H265 => "libx265",
-            Self::Av1 => "libaom-av1",
-        }
-    }
     pub fn codec_string(self) -> &'static str {
         match self {
             Self::H264 => "avc1.42E034",
@@ -68,12 +61,77 @@ impl Codec {
     }
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CodecInfo {
     pub codec: &'static str,
     pub encoder: &'static str,
     pub codec_string: &'static str,
     pub hardware: bool,
+    pub device: &'static str,
+    pub presets: &'static [&'static str],
+    pub default_preset: &'static str,
+}
+const SOFTWARE_PRESETS: &[&str] = &[
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+    "slow",
+    "slower",
+    "veryslow",
+    "placebo",
+];
+const AOM_PRESETS: &[&str] = &["0", "1", "2", "3", "4", "5", "6", "7", "8"];
+const NVENC_PRESETS: &[&str] = &["p1", "p2", "p3", "p4", "p5", "p6", "p7"];
+const QSV_PRESETS: &[&str] = &[
+    "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
+];
+const AMF_PRESETS: &[&str] = &["speed", "balanced", "quality"];
+
+fn implementations() -> Vec<CodecInfo> {
+    let mut encoders = Vec::new();
+    for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+        let (encoder, presets, default_preset) = match codec {
+            Codec::H264 => ("libx264", SOFTWARE_PRESETS, "ultrafast"),
+            Codec::H265 => ("libx265", SOFTWARE_PRESETS, "ultrafast"),
+            Codec::Av1 => ("libaom-av1", AOM_PRESETS, "8"),
+        };
+        encoders.push(CodecInfo {
+            codec: codec.name(),
+            encoder,
+            codec_string: codec.codec_string(),
+            hardware: false,
+            device: "cpu",
+            presets,
+            default_preset,
+        });
+        let hardware = match codec {
+            Codec::H264 => ["h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi"],
+            Codec::H265 => ["hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_vaapi"],
+            Codec::Av1 => ["av1_nvenc", "av1_qsv", "av1_amf", "av1_vaapi"],
+        };
+        for (index, encoder) in hardware.into_iter().enumerate() {
+            let (device, presets, default_preset) = match index {
+                0 => ("nvidia", NVENC_PRESETS, "p1"),
+                1 => ("intel", QSV_PRESETS, "veryfast"),
+                2 => ("amd", AMF_PRESETS, "speed"),
+                _ if cfg!(target_os = "linux") => ("vaapi", &["default"][..], "default"),
+                _ => continue,
+            };
+            encoders.push(CodecInfo {
+                codec: codec.name(),
+                encoder,
+                codec_string: codec.codec_string(),
+                hardware: true,
+                device,
+                presets,
+                default_preset,
+            });
+        }
+    }
+    encoders
 }
 
 pub fn available() -> Vec<CodecInfo> {
@@ -81,18 +139,216 @@ pub fn available() -> Vec<CodecInfo> {
     AVAILABLE
         .get_or_init(|| {
             let names = probe_encoders().unwrap_or_default();
-            [Codec::H264, Codec::H265, Codec::Av1]
+            implementations()
                 .into_iter()
-                .filter(|codec| names.iter().any(|name| name == codec.encoder()))
-                .map(|codec| CodecInfo {
-                    codec: codec.name(),
-                    encoder: codec.encoder(),
-                    codec_string: codec.codec_string(),
-                    hardware: false,
-                })
+                .filter(|info| names.iter().any(|name| name == info.encoder))
                 .collect()
         })
         .clone()
+}
+
+/// FFmpeg's compiled encoder list is not a promise of GPU/driver availability.
+/// Startup and bounded IO report device failures to the existing JPEG fallback.
+pub fn resolve(
+    codec: Codec,
+    encoder: &str,
+    preset: &str,
+) -> Result<(CodecInfo, &'static str), String> {
+    resolve_from(&available(), codec, encoder, preset)
+}
+fn resolve_from(
+    infos: &[CodecInfo],
+    codec: Codec,
+    encoder: &str,
+    preset: &str,
+) -> Result<(CodecInfo, &'static str), String> {
+    let info = infos
+        .iter()
+        .find(|info| info.codec == codec.name() && (encoder == "auto" || encoder == info.encoder))
+        .ok_or_else(|| format!("{} encoder {encoder:?} is unavailable", codec.name()))?;
+    let selected = if preset == "auto" {
+        info.default_preset
+    } else {
+        info.presets
+            .iter()
+            .copied()
+            .find(|candidate| *candidate == preset)
+            .ok_or_else(|| format!("Preset {preset:?} is not supported by {}", info.encoder))?
+    };
+    Ok((info.clone(), selected))
+}
+
+fn vaapi_device() -> Result<std::path::PathBuf, String> {
+    // Never accept an arbitrary device/path from the network. Probe a bounded
+    // set of render nodes; each ffmpeg stream owns its own hardware context.
+    for index in 128..144 {
+        let path = std::path::PathBuf::from(format!("/dev/dri/renderD{index}"));
+        if std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .is_ok()
+        {
+            return Ok(path);
+        }
+    }
+    Err("VAAPI requires permission to access a /dev/dri/renderD* device".into())
+}
+
+fn configure_encoder(cmd: &mut Command, codec: Codec, info: &CodecInfo, preset: &str, quality: u8) {
+    // Preserve quality and exact dimensions. Quantizer scales differ by codec
+    // and hardware; all command words below are application-owned/allowlisted.
+    let quantizer = ((100 - quality.clamp(10, 100)) as u32 * 35 / 90)
+        .max(u32::from(codec == Codec::H264 && info.device == "cpu"))
+        .to_string();
+    if info.device == "vaapi" {
+        cmd.args([
+            "-vf",
+            "format=nv12,hwupload",
+            "-rc_mode",
+            "CQP",
+            "-global_quality",
+            &quantizer,
+            "-async_depth",
+            "1",
+            "-bf",
+            "0",
+        ]);
+        // VAAPI speed levels depend on the driver, so only its default is
+        // advertised rather than inventing a portable preset range.
+    } else {
+        cmd.args([
+            "-pix_fmt",
+            if info.device == "intel" || info.device == "amd" {
+                "nv12"
+            } else {
+                "yuv420p"
+            },
+        ]);
+        match info.device {
+            "cpu" => {
+                cmd.args(["-crf", &quantizer]);
+                match codec {
+                    Codec::H264 => {
+                        cmd.args([
+                            "-preset",
+                            preset,
+                            "-tune",
+                            "zerolatency",
+                            "-profile:v",
+                            "baseline",
+                            "-x264-params",
+                            "repeat-headers=1:aud=1:scenecut=0:bframes=0",
+                        ]);
+                    }
+                    Codec::H265 => {
+                        cmd.args(["-preset", preset, "-tune", "zerolatency", "-x265-params", "repeat-headers=1:aud=1:bframes=0:rc-lookahead=0:scenecut=0:pools=1:frame-threads=1:log-level=error"]);
+                    }
+                    Codec::Av1 => {
+                        // Realtime mode supports cpu-used 5..8 consistently;
+                        // slower presets use good mode with lookahead disabled.
+                        let usage = if matches!(preset, "0" | "1" | "2" | "3" | "4") {
+                            "good"
+                        } else {
+                            "realtime"
+                        };
+                        cmd.args([
+                            "-usage",
+                            usage,
+                            "-cpu-used",
+                            preset,
+                            "-lag-in-frames",
+                            "0",
+                            "-auto-alt-ref",
+                            "0",
+                            "-row-mt",
+                            "1",
+                        ]);
+                    }
+                }
+            }
+            "nvidia" => {
+                cmd.args([
+                    "-preset",
+                    preset,
+                    "-tune",
+                    "ull",
+                    "-zerolatency",
+                    "1",
+                    "-delay",
+                    "0",
+                    "-rc-lookahead",
+                    "0",
+                    "-bf",
+                    "0",
+                    "-rc",
+                    "constqp",
+                    "-qp",
+                    &quantizer,
+                ]);
+            }
+            "intel" => {
+                cmd.args([
+                    "-preset",
+                    preset,
+                    "-async_depth",
+                    "1",
+                    "-bf",
+                    "0",
+                    "-global_quality",
+                    &quantizer,
+                    "-look_ahead_depth",
+                    "0",
+                ]);
+                if codec == Codec::H264 {
+                    cmd.args(["-look_ahead", "0", "-repeat_pps", "1"]);
+                }
+            }
+            "amd" => {
+                cmd.args([
+                    "-quality",
+                    preset,
+                    "-usage",
+                    "ultralowlatency",
+                    "-async_depth",
+                    "1",
+                    "-flags",
+                    "+low_delay",
+                    "-bf",
+                    "0",
+                    "-rc",
+                    "cqp",
+                    "-qp_i",
+                    &quantizer,
+                    "-qp_p",
+                    &quantizer,
+                ]);
+                match codec {
+                    Codec::H264 => {
+                        cmd.args(["-header_spacing", "1"]);
+                    }
+                    Codec::H265 => {
+                        cmd.args(["-header_insertion_mode", "idr"]);
+                    }
+                    Codec::Av1 => {
+                        cmd.args(["-header_insertion_mode", "frame"]);
+                    }
+                }
+            }
+            _ => unreachable!("encoder device is allowlisted"),
+        }
+    }
+    if info.hardware {
+        match codec {
+            Codec::H264 => {
+                cmd.args(["-bsf:v", "h264_metadata=aud=insert"]);
+            }
+            Codec::H265 => {
+                cmd.args(["-bsf:v", "hevc_metadata=aud=insert"]);
+            }
+            Codec::Av1 => {}
+        }
+    }
 }
 
 // Reading the pipes must stay nonblocking so shutdown can join the reader even
@@ -273,6 +529,8 @@ impl Encoder {
         height: u32,
         fps: u32,
         quality: u8,
+        encoder: &str,
+        preset: &str,
     ) -> Result<Self, String> {
         if width == 0
             || height == 0
@@ -282,19 +540,20 @@ impl Encoder {
         {
             return Err("Video encoder requires even dimensions within 8 megapixels; use JPEG for other dimensions".into());
         }
-        if !available().iter().any(|info| info.codec == codec.name()) {
-            return Err(format!("{} encoder is unavailable", codec.name()));
-        }
+        let (info, preset) = resolve(codec, encoder, preset)?;
         let fps = fps.clamp(1, 60);
-        // Keep the user's quality setting. CRF is an encoder-specific mapping,
-        // not an automatic bandwidth downgrade, and resolution stays exact.
-        let crf = ((100 - quality.clamp(10, 100)) as u32 * 35 / 90).to_string();
         let mut cmd = Command::new("ffmpeg");
+        if info.device == "vaapi" {
+            let device = vaapi_device()?;
+            cmd.arg("-vaapi_device").arg(device);
+        }
         cmd.args([
             "-hide_banner",
             "-loglevel",
             "warning",
             "-nostdin",
+            "-filter_threads",
+            "2",
             "-f",
             "rawvideo",
             "-pixel_format",
@@ -307,49 +566,21 @@ impl Encoder {
             "pipe:0",
             "-an",
             "-c:v",
-            codec.encoder(),
-            "-pix_fmt",
-            "yuv420p",
+            info.encoder,
             "-threads",
             "2",
-            "-crf",
-            &crf,
             "-g",
             &fps.to_string(),
         ]);
-        match codec {
-            Codec::H264 => {
-                cmd.args([
-                    "-preset",
-                    "ultrafast",
-                    "-tune",
-                    "zerolatency",
-                    "-profile:v",
-                    "baseline",
-                    "-x264-params",
-                    "repeat-headers=1:aud=1:scenecut=0:bframes=0",
-                    "-f",
-                    "h264",
-                ]);
-            }
-            Codec::H265 => {
-                cmd.args(["-preset", "ultrafast", "-tune", "zerolatency", "-x265-params", "repeat-headers=1:aud=1:bframes=0:rc-lookahead=0:scenecut=0:pools=1:frame-threads=1:log-level=error", "-f", "hevc"]);
-            }
-            Codec::Av1 => {
-                cmd.args([
-                    "-usage",
-                    "realtime",
-                    "-cpu-used",
-                    "8",
-                    "-lag-in-frames",
-                    "0",
-                    "-row-mt",
-                    "1",
-                    "-f",
-                    "ivf",
-                ]);
-            }
-        }
+        configure_encoder(&mut cmd, codec, &info, preset, quality);
+        cmd.args([
+            "-f",
+            match codec {
+                Codec::H264 => "h264",
+                Codec::H265 => "hevc",
+                Codec::Av1 => "ivf",
+            },
+        ]);
         cmd.args(["-flush_packets", "1", "pipe:1"])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -498,11 +729,16 @@ impl Encoder {
                             self.rollback_timestamp(timestamp_us);
                             return Err("Video encoder input timed out".into());
                         }
-                        if let Some(error) =
-                            &self.shared.lock().unwrap_or_else(|e| e.into_inner()).error
-                        {
+                        let error = {
+                            self.shared
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .error
+                                .clone()
+                        };
+                        if let Some(error) = error {
                             self.rollback_timestamp(timestamp_us);
-                            return Err(error.clone());
+                            return Err(error);
                         }
                         if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
                             self.rollback_timestamp(timestamp_us);
@@ -846,6 +1082,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn encoder_and_preset_selection_is_allowlisted_and_cpu_first() {
+        let infos = implementations();
+        for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+            let (info, preset) = resolve_from(&infos, codec, "auto", "auto").unwrap();
+            assert_eq!(info.device, "cpu");
+            assert!(!info.hardware);
+            assert_eq!(preset, info.default_preset);
+            for info in infos.iter().filter(|info| info.codec == codec.name()) {
+                for preset in info.presets {
+                    let (chosen, actual) =
+                        resolve_from(&infos, codec, info.encoder, preset).unwrap();
+                    assert_eq!(chosen.encoder, info.encoder);
+                    assert_eq!(actual, *preset);
+                }
+            }
+            for value in ["-i", "; touch /tmp/encode", "libx264 -f tee", "", "p8"] {
+                assert!(resolve_from(&infos, codec, value, "auto").is_err());
+                assert!(resolve_from(&infos, codec, "auto", value).is_err());
+            }
+        }
+        assert!(resolve_from(&infos, Codec::Av1, "libx264", "auto").is_err());
+        assert!(resolve_from(&infos, Codec::H264, "h264_qsv", "p1").is_err());
+        let gpu_only: Vec<_> = infos.into_iter().filter(|info| info.hardware).collect();
+        let (info, _) = resolve_from(&gpu_only, Codec::H264, "auto", "auto").unwrap();
+        assert_eq!(info.encoder, "h264_nvenc");
+    }
+
+    #[test]
+    fn hardware_commands_keep_quality_no_reorder_and_access_unit_framing() {
+        for info in implementations().into_iter().filter(|info| info.hardware) {
+            let codec = Codec::parse(info.codec).unwrap();
+            for preset in info.presets {
+                let mut command = Command::new("ffmpeg");
+                configure_encoder(&mut command, codec, &info, preset, 70);
+                let args: Vec<_> = command
+                    .get_args()
+                    .map(|arg| arg.to_str().unwrap())
+                    .collect();
+                assert!(args.windows(2).any(|pair| pair == ["-bf", "0"]));
+                assert!(
+                    !args.contains(&"-crf"),
+                    "GPU quality uses device's quantizer"
+                );
+                if codec != Codec::Av1 {
+                    assert!(
+                        args.windows(2)
+                            .any(|pair| pair[0] == "-bsf:v" && pair[1].ends_with("aud=insert"))
+                    );
+                }
+                if info.device == "vaapi" {
+                    assert!(args.contains(&"format=nv12,hwupload"));
+                    assert!(args.contains(&"-global_quality"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn annexb_frames_keep_complete_units_across_pipe_chunks() {
         let first = [
             0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e, 0, 0, 1, 0x65, 0xab, 0xcd,
@@ -942,62 +1236,111 @@ mod tests {
     #[test]
     fn ffmpeg_optional_encoders_produce_key_and_delta_frames_and_exit_on_drop() {
         for codec in [Codec::H264, Codec::H265, Codec::Av1] {
-            if !available().iter().any(|info| info.codec == codec.name()) {
+            let Some(info) = available()
+                .into_iter()
+                .find(|info| info.codec == codec.name() && !info.hardware)
+            else {
                 continue;
-            }
-            let mut encoder = Encoder::new(codec, 64, 64, 10, 70).unwrap();
-            let pid = encoder.child.id();
-            let mut pixels = vec![0u8; 64 * 64 * 4];
-            for pixel in pixels.as_chunks_mut::<4>().0 {
-                pixel.copy_from_slice(&[50, 100, 150, 255]);
-            }
-            for at in 0..4 {
-                encoder.submit(&pixels, at * 100_000).unwrap();
-            }
-            let until = Instant::now() + IO_TIMEOUT;
-            let mut frames = Vec::new();
-            while frames.len() < 3 && Instant::now() < until {
-                if let Some(frame) = encoder.poll().unwrap() {
-                    frames.push(frame);
-                } else {
-                    thread::sleep(Duration::from_millis(2));
+            };
+            for (preset, quality) in info.presets.iter().map(|preset| (*preset, 70)).chain([(info.default_preset, 100)]) {
+                let mut encoder =
+                    Encoder::new(codec, 64, 64, 10, quality, info.encoder, preset).unwrap();
+                let pid = encoder.child.id();
+                let mut pixels = vec![0u8; 64 * 64 * 4];
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    pixel.copy_from_slice(&[50, 100, 150, 255]);
                 }
+                for at in 0..4 {
+                    encoder.submit(&pixels, at * 100_000).unwrap();
+                }
+                let until = Instant::now() + IO_TIMEOUT;
+                let mut frames = Vec::new();
+                while frames.len() < 3 && Instant::now() < until {
+                    if let Some(frame) = encoder.poll().unwrap() {
+                        frames.push(frame);
+                    } else {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                assert_eq!(
+                    frames.len(),
+                    3,
+                    "{} emitted three complete frames",
+                    codec.name()
+                );
+                assert!(
+                    frames[0].keyframe,
+                    "{} starts with a keyframe",
+                    codec.name()
+                );
+                assert!(
+                    frames.iter().skip(1).any(|frame| !frame.keyframe),
+                    "{} preserves inter-frame compression",
+                    codec.name()
+                );
+                for (at, frame) in frames.iter().enumerate() {
+                    assert_eq!(frame.timestamp_us, at as u64 * 100_000);
+                    assert!(!frame.data.is_empty());
+                }
+                let dropped = Instant::now();
+                drop(encoder);
+                assert!(
+                    dropped.elapsed() < IO_TIMEOUT,
+                    "{} exits promptly",
+                    codec.name()
+                );
+                #[cfg(unix)]
+                assert_eq!(
+                    unsafe { libc::kill(pid as i32, 0) },
+                    -1,
+                    "owned encoder was reaped"
+                );
+                #[cfg(windows)]
+                let _ = pid;
             }
-            assert_eq!(
-                frames.len(),
-                3,
-                "{} emitted three complete frames",
-                codec.name()
-            );
-            assert!(
-                frames[0].keyframe,
-                "{} starts with a keyframe",
-                codec.name()
-            );
-            assert!(
-                frames.iter().skip(1).any(|frame| !frame.keyframe),
-                "{} preserves inter-frame compression",
-                codec.name()
-            );
-            for (at, frame) in frames.iter().enumerate() {
-                assert_eq!(frame.timestamp_us, at as u64 * 100_000);
-                assert!(!frame.data.is_empty());
-            }
-            let dropped = Instant::now();
-            drop(encoder);
-            assert!(
-                dropped.elapsed() < IO_TIMEOUT,
-                "{} exits promptly",
-                codec.name()
-            );
-            #[cfg(unix)]
-            assert_eq!(
-                unsafe { libc::kill(pid as i32, 0) },
-                -1,
-                "owned encoder was reaped"
-            );
-            #[cfg(windows)]
-            let _ = pid;
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stalled_input_reports_reader_failure_without_relocking_shared_state() {
+        let mut command = Command::new("sleep");
+        command
+            .arg("10")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        prepare_command(&mut command);
+        let mut child = command.spawn().unwrap();
+        let input = child.stdin.take().unwrap();
+        prepare_read(&input).unwrap();
+        let shared = Arc::new(Mutex::new(Shared {
+            frames: VecDeque::new(),
+            timestamps: VecDeque::new(),
+            queued_bytes: 0,
+            error: None,
+            diagnostics: Vec::new(),
+        }));
+        let mut encoder = Encoder {
+            child,
+            input,
+            width: 512,
+            height: 512,
+            shared: shared.clone(),
+            stop: Arc::new(AtomicBool::new(false)),
+            reader: None,
+        };
+        let signal = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            shared.lock().unwrap().error = Some("fixture encoder failure".into());
+        });
+        let started = Instant::now();
+        assert_eq!(
+            encoder.submit(&vec![0; 512 * 512 * 4], 123).unwrap_err(),
+            "fixture encoder failure"
+        );
+        assert!(started.elapsed() < IO_TIMEOUT);
+        assert!(encoder.shared.lock().unwrap().timestamps.is_empty());
+        signal.join().unwrap();
     }
 }

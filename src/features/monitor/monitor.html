@@ -427,14 +427,27 @@ window.WinMNGSettings?.registerTranslations({
                     <p id="rdp-settings-status" class="rdp-status" role="status" aria-live="polite"></p>
                     <div class="rdp-setting">
                         <label for="setting-codec" class="rdp-label">Encoding / Mã hoá</label>
-                        <select id="setting-codec" class="rdp-field" onchange="updateDesktopCodec()">
+                        <select id="setting-codec" class="rdp-field" onchange="updateDesktopCodec('codec')">
                             <option value="jpeg">JPEG</option><option value="raw">Raw (RGBA)</option>
                             <option value="h264" disabled>H.264</option><option value="h265" disabled>H.265 / HEVC</option><option value="av1" disabled>AV1</option>
                         </select>
                     </div>
                     <div class="rdp-setting">
+                        <label for="setting-encoder" class="rdp-label">Encoder CPU / GPU</label>
+                        <select id="setting-encoder" class="rdp-field" disabled onchange="updateDesktopCodec('encoder')">
+                            <option value="auto">Auto</option>
+                        </select>
+                    </div>
+                    <div class="rdp-setting">
+                        <label for="setting-preset" class="rdp-label">Encoder preset</label>
+                        <select id="setting-preset" class="rdp-field" disabled onchange="updateDesktopCodec('preset')">
+                            <option value="auto">Auto</option>
+                        </select>
+                        <small class="rdp-help">CPU/GPU availability depends on FFmpeg, drivers and device permissions. Encoder failures switch to JPEG. / CPU/GPU cần FFmpeg, driver và quyền truy cập; khi lỗi sẽ chuyển sang JPEG.</small>
+                    </div>
+                    <div class="rdp-setting">
                         <label for="setting-decoder" class="rdp-label">Decoding / Giải mã</label>
-                        <select id="setting-decoder" class="rdp-field" onchange="updateDesktopCodec()">
+                        <select id="setting-decoder" class="rdp-field" onchange="updateDesktopCodec('decoder')">
                             <option value="no-preference">Auto</option><option value="prefer-hardware">Hardware / Phần cứng</option><option value="prefer-software">Software / Phần mềm</option>
                         </select>
                         <small id="rdp-codec-status" class="rdp-help" role="status" aria-live="polite"></small>
@@ -883,11 +896,48 @@ window.WinMNGSettings?.registerTranslations({
         return remoteSave.catch(error => { status.textContent = error.message; throw error; });
     }
 
+    let desktopCodecInfos = [], desktopCodecRequest = 0;
+    let desktopEncoderPreference = 'auto', desktopPresetPreference = 'auto';
+    let desktopCodecFallback = '';
+    function updateDesktopEncoderOptions() {
+        const codec = document.getElementById('setting-codec').value;
+        const encoder = document.getElementById('setting-encoder');
+        const preset = document.getElementById('setting-preset');
+        const infos = desktopCodecInfos.filter(info => info.codec === codec);
+        const option = (value, label) => {
+            const element = document.createElement('option');
+            element.value = value; element.textContent = label;
+            return element;
+        };
+        const label = info => `${info.hardware ? `GPU ${String(info.device || '').toUpperCase()}`.trim() : 'CPU'} · ${info.encoder}`;
+        encoder.replaceChildren(option('auto', infos.length ? `Auto (${label(infos[0])})` : 'Auto'));
+        for (const info of infos) encoder.append(option(info.encoder, label(info)));
+        encoder.disabled = infos.length === 0;
+        encoder.value = infos.some(info => info.encoder === desktopEncoderPreference) ? desktopEncoderPreference : 'auto';
+        desktopEncoderPreference = encoder.value;
+        const selected = infos.find(info => info.encoder === encoder.value) || infos[0];
+        const presets = Array.isArray(selected?.presets) ? selected.presets : [];
+        preset.replaceChildren(option('auto', selected?.default_preset ? `Auto (${selected.default_preset})` : 'Auto'));
+        for (const value of presets) preset.append(option(value, value));
+        preset.disabled = presets.length === 0;
+        preset.value = presets.includes(desktopPresetPreference) ? desktopPresetPreference : 'auto';
+        desktopPresetPreference = preset.value;
+    }
+    function useJpegFallback(reason) {
+        document.getElementById('setting-codec').value = 'jpeg';
+        desktopEncoderPreference = desktopPresetPreference = 'auto';
+        updateDesktopEncoderOptions();
+        desktopCodecFallback = `${reason} Switched to JPEG. / Đã chuyển sang JPEG.`;
+        document.getElementById('rdp-codec-status').textContent = desktopCodecFallback;
+        saveRDPConfig();
+    }
     function saveRDPConfig() {
         const sel = document.getElementById('setting-monitor');
         const opt = sel.options[sel.selectedIndex];
         const cfg = {
             codec: document.getElementById('setting-codec').value,
+            encoder: document.getElementById('setting-encoder').value,
+            preset: document.getElementById('setting-preset').value,
             decoder: document.getElementById('setting-decoder').value,
             fps: document.getElementById('setting-fps').value,
             scale: document.getElementById('setting-scale').value,
@@ -900,37 +950,60 @@ window.WinMNGSettings?.registerTranslations({
         };
         localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(cfg));
     }
-    async function updateDesktopCodec() {
+    async function updateDesktopCodec(changed) {
+        desktopCodecFallback = '';
+        desktopEncoderPreference = changed === 'codec' ? 'auto' : document.getElementById('setting-encoder').value;
+        desktopPresetPreference = changed === 'codec' || changed === 'encoder' ? 'auto' : document.getElementById('setting-preset').value;
+        if (changed === 'decoder') await loadDesktopCodecOptions();
+        else updateDesktopEncoderOptions();
         saveRDPConfig();
         await startWebSocketRDP(getCurrentCfg());
     }
     async function loadDesktopCodecOptions() {
+        const request = ++desktopCodecRequest;
         const select = document.getElementById('setting-codec');
         const status = document.getElementById('rdp-codec-status');
         const choices = new Map([...select.options].map(option => [option.value, option]));
         try {
             const capability = await remoteJson('/api/rdp/capabilities');
-            const supported = new Map((capability.codecs || []).map(item => [item.codec, item]));
+            if (request !== desktopCodecRequest) return;
+            const available = Array.isArray(capability.codecs) ? capability.codecs.filter(info =>
+                info && ['h264', 'h265', 'av1'].includes(info.codec) && typeof info.encoder === 'string' &&
+                typeof info.codec_string === 'string').slice(0, 64) : [];
+            const supported = [];
             for (const codec of ['h264', 'h265', 'av1']) {
-                const option = choices.get(codec), info = supported.get(codec);
-                option.disabled = !info || !('VideoDecoder' in window) || !VideoDecoder.isConfigSupported;
-                option.title = !info ? 'Server encoder (FFmpeg) is unavailable'
+                const option = choices.get(codec), infos = available.filter(info => info.codec === codec);
+                option.disabled = !infos.length || !('VideoDecoder' in window) || !VideoDecoder.isConfigSupported;
+                option.title = !infos.length ? 'Server encoder (FFmpeg) is unavailable'
                     : option.disabled ? 'WebCodecs decoder is not available in this browser'
-                        : `Server encoder: ${info.encoder}`;
-                if (info && !option.disabled) {
-                    try {
-                        const decoded = await VideoDecoder.isConfigSupported({ codec: info.codec_string, codedWidth: 1280, codedHeight: 720, hardwareAcceleration: document.getElementById('setting-decoder').value });
-                        option.disabled = !decoded.supported;
-                        if (!decoded.supported) option.title = 'This browser does not support decoding this profile';
-                    } catch (_) { option.disabled = true; option.title = 'This browser cannot decode this profile'; }
+                        : `Server encoders: ${infos.map(info => info.encoder).join(', ')}`;
+                if (!option.disabled) {
+                    const compatible = [];
+                    for (const info of infos) {
+                        try {
+                            const decoded = await VideoDecoder.isConfigSupported({ codec: info.codec_string, codedWidth: 1280, codedHeight: 720, hardwareAcceleration: document.getElementById('setting-decoder').value });
+                            if (request !== desktopCodecRequest) return;
+                            if (decoded.supported) compatible.push(info);
+                        } catch (_) { /* Try another encoder profile for the same codec. */ }
+                    }
+                    option.disabled = compatible.length === 0;
+                    if (option.disabled) option.title = 'This browser does not support decoding this profile';
+                    supported.push(...compatible);
                 }
             }
+            desktopCodecInfos = supported;
             if (choices.get(select.value)?.disabled) select.value = 'jpeg';
-            status.textContent = supported.size > 2
-                ? 'Compressed video uses FFmpeg on the host and WebCodecs in this browser; raw uses more bandwidth.'
+            status.textContent = supported.length
+                ? 'Choose a CPU/GPU encoder and its preset. Compressed video uses FFmpeg on the host and WebCodecs in this browser; raw uses more bandwidth.'
                 : 'JPEG and raw are built in. H.264, H.265 and AV1 require matching FFmpeg encoders and browser WebCodecs support.';
-        } catch (error) { status.textContent = error.message; }
+        } catch (error) {
+            if (request !== desktopCodecRequest) return;
+            desktopCodecInfos = [];
+            for (const codec of ['h264', 'h265', 'av1']) choices.get(codec).disabled = true;
+            status.textContent = error.message;
+        }
         if (choices.get(select.value)?.disabled) select.value = 'jpeg';
+        updateDesktopEncoderOptions();
     }
     function loadRDPConfig() {
         try {
@@ -938,6 +1011,8 @@ window.WinMNGSettings?.registerTranslations({
             if (!saved) return;
             const cfg = JSON.parse(saved);
             if (['jpeg', 'raw', 'h264', 'h265', 'av1'].includes(cfg.codec)) document.getElementById('setting-codec').value = cfg.codec;
+            if (typeof cfg.encoder === 'string') desktopEncoderPreference = cfg.encoder;
+            if (typeof cfg.preset === 'string') desktopPresetPreference = cfg.preset;
             if (['no-preference', 'prefer-hardware', 'prefer-software'].includes(cfg.decoder)) document.getElementById('setting-decoder').value = cfg.decoder;
             if (cfg.fps) { document.getElementById('setting-fps').value = cfg.fps; document.getElementById('val-fps').innerText = cfg.fps; }
             if (cfg.scale) { document.getElementById('setting-scale').value = cfg.scale; document.getElementById('val-scale').innerText = cfg.scale; }
@@ -955,6 +1030,8 @@ window.WinMNGSettings?.registerTranslations({
         const monitorIdx = opt ? parseInt(opt.dataset.monitorIdx || '1') : 1;
         return {
             codec: document.getElementById('setting-codec').value,
+            encoder: document.getElementById('setting-encoder').value,
+            preset: document.getElementById('setting-preset').value,
             decoder: document.getElementById('setting-decoder').value,
             fps: parseInt(document.getElementById('setting-fps').value),
             scale: parseInt(document.getElementById('setting-scale').value) / 100,
@@ -1014,9 +1091,7 @@ window.WinMNGSettings?.registerTranslations({
                 if (switchToken !== rdpSwitchToken) return;
                 recoverFrame = true;
                 if (['h264', 'h265', 'av1'].includes(failedCodec)) {
-                    document.getElementById('setting-codec').value = 'jpeg';
-                    saveRDPConfig();
-                    document.getElementById('rdp-codec-status').textContent = 'Video decoding failed; switched to JPEG.';
+                    useJpegFallback('Video decoding failed.');
                 }
                 connection.close(1000, 'Request a fresh desktop frame');
             },
@@ -1039,6 +1114,17 @@ window.WinMNGSettings?.registerTranslations({
                     return;
                 }
                 if (message.type === 'input_ack') { acknowledgeDesktopInput(message); return; }
+                if (message.error && ['h264', 'h265', 'av1'].includes(cfg.codec)) {
+                    useJpegFallback(String(message.error));
+                    recoverFrame = true;
+                    connection.close(1000, 'Retry desktop with JPEG');
+                    return;
+                }
+                if (message.type === 'desktop_format' && ['h264', 'h265', 'av1'].includes(message.codec) && typeof message.encoder === 'string') {
+                    document.getElementById('rdp-codec-status').textContent = `Encoder: ${message.encoder}${typeof message.preset === 'string' ? ` · ${message.preset}` : ''}`;
+                } else if (message.type === 'desktop_format' && desktopCodecFallback) {
+                    document.getElementById('rdp-codec-status').textContent = desktopCodecFallback;
+                }
             }
             renderer.push(ev.data);
         };
@@ -1108,7 +1194,7 @@ window.WinMNGSettings?.registerTranslations({
         let queue = [], queuedBytes = 0, decoding = false, stopped = false, sized = false;
         let activeImage = null, activeUrl = null, decodeTimer = null;
         let wireWidth = 0, wireHeight = 0;
-        let frameFormat = { codec: 'jpeg' }, streamCodec = 'jpeg', videoDecoder = null, videoConfigKey = '';
+        let frameFormat = { codec: 'jpeg' }, streamCodec = 'jpeg', videoDecoder = null, videoConfigKey = '', decoderNeedsKeyframe = true;
         const validSize = (w, h) => Number.isInteger(w) && Number.isInteger(h)
             && w > 0 && h > 0 && w <= 65535 && h <= 65535 && w * h <= 8388608;
         function stop() {
@@ -1183,7 +1269,7 @@ window.WinMNGSettings?.registerTranslations({
                         if (typeof meta.codec_string !== 'string' || meta.codec_string.length > 64 || !Number.isSafeInteger(meta.timestamp_us) || meta.timestamp_us < 0) { fail(); return; }
                     }
                     const nextKey = `${meta.codec}:${meta.codec_string || ''}:${wireWidth}x${wireHeight}`;
-                    if (videoDecoder && nextKey !== videoConfigKey) { try { videoDecoder.close(); } catch (_) {} videoDecoder = null; videoConfigKey = ''; }
+                    if (videoDecoder && nextKey !== videoConfigKey) { try { videoDecoder.close(); } catch (_) {} videoDecoder = null; videoConfigKey = ''; decoderNeedsKeyframe = true; }
                     frameFormat = meta;
                     streamCodec = meta.codec;
                     return;
@@ -1225,11 +1311,13 @@ window.WinMNGSettings?.registerTranslations({
                             });
                             videoDecoder.configure({ codec: frameFormat.codec_string, codedWidth: wireWidth, codedHeight: wireHeight, hardwareAcceleration: decoderPreference });
                             videoConfigKey = `${frameFormat.codec}:${frameFormat.codec_string}:${wireWidth}x${wireHeight}`;
+                            decoderNeedsKeyframe = true;
                         }
-                        if (videoDecoder.decodeQueueSize >= 2 || (videoDecoder.decodeQueueSize === 0 && frameFormat.keyframe !== true && !decoding)) { fail(); return; }
+                        if (videoDecoder.decodeQueueSize >= 2 || (decoderNeedsKeyframe && frameFormat.keyframe !== true)) { fail(); return; }
                         decoding = true; queuedBytes += data.byteLength;
                         decodeTimer = setTimeout(fail, 5000);
                         videoDecoder.decode(new EncodedVideoChunk({ type: frameFormat.keyframe ? 'key' : 'delta', timestamp: frameFormat.timestamp_us || 0, data: data.slice(16) }));
+                        decoderNeedsKeyframe = false;
                         frameFormat = { codec: 'jpeg' };
                     } catch (_) { fail(); }
                     return;
