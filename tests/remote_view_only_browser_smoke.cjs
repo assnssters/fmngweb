@@ -176,6 +176,8 @@ async function main() {
         await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: surface.x + 20, y: surface.y + 20 });
         current = await state();
         assert.deepEqual([current.visibility, current.width, current.height], ['visible', 12, 16], 'mouse displays the small slashed view-only cursor');
+        await call('Input.dispatchMouseEvent', { type: 'mouseMoved', pointerType: 'pen', x: surface.x + 30, y: surface.y + 25 });
+        assert.equal((await state()).visibility, 'visible', 'pen hover also reveals the view-only cursor');
         await call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, x: surface.x + 20, y: surface.y + 20 });
         await call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, x: surface.x + 20, y: surface.y + 20 });
         await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });

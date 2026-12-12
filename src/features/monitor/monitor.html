@@ -1719,7 +1719,7 @@ window.WinMNGSettings?.registerTranslations({
         if (!e.isPrimary) return;
         if (e.pointerType === 'touch') return;
         if (nativePointerId === e.pointerId) syncNativeButtons(e);
-            if (e.pointerType !== 'touch' && !nativeButtons.size) {
+        if (!nativeButtons.size) {
             queueNativeMove(nativeCoords(e), e.pointerType, 30);
             return;
         }
