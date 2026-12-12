@@ -145,6 +145,7 @@ async function main() {
         await fs.writeFile(path.join(directory, 'data', 'ghi chú.txt'), 'Dữ liệu người dùng');
         await fs.writeFile(path.join(directory, 'giữ nguyên.txt'), 'unmentioned user file');
         assert.equal((await browse(repo)).modules[0].installed_version, '1.0.0');
+        await api('/api/modules/store/install', { url: repo + 'worker', id, version: '2.0.0', expected_version: '1.0.0' }, 409);
         await install('2.0.0', null, 409);
         await install('2.0.0', '0.0.0', 409);
         await api('/api/modules/action', { id, action_id: 'background' });
