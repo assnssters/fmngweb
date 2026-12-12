@@ -1,52 +1,64 @@
-# REVIEWER status — 2026-12-13
+# WORKER status — 2026-12-13
 
-DONE: Reviewed and completed only the first UTODO task: Remote Settings
-View only / Chỉ xem toggle with a smaller slashed cursor. Removed exactly
-that task line after final build, tests and actual runtime validation.
-No next task started. Real user data/configuration was not changed.
+DONE: Completed only the first "- " task in UTODO.md: reusable File
+Manager server-path selection dialog. UTODO.md is unchanged; reviewer
+must remove the task after review. No next task started, no real user
+data/configuration changed.
 
-Review scope and fixes:
-- Reviewed worker diff 61fe26b..bce8206 with independent second reviewer.
-- Found/reproduced failed HTTP mouseup being forgotten and failed cleanup
-  still saving allow_input:false, potentially leaving host mouse held.
-- Keep unconfirmed presses until release HTTP success; bounded retries
-  before saving disabled input. Exhaustion restores confirmed mode and
-  reports an error; subsequent retry works. Concurrent saves wait; old
-  rejection cannot poison future saves. Explicitly rejected new presses
-  need no cleanup; an older unreleased press remains tracked.
-- Pen hover also updates the small slashed cursor. Added eight Node
-  regressions and full embedded Chromium failure/retry/pen assertions.
-- Review commits: a6ec228, 5a91553, 4b50632, f741dbb, 9ed970f, 28a45f5.
+Implementation / commits:
+- 5c3b8c8: WinMNGFiles.pick({mode,path}) shared by built-in tabs and
+  same-origin module frames; Promise returns {path,name,isDirectory}
+  only after Select, null on cancel. File rows select; folders open and
+  allow selecting current folder. Basic create file/folder, rename,
+  upload, native path entry/up/drives and 100-row paging.
+- Module file/directory/folder fields expose Browse and save via the
+  existing serialized config flow; README documents the shared API.
+- files/backend.rs adds authenticated create (create_new/create_dir,
+  safe_child, no overwrite) and pick (metadata/type/path revalidation,
+  no recursive folder-size scan). Three Rust regressions added.
+- c9a83b9: independent review fixed mutation-refresh overlap and stale
+  rename target; cancel aborts requests, late responses stay inert.
+  Native dialog cancel preserves composition; viewport follows keyboard,
+  rotation/zoom and keeps Select/Cancel visible on short screens.
+- Assets are embedded in assets.rs; source client retained. No dependency
+  or sample module added. e41b464 adds full release Chromium smoke.
 
-Final verification completed locally:
+Verification completed locally:
 - cargo fmt --all -- --check
 - cargo clippy --all-targets --locked -- -D warnings
-- cargo test --locked -- --test-threads=1: 142 passed
-- node --test tests/*.test.cjs: 213 passed, no skips
-- cargo build --release --locked: GNU and x86_64-unknown-linux-musl
-- remote_view_only_browser_smoke and standalone_smoke: both final binaries
-- https_smoke: final GNU (HTTPS, WSS and relay)
-- native_remote_smoke: direct GNU before last tracking fix; final musl via
-  outbound relay, independent controllers/input/Unicode/clipboard,
-  disconnect release and responsive input with video TCP blocked 6s.
-- Extra temporary native fault-injection harness: both final binaries;
-  current client VM + real API + isolated Xvfb/Xlib actual button events.
-  Failed ordinary release, transient/exhausted cleanup and retry, release
-  before settings:false, HTTP403, WS disconnect after permission:false.
-- git diff --check passed. No CI or foreign runtime result claimed.
+- cargo test --locked -- --test-threads=1: 145 passed
+- node --test tests/*.test.cjs: 217 passed, no skips
+- cargo build --release --locked
+- cargo build --release --locked --target x86_64-unknown-linux-musl
+- node tests/standalone_smoke.cjs ./target/release/winmng
+- node tests/standalone_smoke.cjs ./target/x86_64-unknown-linux-musl/release/winmng
+- node tests/files_picker_browser_smoke.cjs ./target/release/winmng
+- node tests/files_picker_browser_smoke.cjs ./target/release/winmng --relay
+- The same two picker browser commands passed with final musl binary.
+  Tests use complete shipped settings client, embedded assets, real API
+  and isolated temporary data; file page + authenticated API bridge
+  works around host HTTP CDP navigation stall. Includes create/rename/
+  upload, Unicode/HTML safety, explicit confirmation, modes, concurrent
+  calls, failed validation, delayed cancel, refresh/rename regressions,
+  native cancel/composition, iframe delegation and relay URL scoping.
+  Geometry checked at 390/320/280x180 plus offset 300x240 IME viewport.
+- git diff --check; UTODO diff empty; static musl PIE stripped has no
+  ELF interpreter or NEEDED shared libraries.
 
-Running final musl preview: http://127.0.0.1:8767 ; PID 458202
+Running final preview: http://127.0.0.1:8767 ; PID 753820
 Temporary data root: /tmp/fmngweb-build-preview-g6Py8I/data
-Login/CSS/settings JS HTTP200; process SHA matches final musl release and
-ignored ./winmng (10,770,952 bytes). Config unchanged across restart.
-Static PIE stripped; no ELF interpreter or NEEDED shared libraries.
+Restarted previous session preview with same root; config bytes unchanged.
+Login, picker JS/CSS, style and settings JS HTTP200; picker APIs reject
+unauthenticated calls HTTP401. Process SHA matches final musl release
+and ignored ./winmng (10,820,104 bytes).
 
-Limits / handoff:
-- Full HTTP browser smoke still times out at CDP Page.navigate on this
-  host, before UI assertions; full embedded client file-page smoke passes.
-- Physical Android IME, Windows/ARM64 runtime and hosted CI unverified.
-- Clipboard blocking is client behavior; backend API protocol unchanged.
-- Prior installer blocker outside task: MSI LocalSystem INSTALLFOLDER
-  ACL safety and existing DATADIR owner/child ACL checks still needed.
-  Do not rewrite arbitrary folder ACLs or delete user module/data folders.
-- See UPDATE.md for detailed implementation/review and older history.
+Incomplete / limits:
+- No outstanding implementation work for this task; reviewer pending.
+- files_dialogs_browser_smoke still fails CDP Page.navigate on this host
+  before UI assertions, matching prior STATUS. New picker Chromium
+  suite passes through the complete embedded-client bridge workaround.
+- Physical Android keyboard, Windows/ARM64 runtime and hosted CI not run.
+- Earlier reviewer completed View only; history remains in UPDATE.md.
+- Unrelated prior installer blocker: MSI LocalSystem INSTALLFOLDER ACL
+  safety and existing DATADIR owner/child ACL checks remain outside task.
+  Do not rewrite arbitrary ACLs or delete user module/data directories.

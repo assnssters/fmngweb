@@ -1087,3 +1087,47 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   Chromium dùng toàn bộ client nhúng trên trang file bảo mật đạt cả hai
   binary. Không khẳng định Android thật, Windows/ARM64 hoặc hosted CI đã
   được kiểm chứng trong lượt này.
+
+## Worker: hộp chọn đường dẫn File Manager dùng chung — 2026-12-13
+
+- Chỉ hoàn thành dòng tác vụ đầu tiên bắt đầu bằng "- " trong UTODO.md;
+  giữ nguyên toàn bộ UTODO để reviewer xử lý, không nhận tác vụ kế tiếp.
+- static/file-picker.js và file-picker.css cung cấp WinMNGFiles.pick với
+  mode file/directory/any và thư mục ban đầu. Mọi tab dùng base.html và
+  iframe module cùng origin gọi được; chỉ Select trả path/name/isDirectory,
+  Cancel/đóng trả null. Bấm file đánh dấu, bấm folder vào trong rồi chọn
+  folder hiện tại. Có tạo file/folder, rename, upload, nhập path, lên cấp,
+  danh sách ổ đĩa và phân trang tối đa 100 nút mỗi trang.
+- Nhúng hai asset qua src/assets.rs; giữ client nguồn. Module manifest
+  type file/directory/folder có Browse, lưu path qua luồng cấu hình sẵn có;
+  gui_frame tải script chung, README ghi API/mode/cancel/iframe. Không thêm
+  dependency hoặc module ví dụ, không thay đổi dữ liệu/cấu hình thật.
+- files/backend.rs bổ sung POST create dùng safe_child, create_new/create_dir
+  không ghi đè và POST pick kiểm tra lại đường dẫn, kiểu regular file/folder
+  trước trả kết quả; metadata không mở FIFO/device hoặc duyệt đệ quy folder.
+  Ba test Rust bao phủ Unicode/nháy/backslash Unix, trùng tên, traversal,
+  symlink, mode sai, file mất và kiểu đặc biệt.
+- Review độc lập phát hiện và sửa overlap khi mutation refresh đang chờ,
+  cùng rename dùng nhầm selection mới: giữ busy qua refresh, giữ target
+  ban đầu và đóng form cũ khi đổi selection. Cancel huỷ request và bỏ qua
+  phản hồi cũ, giới hạn một picker mỗi tab và upload tuần tự tối đa 128 file.
+  Native dialog giữ focus/IME, Android Back qua cancel, visualViewport
+  resize/scroll theo bàn phím/zoom/xoay; Select/Cancel bám vùng nhìn thấy.
+- Kiểm chứng cục bộ: fmt, Clippy -D warnings, 145 test Rust và 217 test Node
+  đạt. Release GNU và Linux x64 musl build/chạy thành công, standalone đạt
+  cả hai. Chromium từ toàn bộ client nhúng + API thật đạt direct và outbound
+  relay cho cả hai binary: file/folder confirmation, create/rename/upload,
+  Unicode/HTML an toàn, không ghi đè khi create, mutation refresh/stale
+  rename, cancel đang composition, request cũ, validation khi file mất,
+  iframe, theme/language và hình học 390/320/280x180, IME offset 300x240.
+  Test mới: tests/files_picker_integration.test.cjs và
+  tests/files_picker_browser_smoke.cjs.
+- Bản musl static PIE stripped 10.820.104 byte, không interpreter/NEEDED,
+  chép ra ./winmng ngoài Git. Restart preview cùng root tạm tại
+  http://127.0.0.1:8767, PID 753820; config không đổi, hash process trùng
+  release, login/picker JS/CSS/style/settings JS HTTP200 và API mới yêu cầu
+  xác thực HTTP401. Không dùng dữ liệu thật.
+- files_dialogs_browser_smoke vẫn timeout CDP Page.navigate của host trước
+  assertion; smoke picker dùng trang file chứa client nhúng đầy đủ và API
+  bridge xác thực, mọi API vẫn đi qua binary thật/relay thật. Không khẳng định
+  Android vật lý, Windows/ARM64 runtime hoặc hosted CI đã được test.
