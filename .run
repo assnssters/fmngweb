@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Usage: bash run.sh [hours]   (default 10)
+# Stop early: touch STOP
+#
+# Task priority: UTODO.md (user-added) > TODO.md (agent-planned).
+# Reviewer removes the done line from whichever file it came from.
+cd "$(dirname "$0")" || exit 1
+
+HOURS="${1:-10}"
+PROFILE="xingchi"        # profile with reasoning set to highest
+TAB_TIMEOUT="50m"        # each tab max 50 minutes, to avoid hanging
+END=$(( $(date +%s) + HOURS*3600 ))
+
+command -v termux-wake-lock >/dev/null && termux-wake-lock
+if [ ! -d .git ]; then git init -q && git add -A && git commit -qm "init" || true; fi
+mkdir -p logs
+touch TODO.md STATUS.md BLOCKED.md UTODO.md
+
+COMMON='You are an autonomous agent. The owner is asleep/away: DO NOT ask back, DO NOT wait for confirmation, pick the best option yourself. Read AGENTS.md and STATUS.md first. UTODO.md contains tasks added by the user and has higher priority than TODO.md ? never edit or reorder it yourself. This tab has only about 80 model calls: do exactly 1 task, commit early and often. Before running out of turns, write progress to STATUS.md (keep the file under 100 lines, merge older sections).'
+
+WORKER_TPL='Role: WORKER. Take the first line starting with "- " in %SRC% and finish it. Actually run build/test. DO NOT remove the line from %SRC% (the reviewer will). Write to STATUS.md: what was done, what is incomplete, commands to verify. Then git commit.'
+
+REVIEWER_TPL='Role: independent REVIEWER. Review the task on the first "- " line in %SRC%: read the latest git diff, run build/test, actually try it out. Fix small bugs yourself. ONLY when it is fully complete and as stable as possible: remove that exact line from %SRC%, write a "DONE: ..." line into STATUS.md, commit. If not ready: keep the line, write clearly what is still missing into STATUS.md.'
+
+PLANNER='Role: PLANNER. TODO.md is empty. Read the entire project, assess the current state, come up with the 8 most valuable tasks (priority: bug fixes, stability, security, performance, and only then new features). Each task on one line starting with "- ", concrete, verifiable, small enough to finish in about 60 turns. Sort by priority, write to TODO.md, commit.'
+
+run_tab() {  # $1=role name  $2=prompt
+  local log="logs/$(date +%m%d-%H%M%S)-$1.log"
+  echo "[$(date +%T)] tab $1"
+  timeout "$TAB_TIMEOUT" codex exec -p "$PROFILE" \
+    --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check \
+    "$COMMON $2" >"$log" 2>&1
+}
+
+last=""; fails=0
+while [ "$(date +%s)" -lt "$END" ] && [ ! -f STOP ]; do
+  # Priority: user-added tasks in UTODO.md first, then planned tasks in TODO.md
+  utask=$(grep -m1 '^- ' UTODO.md 2>/dev/null)
+  if [ -n "$utask" ]; then
+    task="$utask"; task_src="UTODO.md"
+  else
+    task=$(grep -m1 '^- ' TODO.md)
+    task_src="TODO.md"
+  fi
+
+  if [ -z "$task" ]; then
+    run_tab planner "$PLANNER" || sleep 120
+    sleep 30; continue
+  fi
+
+  if [ "$task" = "$last" ]; then fails=$((fails+1)); else fails=0; last="$task"; fi
+  if [ "$fails" -ge 3 ]; then          # stuck for 3 rounds -> move to BLOCKED.md
+    echo "[$task_src] $task" >> BLOCKED.md
+    grep -vxF -- "$task" "$task_src" > "$task_src.tmp" && mv "$task_src.tmp" "$task_src"
+    fails=0; continue
+  fi
+
+  worker="${WORKER_TPL//%SRC%/$task_src}"
+  reviewer="${REVIEWER_TPL//%SRC%/$task_src}"
+  run_tab worker   "$worker"   || sleep 60
+  run_tab reviewer "$reviewer" || sleep 60
+
+  git add -A && git commit -qm "auto: checkpoint $(date +%H:%M)" || true
+  sleep 5
+done
+echo "Done. See STATUS.md, BLOCKED.md, logs/"

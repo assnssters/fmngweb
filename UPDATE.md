@@ -72,8 +72,15 @@ Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi 
 - Fixture Rust trả ConPTY cursor-position query, kiểm tra CMD ghi file UTF-8
   thật và chấp nhận CRLF của checkout Windows. Relay nhận request streaming
   đến trước hello_ack vẫn trả header lặp đầy đủ, giữ các Set-Cookie.
-- Kiểm chứng cục bộ và kết quả CI cuối được bổ sung sau lượt xác minh tích
-  hợp. Mọi smoke dùng dữ liệu tạm; không thay đổi dữ liệu thật.
+- Kiểm chứng cục bộ: fmt, Clippy `-D warnings`, **135 test Rust** và **159
+  test Node** đạt. File errors, terminal ownership và ZIP module smoke đạt;
+  release cuối qua standalone, HTTPS/WSS và outbound relay smoke.
+- Release Linux x64 GNU **10.605.392 byte** chép ra `./winmng` ngoài Git và
+  restart cùng thư mục dữ liệu tạm tại `http://127.0.0.1:8767`. Login/CSS/
+  Settings JS trả HTTP 200; hash process trùng release và dữ liệu tạm đã có
+  giữ nguyên. Mọi smoke dùng dữ liệu tạm; không thay đổi dữ liệu thật.
+- Kết quả runtime Windows và CI đa target cuối được bổ sung sau khi workflow
+  hoàn tất; không coi kiểm tra kiểu module Windows trên Linux là runtime.
 
 ## Ổ Linux, dialog lỗi file và Windows tự chuẩn bị build — 2026-12-12
 
