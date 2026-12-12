@@ -2,6 +2,33 @@
 
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
+## Installer: giữ trạng thái MSI qua nâng quyền — 2026-12-13
+
+- Worker chỉ xử lý dòng `- ` đầu UTODO; giữ nguyên toàn bộ UTODO. Ba agent
+  kiểm tra độc lập Linux, MSI và workflow; không đổi client/dữ liệu thật.
+- `installer/windows/Product.wxs`: đặt `Secure=yes` cho năm property tìm
+  registry. AppSearch không chạy lại ở execute sau UI; thiếu Secure có thể
+  làm mất root/lựa chọn cũ và thông tin kiến trúc khi chuyển sang server
+  nâng quyền, gây từ chối repair hợp lệ. Giữ nguyên chính sách repair/upgrade.
+- `tests/windows_installer.test.cjs`: đọc XML thật, xác minh đầy đủ property
+  tìm kiếm public/secure. `installer/windows_ui_smoke.ps1` kiểm tra root và
+  lựa chọn 0/1 đã tìm xuất hiện ở Property(S) sau UI, trước khi cố ý abort.
+  Các commit: d46c367, 0e6d8e7, e482972, 0e5bd7d.
+- Kiểm chứng: fmt, Clippy `-D warnings`, **137 test Rust** tuần tự, **179
+  test Node** không skip, release GNU/x64 musl, standalone cả hai, HTTPS,
+  relay, actionlint và diff check đạt. Rust song song ban đầu có một timeout
+  PTY; chạy riêng và toàn bộ tuần tự đạt. Windows GNU chỉ type-check với
+  hai cảnh báo import cfg có sẵn. Browser vẫn timeout CDP Page.navigate.
+- Linux x64 installer thật qua check/cài path Unicode và ký tự đặc biệt,
+  so byte/mode, giữ config tạm và standalone HTTP/API. WiX 5.0.2 dưới Wine
+  compile/link/default ICE x64/ARM64 bằng PE fixture vô hại; COM query xác
+  minh đủ chín SecureCustomProperties. Parser PowerShell/XML và C# UI đạt.
+- Chưa có native Windows x64/ARM64, Linux ARM64 phần cứng thật hoặc kết quả
+  hosted workflow; STATUS giữ NOT READY và ghi lệnh tiếp tục kiểm chứng.
+  Không gọi Wine/type-check là runtime Windows. Release mới chạy tại
+  `http://127.0.0.1:8767`, PID 3208063, cùng root tạm; login/CSS/settings JS
+  HTTP 200, SHA process trùng release/`./winmng`, hash config giữ nguyên.
+
 ## Review tiếp installer: repair MSI và đường dẫn UI — 2026-12-13
 
 - Chỉ review dòng `- ` đầu UTODO, đối chiếu diff mới nhất và phối hợp ba
