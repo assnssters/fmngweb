@@ -46,6 +46,9 @@ New-Item -ItemType Directory -Force -Path $InstallRoot, $DataRoot | Out-Null
 # attempted only when this process is already elevated; callers can use
 # -UserMode explicitly in automation.
 if (-not (Test-Administrator) -and -not $UserMode) { $UserMode = $true }
+if (-not $UserMode -and $ServiceName -ne "WinMNG") {
+    throw "The native service runtime uses the fixed service name WinMNG. Custom names require -UserMode."
+}
 
 $arguments = "--root " + (Quote-CommandLine $DataRoot)
 $serviceBinaryPath = (Quote-CommandLine $Binary) + " --windows-service " + $arguments

@@ -42,3 +42,5 @@ entry point using a built Cargo target. install-service.ps1 and
 uninstall-service.ps1 remain legacy manual tools for existing deployments;
 use one installation method at a time. Their scheduled task mode keeps the
 interactive user's data root and their optional firewall flag remains opt-in.
+The native service name is fixed to WinMNG; custom legacy names require
+scheduled task mode via -UserMode.
