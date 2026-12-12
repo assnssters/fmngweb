@@ -1,19 +1,19 @@
-# Trạng thái worker — 2026-12-13
+# Trạng thái reviewer — 2026-12-13
 
-Tác vụ duy nhất: dòng đầu `UTODO.md`, “tạo lại README.md gọn vừa”.
+DONE: tạo lại README.md gọn vừa
 
-Đã làm:
-- Viết lại README từ 492 còn 219 dòng; giữ chạy nhanh, mật khẩu/root,
-  cấu hình, HTTPS/relay, chức năng, build bốn target và lệnh kiểm tra.
-- Đối chiếu source và nhờ agent review độc lập; sửa mô tả ưu tiên token,
-  reset ID, log và nơi lưu cấu hình Remote.
-- Commit README: `8e4617b`. Bổ sung nhật ký vào `UPDATE.md`.
-- Build/chạy release Linux x64 GNU. Preview: `http://127.0.0.1:8767`,
-  PID 1838291, root tạm `/tmp/fmngweb-build-preview-g6Py8I/data`.
-- Login/CSS/Settings JS HTTP 200; binary process khớp release; giữ nguyên
-  các file dữ liệu tạm cũ trừ log khởi động. Không đổi dữ liệu thật.
+Phạm vi duy nhất: review tác vụ trên dòng đầu UTODO, không làm tác vụ sau.
+Đã gỡ đúng dòng README khỏi `UTODO.md`; giữ nguyên phần còn lại.
 
-Kiểm chứng đã đạt (lệnh chạy tại gốc repository):
+Kết quả:
+- Worker rút README từ 492 xuống 219 dòng (`8e4617b`, `d9a4eab`).
+- Reviewer đọc diff, source và phối hợp hai agent rà soát độc lập. Sửa thiếu
+  FFmpeg `x11grab`/`kmsgrab` cho capture Linux và ghi Node.js 22+ cho bộ test.
+  README cuối 222 dòng; không sửa backend/client.
+- Commit sửa tài liệu `dc1f40a`; checkpoint review/queue `f07132f`.
+- Nhật ký đầy đủ trong mục review mới của `UPDATE.md`.
+
+Reviewer tự kiểm chứng tại gốc repository, tất cả lệnh sau đạt:
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
@@ -25,22 +25,20 @@ node tests/https_smoke.cjs ./target/release/winmng
 node tests/relay_smoke.cjs ./target/release/winmng
 git diff --check
 ```
-135 test Rust, 159 test Node; ba smoke dùng dữ liệu tạm.
+135 test Rust, 159 test Node; các smoke dùng dữ liệu tạm.
 
-Chưa làm / giới hạn:
-- Tác vụ README đã hoàn tất; chờ reviewer xác minh và gỡ đúng dòng UTODO.
-- Không sửa/xóa/sắp xếp `UTODO.md`, không làm tác vụ tiếp theo.
-- Không chạy browser smoke hoặc runtime Windows/ARM64/Termux trong lượt này.
-- Giữ phần thay đổi UPDATE có sẵn trước lượt làm việc ngoài commit của worker;
-  các file `.run`, `BLOCKED.md`, `TODO.md`, `UTODO.md`, `z` có sẵn không đưa vào commit.
+Bản release đang chạy:
+- Linux x64 GNU, `./winmng` ngoài Git; process khớp release.
+- URL `http://127.0.0.1:8767`, PID 1951513.
+- Root tạm `/tmp/fmngweb-build-preview-g6Py8I/data` được giữ qua restart.
+- Login/CSS/Settings JS HTTP 200; hash dữ liệu tạm giữ nguyên (trừ log).
+- Biên bản kiểm tra tạm `/tmp/fmngweb-readme-review-YBu5un/preview.json`.
 
-Reviewer đang xác minh (2026-12-13):
-- Hai agent rà soát độc lập source/README; sửa thiếu điều kiện FFmpeg cho
-  capture X11/GPU và ghi rõ Node.js 22+ cho bộ kiểm tra trình duyệt.
-- Tự chạy fmt, Clippy `-D warnings`, 135 test Rust, 159 test Node, build
-  release Linux x64 GNU; standalone, HTTPS/WSS, relay smoke: đều đạt.
-- Preview mới PID 1951513, URL/root tạm giữ như trên; HTTP 200, process
-  khớp release, hash dữ liệu tạm giữ nguyên.
-- Chromium smoke timeout `Page.navigate` trước login; agent tái hiện trên
-  HTTP server tối giản không dùng WinMNG. Đang kiểm tra môi trường browser.
-- Giữ nguyên dòng UTODO cho tới khi kiểm chứng runtime hoàn tất.
+Giới hạn:
+- Chromium smoke hai lần timeout `Page.navigate` trước login. Probe riêng
+  cũng treo trên HTTP server localhost tối giản, trước khi gửi request; trang
+  `data:` mở được. Chưa xác minh smoke trình duyệt trong môi trường này.
+  Không đổi code để né lỗi Chromium.
+- Không chạy runtime Windows/ARM64/Termux hoặc CI đa target trong lượt này.
+- Không đổi dữ liệu thật. Phần sửa UPDATE đã có trước lượt reviewer và các
+  file `.run`, `BLOCKED.md`, `TODO.md`, `z` giữ nguyên ngoài commit.

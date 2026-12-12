@@ -2,6 +2,23 @@
 
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
+## Review độc lập README — 2026-12-13
+
+- Hoàn tất duy nhất tác vụ đầu UTODO: “tạo lại README.md gọn vừa”. Hai agent
+  đối chiếu độc lập hướng dẫn với source, script build và workflow. README
+  còn 222 dòng; bổ sung FFmpeg `x11grab`/`kmsgrab` cho capture Linux và
+  Node.js 22+ cho lệnh kiểm tra JavaScript/trình duyệt.
+- Reviewer tự chạy: fmt, Clippy `-D warnings`, 135 test Rust, 159 test Node,
+  build release Linux x64 GNU; standalone, HTTPS/WSS và relay smoke đều đạt.
+- Browser smoke timeout ở `Page.navigate` trước login. Probe độc lập cũng
+  treo với HTTP server localhost tối giản nhưng mở được trang `data:`; chưa
+  xác minh browser smoke trong môi trường Chromium này. Không sửa ứng dụng
+  để né lỗi môi trường; không khẳng định runtime Windows/ARM64/Termux.
+- Chép release ra `./winmng` ngoài Git, restart cùng root tạm tại
+  `http://127.0.0.1:8767`; login/CSS/Settings JS trả HTTP 200, process khớp
+  release và hash dữ liệu tạm giữ nguyên (trừ log). Không đổi dữ liệu thật.
+- Gỡ đúng dòng README đã hoàn tất khỏi UTODO; giữ nguyên các tác vụ còn lại.
+
 ## Rút gọn README vận hành — 2026-12-13
 
 - Chỉ xử lý tác vụ đầu tiên trong `UTODO.md`: viết lại `README.md` từ 492

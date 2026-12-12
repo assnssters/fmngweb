@@ -1,5 +1,4 @@
 
-- tạo lại README.md gọn vừa
 - thêm installer cho linux và  windows, linux là .sh  ( dạng self-extracting archive ( nén nguyên file winmng vào .sh) cài qua shell, gọn và có màu, dễ nhìn, có check arch,mỗi file sh là một arch riêng, tương thích, libc nếu k thì khỏi cài ), windows là msi ( windows api, giao diện cài gọn, cài cần admin, chọn path cài, thêm vào $PATH của windows ( bật sẳn )  và cài dạng service ( bật sẳn ))
 installẻ là build ở cái riêng tab action 
 - sửa cho encode của remote desktop thêm, hỗ trợ cpu, gpu, cpu chạy đc cả encode cao như h264 av1 ... luôn, chỉnh preset đc tất
