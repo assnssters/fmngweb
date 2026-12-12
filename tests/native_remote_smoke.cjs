@@ -306,7 +306,7 @@ async function decodedVideoColors(codec, frames) {
     return Array.from({ length: frames.length }, (_, index) => [...rgb.subarray(index * 3, index * 3 + 3)]);
 }
 
-async function verifyCodecs(base, cookie, capabilities) {
+async function verifyCodecs(base, cookie, capabilities, paint) {
     const tested = [];
     const browserSamples = [];
     const config = { backend: 'x11', fps: 10, scale: 1, quality: 70, monitor: 1, frame_ack: true };
@@ -344,6 +344,28 @@ async function verifyCodecs(base, cookie, capabilities) {
             const colors = await decodedVideoColors(codec, frames);
             browserSamples.push({ codec, frames });
             for (const rgb of colors) assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `${encoder} decodes the actual green X11 desktop: ${rgb}`);
+            // A browser decoding slowly or crossing a high-latency relay must
+            // get a current capture as soon as it ACKs. Inter-frame codecs must
+            // not retain an older encoded picture until a later capture merely
+            // supplies its boundary. Keep every predecessor for independent
+            // decoding so this also rejects dropping reference pictures.
+            const history = frames.slice();
+            for (const color of [0xff0000, 0x0000ff]) {
+                const before = videoFrames(viewer).length;
+                await paint(color);
+                await pause(1000);
+                assert.equal(videoFrames(viewer).length, before, `${encoder} remains bounded while the browser holds its ACK`);
+                viewer.send({ type: 'frame_ack' });
+                const [resumed] = await collect(viewer, 1, before);
+                history.push(resumed);
+                const rgb = (await decodedVideoColors(codec, history)).at(-1);
+                const expected = [color >> 16 & 255, color >> 8 & 255, color & 255];
+                assert.ok(rgb.every((channel, index) => Math.abs(channel - expected[index]) < 60),
+                    `${encoder} first frame after delayed ACK must show current desktop ${expected}, actual ${rgb}`);
+                assert.ok(resumed.format.timestamp_us - history.at(-2).format.timestamp_us > 800000,
+                    `${encoder} resumed timestamp belongs to a fresh capture after the one-second stall`);
+            }
+            await paint(0x00ff00);
             if (codec === 'h264') {
                 const before = videoFrames(viewer).length;
                 viewer.send({ preset: 'veryfast' });
@@ -365,6 +387,7 @@ async function verifyCodecs(base, cookie, capabilities) {
         } finally {
             viewer?.socket.destroy();
             await pause(200);
+            await paint(0x00ff00);
         }
     }
     if (process.env.NATIVE_REMOTE_CODECS_ONLY === '1') {
@@ -563,7 +586,11 @@ async function main() {
         const codecCapabilities = await request('/api/rdp/capabilities');
         const paintMark = events.length; fixture.stdin.write('PAINT 00ff00\n');
         await until(() => events.slice(paintMark).some(event => event.kind === 'painted' && event.color === 0x00ff00), 'codec fixture green desktop');
-        const testedCodecs = await verifyCodecs(base, cookie, codecCapabilities);
+        const testedCodecs = await verifyCodecs(base, cookie, codecCapabilities, async color => {
+            const mark = events.length;
+            fixture.stdin.write('PAINT ' + color.toString(16).padStart(6, '0') + '\n');
+            await until(() => events.slice(mark).some(event => event.kind === 'painted' && event.color === color), 'codec desktop repaint');
+        });
         if (process.env.NATIVE_REMOTE_CODECS_ONLY === '1') {
             console.log(`Native X11 codec smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}: ${testedCodecs.join(', ')}, independent FFmpeg decode, key/delta frames, actual encoder/preset metadata, same-socket preset replacement, invalid preset rejection and JPEG recovery.`);
             return;
