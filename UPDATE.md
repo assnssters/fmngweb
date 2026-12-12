@@ -24,8 +24,21 @@
   sau từng lần, reconnect JPEG phục hồi desktop thật. Không coi đây là
   bằng chứng encode GPU thành công. README ghi preset CPU chậm trên màn
   hình lớn có thể vượt giới hạn thời gian/hàng đợi và cần chọn nhanh hơn.
-- Kiểm chứng release cuối và trạng thái hoàn tất ghi trong STATUS.md;
-  không dùng dữ liệu thật và không nhận tác vụ UTODO tiếp theo.
+- Kiểm chứng cuối: fmt, Clippy -D warnings, **142 test Rust**, **191 test
+  Node** không skip, build release GNU/x64 musl, standalone cả hai, HTTPS,
+  resize cả hai, Chromium WebCodecs trực tiếp GNU và qua relay musl đều
+  đạt. Full native X11 musl đạt input/Unicode/clipboard, controller độc
+  lập và input khi video nghẽn 6 giây. ELF musl stripped static PIE không
+  có interpreter/NEEDED. Windows GNU chỉ type-check với hai cảnh báo cfg
+  import cũ; chưa chạy Windows/ARM64 hay GPU encode vật lý.
+- Chrome HTTP navigation toàn trang vẫn kẹt trước assertion do môi trường;
+  test file bảo mật kiểm decoder/DOM thật từ client nhúng cùng payload WS
+  thật, không khẳng định full HTTP browser smoke đã đạt.
+- Đã thay preview bằng musl cuối tại `http://127.0.0.1:8767`, PID 3980714,
+  cùng root tạm; login/CSS/settings JS HTTP200, SHA process trùng release
+  và `./winmng`, hash config giữ nguyên. Ghi DONE trong STATUS dưới 100
+  dòng và bỏ đúng dòng encoder đầu UTODO; không dùng dữ liệu thật, không
+  nhận tác vụ kế tiếp. Giữ diff installer/BLOCKED có sẵn ngoài commit.
 
 ## Remote: encoder CPU/GPU và preset theo encoder — 2026-12-13
 

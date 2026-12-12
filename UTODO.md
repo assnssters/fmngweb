@@ -1,7 +1,6 @@
 
 - thêm installer cho linux và  windows, linux là .sh  ( dạng self-extracting archive ( nén nguyên file winmng vào .sh) cài qua shell, gọn và có màu, dễ nhìn, có check arch,mỗi file sh là một arch riêng, tương thích, libc nếu k thì khỏi cài ), windows là msi ( windows api, giao diện cài gọn, cài cần admin, chọn path cài, thêm vào $PATH của windows ( bật sẳn )  và cài dạng service ( bật sẳn ))
 installẻ là build ở cái riêng tab action 
-- sửa cho encode của remote desktop thêm, hỗ trợ cpu, gpu, cpu chạy đc cả encode cao như h264 av1 ... luôn, chỉnh preset đc tất
 - sửa nút allow remote trong setting  thành nút view only bật tát, nếu   bật view only thì  con trỏ trong   đó thành con trỏ kiểu nhỏ hơn và có gạch chéo ở dưới cursor nhỏ nhỏ
 - thêm  cho phép file manager  call , lấy path file kiểu có  tab nào cần chọn file , thư mục, call về  file manager,  hiện ra dialog chọn file, trong đó chỉ có vài nút cơ bản : tạo  file, thư mục,  rename, upload, khi ấn vào file, ở dưới nó sẽ lên: select : name file  sau đó ấn nút select để xong chọn path
  nếu folder thì vào folder đó, select , sau đó âns nút select như file
