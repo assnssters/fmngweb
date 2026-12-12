@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Fragment>
+    <!-- MSI checkboxes treat every nonempty property, including "0", as checked.
+         Keep their presence/absence separate from the persisted 0/1 choices. -->
+    <SetProperty Id="WinMNGUIAddToPath" Value="1" After="CostFinalize" Sequence="ui" Condition="ADDTOPATH = &quot;1&quot;" />
+    <SetProperty Id="WinMNGUIInstallService" Value="1" After="SetWinMNGUIAddToPath" Sequence="ui" Condition="INSTALLSERVICE = &quot;1&quot;" />
     <UI Id="WinMNGUI">
       <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
       <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
@@ -19,15 +23,17 @@
           <Publish Property="_BrowseProperty" Value="INSTALLFOLDER" Order="1" />
           <Publish Event="SpawnDialog" Value="BrowseDlg" Order="2" />
         </Control>
-        <Control Id="PathOption" Type="CheckBox" X="20" Y="108" Width="330" Height="18" Property="ADDTOPATH" CheckBoxValue="1" Text="Add WinMNG to the system PATH" />
-        <Control Id="ServiceOption" Type="CheckBox" X="20" Y="134" Width="330" Height="18" Property="INSTALLSERVICE" CheckBoxValue="1" Text="Run automatically as a Windows service" />
+        <Control Id="PathOption" Type="CheckBox" X="20" Y="108" Width="330" Height="18" Property="WinMNGUIAddToPath" CheckBoxValue="1" Text="Add WinMNG to the system PATH" />
+        <Control Id="ServiceOption" Type="CheckBox" X="20" Y="134" Width="330" Height="18" Property="WinMNGUIInstallService" CheckBoxValue="1" Text="Run automatically as a Windows service" />
         <Control Id="ServiceInfo" Type="Text" X="20" Y="164" Width="330" Height="36" Text="Administrator permission is required. Service data is stored in [DATADIR] and kept after uninstall." />
         <Control Id="BottomLine" Type="Line" X="0" Y="212" Width="370" Height="0" />
         <Control Id="Install" Type="PushButton" X="215" Y="224" Width="65" Height="18" Default="yes" ElevationShield="yes" Text="Install">
           <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="1" />
-          <Publish Property="ADDTOPATH" Value="0" Condition="NOT ADDTOPATH" Order="2" />
-          <Publish Property="INSTALLSERVICE" Value="0" Condition="NOT INSTALLSERVICE" Order="3" />
-          <Publish Event="EndDialog" Value="Return" Order="4" />
+          <Publish Property="ADDTOPATH" Value="1" Condition="WinMNGUIAddToPath" Order="2" />
+          <Publish Property="ADDTOPATH" Value="0" Condition="NOT WinMNGUIAddToPath" Order="3" />
+          <Publish Property="INSTALLSERVICE" Value="1" Condition="WinMNGUIInstallService" Order="4" />
+          <Publish Property="INSTALLSERVICE" Value="0" Condition="NOT WinMNGUIInstallService" Order="5" />
+          <Publish Event="EndDialog" Value="Return" Order="6" />
         </Control>
         <Control Id="Cancel" Type="PushButton" X="287" Y="224" Width="65" Height="18" Cancel="yes" Text="Cancel"><Publish Event="SpawnDialog" Value="CancelDlg" /></Control>
       </Dialog>
@@ -44,7 +50,7 @@
       </Dialog>
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
       <InstallUISequence>
-        <Show Dialog="WinMNGInstallDlg" After="CostFinalize" Condition="NOT Installed" />
+        <Show Dialog="WinMNGInstallDlg" After="SetWinMNGUIInstallService" Condition="NOT Installed" />
         <Show Dialog="WinMNGMaintenanceDlg" After="WinMNGInstallDlg" Condition="Installed AND NOT RESUME AND NOT Preselected" />
       </InstallUISequence>
     </UI>

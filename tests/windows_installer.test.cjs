@@ -51,10 +51,79 @@ test('repair restores install/data roots and option choices without overriding e
   assert.match(source, /AllowSameVersionUpgrades="yes"/);
   const ui = read('UI.wxs');
   assert.match(ui, /Type="PathEdit"[^>]*Property="INSTALLFOLDER"/);
-  assert.match(ui, /Type="CheckBox"[^>]*Property="ADDTOPATH" CheckBoxValue="1"/);
-  assert.match(ui, /Type="CheckBox"[^>]*Property="INSTALLSERVICE" CheckBoxValue="1"/);
-  assert.match(ui, /Property="ADDTOPATH" Value="0" Condition="NOT ADDTOPATH"/);
-  assert.match(ui, /Property="INSTALLSERVICE" Value="0" Condition="NOT INSTALLSERVICE"/);
+});
+
+test('authored MSI checkboxes display and submit default, restored and changed choices', { skip: !powershell }, () => {
+  // Exercise the authored properties/events using MSI presence semantics: even
+  // the string 0 is a checked checkbox. This is an authoring regression check,
+  // not a substitute for opening the MSI on native Windows.
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "[xml]$xml = Get-Content -LiteralPath installer/windows/UI.wxs -Raw",
+    "$ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)",
+    "$ns.AddNamespace('w', 'http://wixtoolset.org/schemas/v4/wxs')",
+    "function Attributes($nodes) { @($nodes | ForEach-Object { $entry = @{}; foreach ($attribute in $_.Attributes) { $entry[$attribute.Name] = $attribute.Value }; $entry }) }",
+    `@{
+      CheckBoxes = (Attributes ($xml.SelectNodes('//w:Control[@Type="CheckBox"]', $ns)))
+      Initializers = (Attributes ($xml.SelectNodes('//w:SetProperty', $ns)))
+      Shows = (Attributes ($xml.SelectNodes('//w:Show', $ns)))
+      Events = (Attributes ($xml.SelectNodes('//w:Control[@Id="Install"]/w:Publish', $ns)))
+    } | ConvertTo-Json -Depth 6 -Compress`,
+  ].join('\n');
+  const parsed = cp.spawnSync(powershell, ['-NoProfile', '-Command', script], { cwd: root, encoding: 'utf8' });
+  assert.equal(parsed.status, 0, parsed.stdout + parsed.stderr);
+  const authored = JSON.parse(parsed.stdout);
+  const condition = (expression, properties) => {
+    if (!expression) return true;
+    const equals = expression.match(/^(\w+) = "([^"]*)"$/);
+    if (equals) return (properties[equals[1]] || '') === equals[2];
+    const absent = expression.match(/^NOT (\w+)$/);
+    if (absent) return !properties[absent[1]];
+    if (/^\w+$/.test(expression)) return !!properties[expression];
+    throw new Error('Unsupported authored MSI condition: ' + expression);
+  };
+  const options = [['ADDTOPATH', 'PathOption'], ['INSTALLSERVICE', 'ServiceOption']];
+  for (const initialPath of ['0', '1']) for (const initialService of ['0', '1']) {
+    const initial = { ADDTOPATH: initialPath, INSTALLSERVICE: initialService };
+    let after = 'CostFinalize';
+    const initializers = [...authored.Initializers];
+    while (initializers.length) {
+      const index = initializers.findIndex(action => action.After === after);
+      assert.notEqual(index, -1, 'UI initialization must be ordered after CostFinalize');
+      const [action] = initializers.splice(index, 1);
+      assert.equal(action.Sequence, 'ui');
+      if (condition(action.Condition, initial)) initial[action.Id] = action.Value;
+      after = action.Action || 'Set' + action.Id;
+    }
+    assert.equal(authored.Shows.find(show => show.Dialog === 'WinMNGInstallDlg').After, after);
+    for (const [executionProperty, controlId] of options) {
+      const control = authored.CheckBoxes.find(checkbox => checkbox.Id === controlId);
+      assert.ok(control, controlId);
+      assert.notEqual(control.Property, executionProperty, 'persisted 0 must not directly drive a checkbox');
+      assert.equal(!!initial[control.Property], initial[executionProperty] === '1', controlId + ' initial state');
+    }
+    // Accept unchanged settings, then independently toggle either or both.
+    for (const togglePath of [false, true]) for (const toggleService of [false, true]) {
+      const properties = { ...initial };
+      for (const [[, controlId], toggle] of [[options[0], togglePath], [options[1], toggleService]]) {
+        const control = authored.CheckBoxes.find(checkbox => checkbox.Id === controlId);
+        if (toggle) {
+          if (properties[control.Property]) delete properties[control.Property];
+          else properties[control.Property] = control.CheckBoxValue;
+        }
+      }
+      let returned = false;
+      for (const event of [...authored.Events].sort((left, right) => Number(left.Order) - Number(right.Order))) {
+        if (!condition(event.Condition, properties)) continue;
+        assert.equal(returned, false, 'choices must be submitted before closing the dialog');
+        if (event.Property) properties[event.Property] = event.Value;
+        if (event.Event === 'EndDialog') returned = true;
+      }
+      assert.ok(returned);
+      assert.equal(properties.ADDTOPATH, togglePath ? (initialPath === '1' ? '0' : '1') : initialPath);
+      assert.equal(properties.INSTALLSERVICE, toggleService ? (initialService === '1' ? '0' : '1') : initialService);
+    }
+  }
 });
 
 test('MSI builder is pinned, checks PE architecture and publishes only MSI', () => {
