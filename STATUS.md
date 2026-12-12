@@ -1,4 +1,14 @@
-# WORKER status — 2026-12-13
+# REVIEWER in progress — 2026-12-13
+
+Reviewing only the current first UTODO line: Remote CPU/GPU encoders and
+presets. Latest implementation diff read; independent codec and browser
+reviews underway. Reviewer reran fmt, Clippy -D warnings, Rust tests (141),
+Node tests (191, no skips) and release build successfully. Standalone and
+HTTPS runtime checks passed. Native/relay and real-browser decode checks
+are in progress; keep the task pending until the remaining evidence is in.
+Existing UTODO/BLOCKED modifications belong to the prior handoff.
+
+Prior worker evidence (retained for context):
 
 Implemented exactly the current first task in UTODO.md: Remote Desktop
 CPU/GPU encoders, H.264/H.265/AV1 and selectable encoder presets.
