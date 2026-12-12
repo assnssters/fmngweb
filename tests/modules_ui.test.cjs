@@ -10,7 +10,7 @@ const response = (data,status=200) => ({ok:status>=200&&status<300,status,json:a
 
 function environment(filename,fetcher) {
     const html = fs.readFileSync(sourcePath(filename),'utf8');
-    const nodes = new Map(), listeners = new Map(), timers = new Map();
+    const nodes = new Map(), listeners = new Map(), timers = new Map(), events = [], storage = new Map();
     let timerId=0;
     class Element {
         constructor(tag='div') { this.tagName=tag; this.children=[]; this.handlers=new Map(); this.attributes=new Map(); this.style={}; this.dataset={}; this.value=''; this.checked=false; this.hidden=false; this.disabled=false; this.files=[]; this._text=''; this.scrollTop=0; this.scrollHeight=0; this.clientHeight=0; this.classList={add(){},remove(){}}; this.contentWindow={postMessage(){}}; }
@@ -32,7 +32,7 @@ function environment(filename,fetcher) {
     }
     for(const match of html.matchAll(/id="([^"]+)"/g)) { const node=new Element(); node.id=match[1]; }
     const document={hidden:false,getElementById:id=>nodes.get(id)||null,createElement:tag=>new Element(tag),createDocumentFragment:()=>new Element('#fragment'),addEventListener(name,fn){listeners.set(`document:${name}`,fn);}};
-    const window={WinMNGSettings:{t:(_,fallback)=>fallback,registerTranslations(){}},addEventListener(name,fn){listeners.set(name,fn);}};
+    const window={WinMNGSettings:{t:(_,fallback)=>fallback,registerTranslations(){}},addEventListener(name,fn){listeners.set(name,fn);},dispatchEvent(event){events.push(event.type);listeners.get(event.type)?.(event);}};
     class FormData { constructor(){this.entries=[];} append(...args){this.entries.push(args);} }
     class XHR {
         static instances=[];
@@ -43,7 +43,7 @@ function environment(filename,fetcher) {
         abort(){this.onabort?.();}
     }
     const requests=[];
-    const context=vm.createContext({window,document,AbortController,DOMException,FormData,XMLHttpRequest:XHR,location:{origin:'http://localhost',href:''},confirm:()=>true,
+    const context=vm.createContext({window,document,AbortController,DOMException,Event,URL,localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},FormData,XMLHttpRequest:XHR,location:{origin:'http://localhost',href:''},confirm:()=>true,
         setTimeout(fn,delay){const id=++timerId;timers.set(id,{fn,delay});return id;},clearTimeout(id){timers.delete(id);},
         fetch(url,options={}){requests.push({url,options});return fetcher(url,options);}
     });
@@ -52,7 +52,7 @@ function environment(filename,fetcher) {
     const scripts=Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g));
     const source=scripts.at(-1)[1].replace('{{ module_id|tojson }}','"test-module"');
     vm.runInContext(source,context);
-    return {context,nodes,requests,XHR,listeners,timers};
+    return {context,nodes,requests,XHR,listeners,timers,events,storage};
 }
 const manifest={id:'test-module',name:'Module tiếng Việt',version:'1.0',html:'<p>GUI</p>',ui:{fields:[{key:'message',type:'text'}],actions:[{id:'run',label:'Run'}]}};
 const detail=()=>({manifest,config:{message:'đã lưu'},running:false,platform:{os:'linux',arch:'x64'}});
@@ -67,7 +67,7 @@ test('module list filters status and hostile Unicode labels using text nodes',as
     assert.equal(env.nodes.get('module-count').textContent,'1 / 2');
     env.nodes.get('module-search').value='không tồn tại';await env.nodes.get('module-search').emit('input');
     assert.equal(env.nodes.get('module-count').textContent,'0 / 2');
-    await env.nodes.get('modules-tab-install').emit('keydown',{key:'Home'});
+    await env.nodes.get('modules-tab-install').emit('keydown',{key:'ArrowLeft'});
     assert.equal(env.nodes.get('modules-tab-installed').getAttribute('aria-selected'),'true');
     assert.equal(env.nodes.get('modules-tab-installed').focused,true);
 });
@@ -192,6 +192,78 @@ test('output polling pauses outside its tab and when the page becomes hidden',as
     await env.nodes.get('module-tab-output').emit('click');await tick();
     env.context.document.hidden=true;env.listeners.get('document:visibilitychange')();
     assert.equal(Array.from(env.timers.values()).filter(timer=>timer.delay===2500).length,0);
+});
+
+test('store pastes a repository URL, renders hostile labels safely and filters the fetched catalog',async()=>{
+    const hostile='<img onerror="alert(1)"> Mô-đun 😀';
+    const env=environment('app_modules.html',async(url,options)=>url==='/api/modules/store/catalog' ? response({source:'http://localhost/repo/index.json',name:'Kho Việt',modules:[{id:'safe',name:hostile,description:'Việt',installed_version:null,versions:[{version:'2.0',url:'http://localhost/v2.zip'},{version:'1.0',url:'http://localhost/v1.zip'}]}]}) : response({modules:[]}));await tick();
+    env.nodes.get('module-store-search').value='http://localhost/repo/';await env.nodes.get('module-store-search-form').emit('submit');
+    assert.equal(env.nodes.get('module-store-list').children.length,1);
+    assert.ok(env.nodes.get('module-store-list').textContent.includes(hostile));
+    assert.equal(env.nodes.get('module-store-status').textContent,'Kho Việt');
+    assert.equal(JSON.parse(env.requests.find(item=>item.url==='/api/modules/store/catalog').options.body).url,'http://localhost/repo/');
+    assert.deepEqual(JSON.parse(env.storage.get('winmng.module.repositories.v1')),['http://localhost/repo/index.json']);
+    env.nodes.get('module-store-search').value='không có';await env.nodes.get('module-store-search').emit('input');
+    assert.equal(env.nodes.get('module-store-list').textContent,'No matching store modules');
+    env.nodes.get('module-store-search').value='việt';await env.nodes.get('module-store-search').emit('input');
+    assert.ok(env.nodes.get('module-store-list').textContent.includes(hostile));
+});
+
+test('store install pins selected version and expected installed version, suppressing duplicate clicks',async()=>{
+    const pending=deferred();let installed=null;
+    const catalog=()=>({source:'https://example.test/index.json',name:'Store',modules:[{id:'safe',name:'Safe',installed_version:installed,versions:[{version:'2.0',url:'https://example.test/v2.zip'},{version:'1.0',url:'https://example.test/v1.zip'}]}]});
+    const env=environment('app_modules.html',async(url,options)=>{
+        if(url==='/api/modules/store/catalog')return response(catalog());
+        if(url==='/api/modules/store/install')return pending.promise;
+        return response({modules:installed ? [{id:'safe',version:installed}] : []});
+    });await tick();env.nodes.get('module-store-search').value='https://example.test';await env.nodes.get('module-store-search-form').emit('submit');
+    const actions=env.nodes.get('module-store-list').children[0].children.at(-1),select=actions.children[0],button=actions.children[1];
+    select.value='1.0';await select.emit('change');const first=button.emit('click');await button.emit('click');
+    const requests=env.requests.filter(item=>item.url==='/api/modules/store/install');assert.equal(requests.length,1);
+    assert.deepEqual(JSON.parse(requests[0].options.body),{url:'https://example.test/index.json',id:'safe',version:'1.0',expected_version:null});
+    installed='1.0';pending.resolve(response({module_id:'safe'}));await first;
+    assert.deepEqual(env.events,['winmng:modules-changed']);
+    assert.ok(env.nodes.get('module-store-list').textContent.includes('Installed version: 1.0'));
+    assert.equal(env.nodes.get('module-store-status').textContent,'Installed successfully');
+});
+
+test('store conflict refreshes installed version before retry and failed operations restore controls',async()=>{
+    let installed='1.0',catalogRequests=0;
+    const env=environment('app_modules.html',async(url,options)=>{
+        if(url==='/api/modules/store/catalog'){catalogRequests++;return response({source:'https://example.test/index.json',modules:[{id:'safe',installed_version:installed,versions:[{version:'2.0'},{version:'1.0'}]}]});}
+        if(url==='/api/modules/store/install'){assert.equal(JSON.parse(options.body).expected_version,'1.0');installed='2.0';return response({error:'Installed version changed; refresh'},409);}
+        return response({modules:[]});
+    });await tick();env.nodes.get('module-store-search').value='https://example.test';await env.nodes.get('module-store-search-form').emit('submit');
+    await env.nodes.get('module-store-list').children[0].children.at(-1).children[1].emit('click');
+    assert.equal(catalogRequests,2);assert.equal(env.nodes.get('module-store-status').dataset.error,'true');
+    const actions=env.nodes.get('module-store-list').children[0].children.at(-1);assert.equal(actions.children[1].disabled,true,'already-installed version disabled after conflict');assert.equal(actions.children.at(-1).disabled,false,'uninstall available');
+    assert.deepEqual(env.events,[]);
+});
+
+test('store uninstall refreshes catalog and installed tabs and emits drawer notification',async()=>{
+    let installed='1.0';
+    const env=environment('app_modules.html',async(url,options)=>{
+        if(url==='/api/modules/store/catalog')return response({source:'http://localhost/index.json',modules:[{id:'safe',installed_version:installed,versions:[{version:'1.0'}]}]});
+        if(url==='/api/modules/delete'){assert.deepEqual(JSON.parse(options.body),{id:'safe'});installed=null;return response({status:'ok'});}
+        return response({modules:installed ? [{id:'safe',version:installed}] : []});
+    });await tick();env.nodes.get('module-store-search').value='http://localhost';await env.nodes.get('module-store-search-form').emit('submit');
+    await env.nodes.get('module-store-list').children[0].children.at(-1).children.at(-1).emit('click');
+    assert.deepEqual(env.events,['winmng:modules-changed']);assert.equal(env.nodes.get('module-store-status').textContent,'Uninstalled successfully');
+    assert.equal(env.nodes.get('module-count').textContent,'0 / 0');
+});
+
+test('store ignores an older catalog response, refuses credential URLs and cancels in-flight work on pagehide',async()=>{
+    const pending=[];const env=environment('app_modules.html',async(url,options)=>{if(url==='/api/modules/store/catalog'){const request=deferred();pending.push({request,signal:options.signal});return request.promise;}return response({modules:[]});});await tick();
+    env.nodes.get('module-store-search').value='https://first.test';const first=env.nodes.get('module-store-search-form').emit('submit');
+    env.nodes.get('module-store-search').value='https://second.test';const second=env.nodes.get('module-store-search-form').emit('submit');
+    pending[1].request.resolve(response({source:'https://second.test/index.json',name:'New',modules:[]}));await second;
+    pending[0].request.resolve(response({source:'https://first.test/index.json',name:'Old',modules:[]}));await first;
+    assert.equal(env.nodes.get('module-store-status').textContent,'New');assert.equal(pending[0].signal.aborted,true);
+    env.nodes.get('module-store-search').value='https://user:secret@host.test';await env.nodes.get('module-store-search-form').emit('submit');
+    assert.equal(pending.length,2);assert.equal(env.nodes.get('module-store-status').dataset.error,'true');
+    env.nodes.get('module-store-search').value='https://third.test';const third=env.nodes.get('module-store-search-form').emit('submit');env.listeners.get('pagehide')();
+    assert.equal(pending[2].signal.aborted,true);pending[2].request.resolve(response({source:'https://third.test',name:'Hidden',modules:[]}));await third;
+    assert.notEqual(env.nodes.get('module-store-status').textContent,'Hidden');
 });
 
 });

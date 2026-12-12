@@ -1,9 +1,21 @@
 {% extends 'base.html' %}
-{% block section_name %}App Modules{% endblock %}
+{% block section_name %}Module Store{% endblock %}
 {% block content %}
 <script>
 window.WinMNGSettings?.registerTranslations({vi:{
-  'App Modules':'Module ứng dụng','Installed':'Đã cài','Install package':'Cài gói',
+  'Module Store':'Kho module','Browse modules':'Khám phá module','Repository':'Kho nguồn',
+  'Remove repository':'Bỏ kho nguồn','Fetch repository':'Tải danh sách',
+  'Search modules or paste a repository URL':'Tìm module hoặc dán URL kho nguồn',
+  'No repositories yet. Paste a repository URL to browse modules.':'Chưa có kho nguồn. Dán URL kho nguồn để xem module.',
+  'No matching store modules':'Không có module phù hợp trong kho','Version':'Phiên bản',
+  'Update':'Cập nhật','Uninstall':'Gỡ cài đặt','Uninstalled successfully':'Đã gỡ module',
+  'Uninstall this module and its files?':'Gỡ module và các tệp của module này?',
+  'Remove this repository from this browser? Installed modules are kept.':'Bỏ kho nguồn khỏi trình duyệt này? Module đã cài vẫn được giữ.',
+  'Only HTTP or HTTPS repository URLs without embedded credentials are supported.':'Chỉ hỗ trợ URL HTTP hoặc HTTPS không chứa thông tin đăng nhập.',
+  'Could not load repository: ':'Không tải được kho nguồn: ','Operation failed: ':'Thao tác lỗi: ',
+  'Choose a repository to browse.':'Chọn kho nguồn để xem.','Installed version: ':'Phiên bản đã cài: ',
+  'Module installation runs code on this machine. Install from a trusted repository.':'Module có thể chạy mã trên máy này. Hãy cài từ kho nguồn đáng tin cậy.',
+  'Installed':'Đã cài','Install package':'Cài gói',
   'Choose JSON / ZIP':'Chọn JSON / ZIP','No file selected':'Chưa chọn file','Loading…':'Đang tải…',
   'No modules installed':'Chưa có module','No matching modules':'Không có module phù hợp',
   'Open →':'Mở →','Refresh':'Tải lại','Search modules':'Tìm module','All modules':'Tất cả module',
@@ -21,13 +33,29 @@ window.WinMNGSettings?.registerTranslations({vi:{
 <style>
 .module-tabs .theme-btn,.module-toolbar .theme-btn,.module-import .theme-btn{width:auto;flex-shrink:0}
 .module-import,.module-toolbar,.module-tabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.module-tabs{margin-top:12px;border-bottom:1px solid var(--card-border);padding-bottom:10px}.module-tabs [aria-selected=true]{background:var(--primary-color,#3478f6);color:#fff}.module-toolbar{margin-bottom:12px}.module-search{flex:1;min-width:140px;box-sizing:border-box;padding:8px 10px;background:var(--bg-color);color:var(--text-color);border:1px solid var(--card-border);border-radius:6px}.module-list{display:grid;gap:8px;margin-top:12px}.module-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--card-border);border-radius:8px;background:var(--card-bg);text-decoration:none;color:inherit}.module-card:hover{background:var(--nav-hover-bg)}.module-card>div{min-width:0;overflow-wrap:anywhere}.module-muted{font-size:12px;color:var(--text-secondary,#888)}.module-running{color:#198754}.module-status{min-height:1.5em;overflow-wrap:anywhere;margin-top:10px}.module-status[data-error=true]{color:#d9534f}.module-progress{width:100%;max-width:420px;margin-top:10px}.module-tabs button:focus-visible,.module-card:focus-visible{outline:2px solid var(--primary-color,#3478f6);outline-offset:3px}[hidden]{display:none!important}
-</style>
-<h2 style="margin:0"><i class="fas fa-puzzle-piece"></i> <span data-i18n="App Modules">App Modules</span></h2>
-<div class="module-tabs" role="tablist" aria-label="App Modules" data-i18n-aria-label="App Modules">
-  <button class="theme-btn" id="modules-tab-installed" type="button" role="tab" aria-controls="modules-panel-installed" aria-selected="true" data-i18n="Installed">Installed</button>
+.module-store-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr))}.module-store-card{display:flex;flex-direction:column;align-items:stretch;gap:12px}.module-store-card h3{margin:0;font-size:17px}.module-store-card p{margin:5px 0 0;overflow-wrap:anywhere}.module-store-actions{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-top:auto}.module-store-actions .theme-btn{width:auto;text-decoration:none}.module-store-actions select{max-width:100%;min-width:80px}.module-store-repos select{min-width:160px;max-width:100%}.module-uninstall{background:#b42318!important;color:#fff!important}@media(max-width:520px){.module-store-repos select{flex:1;width:100%}.module-store-actions .theme-btn{padding:8px}}</style>
+<h2 style="margin:0"><i class="fas fa-puzzle-piece"></i> <span data-i18n="Module Store">Module Store</span></h2>
+<p class="module-muted" data-i18n="Module installation runs code on this machine. Install from a trusted repository.">Module installation runs code on this machine. Install from a trusted repository.</p>
+<div class="module-tabs" role="tablist" aria-label="Module Store" data-i18n-aria-label="Module Store">
+  <button class="theme-btn" id="modules-tab-store" type="button" role="tab" aria-controls="modules-panel-store" aria-selected="true" data-i18n="Browse modules">Browse modules</button>
+  <button class="theme-btn" id="modules-tab-installed" type="button" role="tab" aria-controls="modules-panel-installed" aria-selected="false" tabindex="-1" data-i18n="Installed">Installed</button>
   <button class="theme-btn" id="modules-tab-install" type="button" role="tab" aria-controls="modules-panel-install" aria-selected="false" tabindex="-1" data-i18n="Install package">Install package</button>
 </div>
-<section class="fm-card" id="modules-panel-installed" role="tabpanel" aria-labelledby="modules-tab-installed" style="margin-top:12px">
+<section id="modules-panel-store" role="tabpanel" aria-labelledby="modules-tab-store" style="margin-top:12px">
+  <form id="module-store-search-form" class="module-toolbar">
+    <input id="module-store-search" class="module-search" type="search" placeholder="Search modules or paste a repository URL" data-i18n-placeholder="Search modules or paste a repository URL" aria-label="Search modules or paste a repository URL" data-i18n-aria-label="Search modules or paste a repository URL" maxlength="2048" autocomplete="off">
+    <button id="module-store-fetch" class="theme-btn" type="submit" data-i18n="Fetch repository">Fetch repository</button>
+  </form>
+  <div class="module-toolbar module-store-repos">
+    <label for="module-store-repositories" data-i18n="Repository">Repository</label>
+    <select id="module-store-repositories" class="module-search" aria-label="Repository" data-i18n-aria-label="Repository"></select>
+    <button id="module-store-refresh" class="theme-btn" type="button" data-i18n="Refresh">Refresh</button>
+    <button id="module-store-remove" class="theme-btn" type="button" data-i18n="Remove repository">Remove repository</button>
+  </div>
+  <p id="module-store-status" class="module-status" role="status" aria-live="polite"></p>
+  <div id="module-store-list" class="module-list module-store-grid" aria-busy="false"></div>
+</section>
+<section class="fm-card" id="modules-panel-installed" role="tabpanel" aria-labelledby="modules-tab-installed" style="margin-top:12px" hidden>
   <div class="module-toolbar">
     <input id="module-search" class="module-search" type="search" placeholder="Search modules" data-i18n-placeholder="Search modules" aria-label="Search modules" data-i18n-aria-label="Search modules" autocomplete="off">
     <select id="module-filter" class="module-search" style="flex:0 1 auto;width:auto" aria-label="All modules" data-i18n-aria-label="All modules"><option value="all" data-i18n="All modules">All modules</option><option value="running" data-i18n="Running">Running</option><option value="stopped" data-i18n="Stopped">Stopped</option></select>
@@ -54,7 +82,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
   const text = value => window.WinMNGSettings?.t(value, value) || value;
   const $ = id => document.getElementById(id);
   const file = $('module-file'), name = $('module-file-name'), list = $('modules-list');
-  const tabs = ['installed', 'install'];
+  const tabs = ['store', 'installed', 'install'];
   let items = [], loading = false, importing = false, stopped = false, listController = null, upload = null;
   function showTab(selected) {
     for (const tab of tabs) {
@@ -72,6 +100,97 @@ window.WinMNGSettings?.registerTranslations({vi:{
       showTab(next); $(`modules-tab-${next}`).focus();
     });
   }
+  const REPOSITORY_KEY = 'winmng.module.repositories.v1';
+  let repositories = [], catalog = null, catalogGeneration = 0, catalogController = null, storeBusy = false;
+  const storeControllers = new Set();
+  try { const saved = JSON.parse(localStorage.getItem(REPOSITORY_KEY) || '[]'); if (Array.isArray(saved)) repositories = saved.filter(url => typeof url === 'string' && url.length <= 2048 && new RegExp('^https?:[/][/]','i').test(url)).slice(0,12); } catch (_) {}
+  function notifyChanged() { window.dispatchEvent(new Event('winmng:modules-changed')); }
+  function storeNotice(message,error = false) { const node = $('module-store-status'); node.textContent = message; node.dataset.error = String(error); }
+  function saveRepositories() { try { localStorage.setItem(REPOSITORY_KEY,JSON.stringify(repositories)); } catch (_) {} }
+  function renderRepositories(source = catalog?.source || repositories[0] || '') {
+    const select = $('module-store-repositories'); select.replaceChildren();
+    if (!repositories.length) { const option = document.createElement('option'); option.value = ''; option.textContent = text('Choose a repository to browse.'); select.append(option); }
+    for (const url of repositories) { const option = document.createElement('option'); option.value = url; option.textContent = url; select.append(option); }
+    select.value = source; $('module-store-remove').disabled = !repositories.length || storeBusy; $('module-store-refresh').disabled = !repositories.length || storeBusy;
+  }
+  function rememberRepository(source) { repositories = [source,...repositories.filter(value => value !== source)].slice(0,12); saveRepositories(); renderRepositories(source); }
+  async function storeAPI(url,body,timeout = 30000,controller = new AbortController()) {
+    storeControllers.add(controller); const timer = setTimeout(() => controller.abort(),timeout);
+    try {
+      const response = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:controller.signal});
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.error) { const error = new Error(data.error || ('HTTP ' + response.status)); error.status = response.status; throw error; }
+      return data;
+    } catch (error) { if (error.name === 'AbortError' && !stopped) throw new Error(text('The request timed out. Refresh to check the result before retrying.')); throw error; }
+    finally { clearTimeout(timer); storeControllers.delete(controller); }
+  }
+  function renderStore() {
+    const list = $('module-store-list'), fragment = document.createDocumentFragment();
+    const input = $('module-store-search').value.trim(), query = new RegExp('^https?:[/][/]','i').test(input) ? '' : input.toLocaleLowerCase();
+    const modules = Array.isArray(catalog?.modules) ? catalog.modules : [];
+    for (const item of modules.filter(item => [item.name,item.id,item.description].join(' ').toLocaleLowerCase().includes(query))) {
+      const card = document.createElement('article'); card.className = 'module-card module-store-card'; card.dataset.moduleId = String(item.id);
+      const title = document.createElement('h3'); title.textContent = String(item.name || item.id || 'Module');
+      const identity = document.createElement('div'); identity.className = 'module-muted'; identity.textContent = String(item.id || '');
+      const description = document.createElement('p'); description.textContent = String(item.description || '');
+      const installed = item.installed_version !== null && item.installed_version !== undefined;
+      const info = document.createElement('p'); info.className = 'module-muted'; info.textContent = installed ? text('Installed version: ') + String(item.installed_version) : '';
+      const actions = document.createElement('div'); actions.className = 'module-store-actions';
+      const versions = document.createElement('select'); versions.className = 'module-search'; versions.dataset.storeAction = 'version'; versions.setAttribute('aria-label',text('Version') + ': ' + title.textContent);
+      for (const version of (Array.isArray(item.versions) ? item.versions : [])) { const option = document.createElement('option'); option.value = String(version.version); option.textContent = String(version.version); versions.append(option); }
+      versions.value = String(item.versions?.[0]?.version || '');
+      const install = document.createElement('button'); install.type = 'button'; install.className = 'theme-btn'; install.dataset.storeAction = 'install';
+      function updateInstall() { install.textContent = text(installed ? versions.value === String(item.installed_version) ? 'Installed' : 'Update' : 'Install'); install.disabled = storeBusy || !versions.value || (installed && versions.value === String(item.installed_version)); }
+      versions.addEventListener('change',updateInstall); updateInstall(); versions.disabled = storeBusy;
+      install.addEventListener('click',() => storeOperation(async () => { await storeAPI('/api/modules/store/install',{url:catalog.source,id:String(item.id),version:versions.value,expected_version:installed ? String(item.installed_version) : null},600000); return text('Installed successfully'); }));
+      actions.append(versions,install);
+      if (installed) {
+        const open = document.createElement('a'); open.className = 'theme-btn'; open.href = '/app_modules/' + encodeURIComponent(String(item.id)); open.textContent = text('Open →');
+        const uninstall = document.createElement('button'); uninstall.type = 'button'; uninstall.className = 'theme-btn module-uninstall'; uninstall.textContent = text('Uninstall'); uninstall.dataset.storeAction = 'uninstall'; uninstall.disabled = storeBusy;
+        uninstall.addEventListener('click',() => { if (confirm(text('Uninstall this module and its files?'))) return storeOperation(async () => { await storeAPI('/api/modules/delete',{id:String(item.id)}); return text('Uninstalled successfully'); }); });
+        actions.append(open,uninstall);
+      }
+      card.append(title,identity,description,info,actions); fragment.append(card);
+    }
+    if (!fragment.children.length) { const empty = document.createElement('p'); empty.className = 'module-muted'; empty.textContent = text(catalog ? 'No matching store modules' : 'No repositories yet. Paste a repository URL to browse modules.'); fragment.append(empty); }
+    list.replaceChildren(fragment);
+  }
+  async function fetchCatalog(source,remember = true) {
+    if (!source || stopped || storeBusy) return;
+    let url;
+    try { url = new URL(source); if (!['http:','https:'].includes(url.protocol) || url.username || url.password || url.href.length > 2048) throw new Error(); }
+    catch (_) { storeNotice(text('Only HTTP or HTTPS repository URLs without embedded credentials are supported.'),true); return; }
+    const generation = ++catalogGeneration; catalogController?.abort(); const controller = new AbortController(); catalogController = controller;
+    $('module-store-list').setAttribute('aria-busy','true'); storeNotice(text('Loading…'));
+    try {
+      const data = await storeAPI('/api/modules/store/catalog',{url:url.href},30000,controller);
+      if (stopped || generation !== catalogGeneration) return;
+      catalog = data; if (remember) rememberRepository(String(data.source || url.href)); else renderRepositories(String(data.source || url.href));
+      renderStore(); storeNotice(String(data.name || 'Repository loaded'));
+    } catch (error) { if (!stopped && generation === catalogGeneration) storeNotice(text('Could not load repository: ') + error.message,true); }
+    finally { if (generation === catalogGeneration) { catalogController = null; $('module-store-list').setAttribute('aria-busy','false'); } }
+  }
+  async function storeOperation(run) {
+    if (storeBusy || stopped) return;
+    storeBusy = true; renderStore(); renderRepositories(); storeNotice(text('Installing…'));
+    try {
+      const message = await run(); if (stopped) return;
+      notifyChanged(); await refresh();
+      const data = await storeAPI('/api/modules/store/catalog',{url:catalog.source});
+      if (!stopped) { catalog = data; renderStore(); storeNotice(message); }
+    } catch (error) {
+      if (!stopped) { storeNotice(text('Operation failed: ') + error.message,true); if (error.status === 409 && catalog) { try { catalog = await storeAPI('/api/modules/store/catalog',{url:catalog.source}); } catch (_) {} } }
+    } finally { storeBusy = false; if (!stopped) { renderStore(); renderRepositories(); } }
+  }
+  $('module-store-search-form').addEventListener('submit',event => { event.preventDefault(); const query = $('module-store-search').value.trim(); if (new RegExp('^https?:[/][/]','i').test(query)) return fetchCatalog(query); renderStore(); if (!catalog) storeNotice(text('Only HTTP or HTTPS repository URLs without embedded credentials are supported.'),true); });
+  $('module-store-search').addEventListener('input',renderStore);
+  $('module-store-repositories').addEventListener('change',() => fetchCatalog($('module-store-repositories').value,false));
+  $('module-store-refresh').addEventListener('click',() => fetchCatalog($('module-store-repositories').value,false));
+  $('module-store-remove').addEventListener('click',() => {
+    if (storeBusy || !confirm(text('Remove this repository from this browser? Installed modules are kept.'))) return;
+    const source = $('module-store-repositories').value; repositories = repositories.filter(value => value !== source); saveRepositories(); catalogGeneration++; catalogController?.abort(); catalog = null;
+    renderRepositories(); renderStore(); storeNotice(''); if (repositories[0]) fetchCatalog(repositories[0],false);
+  });
   function render() {
     const query = $('module-search').value.trim().toLocaleLowerCase(), filter = $('module-filter').value;
     const visible = items.filter(item => `${item.name || ''} ${item.id || ''} ${item.version || ''}`.toLocaleLowerCase().includes(query) && (filter === 'all' || (filter === 'running') === !!item.running));
@@ -135,14 +254,15 @@ window.WinMNGSettings?.registerTranslations({vi:{
     try {
       const result = await uploadPackage(form);
       if (stopped) return;
-      file.value = ''; name.textContent = text('No file selected'); status.textContent = text('Installed successfully'); await refresh();
+      notifyChanged(); file.value = ''; name.textContent = text('No file selected'); status.textContent = text('Installed successfully'); await refresh();
       if (result.module_id) location.href = `/app_modules/${encodeURIComponent(String(result.module_id))}`;
     } catch (error) { if (!stopped) { status.dataset.error = 'true'; status.textContent = text('Import failed: ') + error.message; } }
     finally { importing = false; upload = null; progress.hidden = true; $('module-import').disabled = false; $('module-pick').disabled = false; file.disabled = false; }
   });
-  window.addEventListener('pagehide', () => { stopped = true; listController?.abort(); upload?.abort(); });
-  window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; refresh(); } });
-  window.addEventListener('winmng:settings', render);
+  window.addEventListener('pagehide', () => { stopped = true; catalogGeneration++; for (const controller of storeControllers) controller.abort(); listController?.abort(); upload?.abort(); });
+  window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; refresh(); if (repositories[0]) fetchCatalog(repositories[0],false); } });
+  window.addEventListener('winmng:settings', () => { render(); renderStore(); renderRepositories(); });
+  renderRepositories(); renderStore(); if (repositories[0]) fetchCatalog(repositories[0],false);
   refresh();
 })();
 </script>

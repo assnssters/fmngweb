@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% block section_name %}App Modules{% endblock %}
+{% block section_name %}Module Store{% endblock %}
 {% block content %}
 <script>
 window.WinMNGSettings?.registerTranslations({vi:{
@@ -333,7 +333,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
     const button = $('module-delete'); if (button.disabled || updating || updatePending || actionBusy || uploadBusy) return;
     if (!confirm(text('Delete this module?'))) return;
     button.disabled = true;
-    try { clearTimeout(saveTimer); await saveChain.catch(() => {}); await post('/api/modules/delete',{id:moduleId}); location.href = '/app_modules'; }
+    try { clearTimeout(saveTimer); await saveChain.catch(() => {}); await post('/api/modules/delete',{id:moduleId}); window.dispatchEvent(new Event('winmng:modules-changed')); location.href = '/app_modules'; }
     catch (error) { showError(error); } finally { button.disabled = false; }
   });
   function updatePackage(form) {
@@ -362,7 +362,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
       await updatePackage(form);
       if (stopped) return;
       filesLoaded = false; editorGeneration++; editorController?.abort(); $('module-editor').hidden = true; editorPath = '';
-      await load(); $('module-update-file').value = ''; $('module-update-name').textContent = text('No file selected'); status.textContent = text('Update complete');
+      await load(); window.dispatchEvent(new Event('winmng:modules-changed')); $('module-update-file').value = ''; $('module-update-name').textContent = text('No file selected'); status.textContent = text('Update complete');
     } catch (error) {
       if (!stopped) { status.dataset.error = 'true'; status.textContent = text('Update failed: ') + (error.status === 409 ? text('Module is running or an installation is busy. Finish that operation, then retry.') : error.message); }
     } finally {
