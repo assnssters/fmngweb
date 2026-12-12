@@ -2,6 +2,32 @@
 
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
+## Review độc lập installer, sửa trạng thái checkbox MSI — 2026-12-13
+
+- Chỉ review tác vụ installer ở dòng `- ` đầu UTODO; giữ nguyên dòng này
+  vì chưa đủ kiểm chứng Windows native/ARM64 và upgrade/UI thực tế. Hai
+  agent đối chiếu độc lập Linux và Windows, không làm tác vụ tiếp theo.
+- `installer/windows/UI.wxs`: sửa checkbox PATH/service khi giá trị đã lưu
+  hoặc CLI là `0`. Windows Installer coi chuỗi không rỗng là checked; nay
+  checkbox dùng property UI riêng chỉ có khi bằng `1`, nút Install chuyển
+  lại đúng `0`/`1` trước khi chạy. `tests/windows_installer.test.cjs` đọc
+  XML thật và kiểm tra 16 tổ hợp giá trị ban đầu/thao tác đổi hai lựa chọn.
+- Reviewer tự chạy fmt, Clippy `-D warnings`, **137 test Rust**, **177 test
+  Node**, build release GNU và x64 musl, standalone, HTTPS/WSS, relay và
+  actionlint đều đạt. GNU Windows check `--tests` đạt với hai cảnh báo import
+  cfg có sẵn; đây chỉ là type-check. Linux installer thật được đóng gói,
+  `--check`, cài prefix tạm có dấu cách, so byte và standalone HTTP/API đạt.
+- XML MSI mới compile/link/bind/ICE validation bằng WiX 5.0.2 dưới Wine
+  cho x64/ARM64 với PE fixture vô hại; không phải cài MSI/chạy Windows thật.
+  Còn thiếu native install/repair/service/uninstall/PATH/data, UI và major
+  upgrade; cần kiểm tra ACL khi đổi DATADIR vì component dữ liệu permanent.
+  Workflow installer chưa có trên origin (API trả 404), chưa chạy hosted CI.
+- Browser smoke thử với Google Chrome đã cài nhưng timeout CDP Page.navigate
+  trước kiểm tra UI; không khẳng định browser pass. Khởi động lại release
+  musl ở `http://127.0.0.1:8767`, PID 2509915, cùng root dữ liệu tạm; login,
+  CSS, settings JS 200, process SHA trùng release/`./winmng`, config giữ nguyên.
+  Không thay đổi dữ liệu thật; STATUS giữ dưới 100 dòng và ghi rõ phần còn thiếu.
+
 ## Installer Linux/Windows và Windows SCM — 2026-12-13
 
 - Worker chỉ xử lý dòng `- ` đầu tiên của UTODO: installer `.sh` tự giải
