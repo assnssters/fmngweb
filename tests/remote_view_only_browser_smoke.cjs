@@ -113,7 +113,7 @@ async function main() {
         await call('Runtime.enable');
         await call('Page.enable');
         await call('Emulation.setDeviceMetricsOverride', { width: 1000, height: 800, deviceScaleFactor: 1, mobile: false });
-        let failSave = false;
+        let failSave = false, failedReleases = 0;
         async function pump() {
             const requests = await evaluate('window.__fetches?.splice(0)||[]');
             for (const item of requests) {
@@ -123,7 +123,13 @@ async function main() {
                     else result = await request(item.url, { method: item.method, headers: { 'content-type': 'application/json' }, ...(item.body ? { body: item.body } : {}) });
                 } else if (item.url === '/api/monitor/list') result = { status: 200, body: '[]' };
                 else if (item.url === '/api/rdp/capabilities') result = { status: 200, body: '{"codecs":[]}' };
-                else if (item.url === '/api/monitor/action') result = { status: 200, body: '{}' };
+                else if (item.url === '/api/monitor/action') {
+                    const action = JSON.parse(item.body).action;
+                    result = action === 'mouseup' && failedReleases-- > 0
+                        ? { status: 503, body: '{"error":"Injected release failure"}' }
+                        : { status: 200, body: '{}' };
+                    failedReleases = Math.max(0, failedReleases);
+                }
                 else throw new Error('Unexpected browser API request: ' + item.url);
                 await evaluate('__resolveFetch(' + item.id + ',' + result.status + ',' + JSON.stringify(result.body) + ')');
             }
@@ -197,6 +203,37 @@ async function main() {
         assert.deepEqual([current.checked, current.enabled], [true, false], 'failed save restores confirmed View only state');
         assert.match(current.status, /Injected settings failure/);
         assert.equal(JSON.parse((await request('/api/rdp/settings')).body).allow_input, false, 'failed save keeps persisted permission');
+        failSave = false;
+        await click('#setting-view-only');
+        await settled('!document.getElementById("setting-view-only").disabled', 're-enable control for cleanup regression');
+        const press = async () => {
+            await evaluate('sendAction("mousedown",{button:"left",x_percent:.4,y_percent:.4});true');
+            await settled('desktopHttpPending===0', 'HTTP press finishes');
+        };
+        await press();
+        failedReleases = 1;
+        await evaluate('sendAction("mouseup",{button:"left",x_percent:.4,y_percent:.4});true');
+        await settled('desktopHttpPending===0', 'failed ordinary release');
+        assert.equal(await evaluate('desktopHttpButtons.size'), 1, 'failed ordinary release remains tracked in full client');
+        failedReleases = 1;
+        await click('#setting-view-only');
+        await settled('!document.getElementById("setting-view-only").disabled', 'cleanup transient failure and retry');
+        assert.equal(await evaluate('desktopHttpButtons.size'), 0, 'confirmed cleanup clears tracked press');
+        assert.equal(JSON.parse((await request('/api/rdp/settings')).body).allow_input, false);
+        await click('#setting-view-only');
+        await settled('!document.getElementById("setting-view-only").disabled', 're-enable for persistent cleanup failure');
+        await press();
+        failedReleases = 3;
+        await click('#setting-view-only');
+        await settled('!document.getElementById("setting-view-only").disabled', 'persistent cleanup failure rollback');
+        current = await state();
+        assert.deepEqual([current.checked, current.enabled], [false, true], 'failed release restores confirmed control mode');
+        assert.match(current.status, /release remote mouse/);
+        assert.equal(JSON.parse((await request('/api/rdp/settings')).body).allow_input, true, 'failed cleanup never disables server input');
+        await click('#setting-view-only');
+        await settled('!document.getElementById("setting-view-only").disabled', 'cleanup retry after rollback');
+        assert.equal(await evaluate('desktopHttpButtons.size'), 0);
+        assert.equal(JSON.parse((await request('/api/rdp/settings')).body).allow_input, false);
         assert.deepEqual(errors, [], 'complete shipped client has no uncaught browser exception');
         console.log('View only release Chromium passed: full embedded client, real persisted inverse settings, pending/failure states, slashed mouse/touch cursor and blocked pointer/keyboard input.');
     } finally {
