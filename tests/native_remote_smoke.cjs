@@ -4,6 +4,7 @@
 // NATIVE_REMOTE_RELAY=1 repeats the same native checks through an outbound tunnel.
 // NATIVE_REMOTE_CODECS_ONLY=1 runs only negotiated encoder/preset/decoder checks.
 // NATIVE_REMOTE_RESIZE=1 tests live even/odd/even capture using a fake grim source.
+// NATIVE_REMOTE_WEBCODECS=1 also decodes captured frames in real Chromium.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -307,6 +308,7 @@ async function decodedVideoColors(codec, frames) {
 
 async function verifyCodecs(base, cookie, capabilities) {
     const tested = [];
+    const browserSamples = [];
     const config = { backend: 'x11', fps: 10, scale: 1, quality: 70, monitor: 1, frame_ack: true };
     async function collect(viewer, count, first = 0) {
         let acknowledged = first;
@@ -340,6 +342,7 @@ async function verifyCodecs(base, cookie, capabilities) {
             assert.ok(frames.slice(1).some(frame => !frame.format.keyframe), `${encoder} retains inter-frame compression`);
             assert.ok(frames[1].format.timestamp_us > frames[0].format.timestamp_us, `${encoder} timestamps advance`);
             const colors = await decodedVideoColors(codec, frames);
+            browserSamples.push({ codec, frames });
             for (const rgb of colors) assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `${encoder} decodes the actual green X11 desktop: ${rgb}`);
             if (codec === 'h264') {
                 const before = videoFrames(viewer).length;
@@ -387,6 +390,11 @@ async function verifyCodecs(base, cookie, capabilities) {
         const rgb = await frameColor(frames[0].packet);
         assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `JPEG recovery shows actual desktop: ${rgb}`);
     } finally { recovered?.socket.destroy(); await pause(200); }
+    if (process.env.NATIVE_REMOTE_WEBCODECS === '1') {
+        const response = await fetch(base + '/monitor', { headers: { cookie }, signal: AbortSignal.timeout(10000) });
+        assert.equal(response.status, 200, 'fresh binary serves its embedded remote client');
+        await require('./remote_webcodecs_smoke.cjs')(browserSamples, capabilities, await response.text());
+    }
     return tested;
 }
 
