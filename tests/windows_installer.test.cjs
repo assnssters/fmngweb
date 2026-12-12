@@ -35,7 +35,12 @@ test('MSI uses native service and PATH tables, explicit protected persistent ser
   assert.match(source, /<ServiceControl[^>]*Start="install" Stop="both" Remove="uninstall" Wait="yes"/);
   assert.match(source, /<Environment[^>]*Name="PATH"[^>]*Part="last" System="yes"/);
   assert.match(source, /Sddl="D:P\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)"/);
-  assert.match(source, /Id="PrivateServiceData"[^>]*Permanent="yes"/);
+  const dataComponent = source.match(/<Component Id="PrivateServiceData"[^>]*>[\s\S]*?<\/Component>/)?.[0];
+  assert.ok(dataComponent, 'service data ACL component is present');
+  assert.doesNotMatch(dataComponent, /Permanent="yes"/);
+  assert.match(dataComponent, /<RegistryValue[^>]*Name="DataAclComponent"[^>]*KeyPath="yes"/);
+  assert.match(dataComponent, /<CreateFolder><PermissionEx/);
+  assert.doesNotMatch(dataComponent, /<File\b|<RemoveFile\b|<RemoveFolder\b/);
   assert.doesNotMatch(source, /<RemoveFile|<RemoveFolder|<CustomAction[^>]*(ExeCommand|Script|DllEntry)/);
 });
 

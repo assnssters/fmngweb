@@ -54,9 +54,13 @@
         <RegistryValue Name="Path" Type="string" Value="[ADDTOPATH]" />
       </RegistryKey>
     </Component>
-    <!-- Only the directory ACL belongs to the MSI. No config, hash, module, ID
-         or log is an MSI resource, and no wildcard removal is scheduled. -->
-    <Component Id="PrivateServiceData" Directory="DATADIR" Guid="$(var.DataGuid)" Condition="INSTALLSERVICE = &quot;1&quot;" Permanent="yes">
+    <!-- Track the ACL with a removable registry keypath, not the data folder.
+         A permanent directory component would remember the original DATADIR
+         across uninstall/upgrade and could skip securing a newly chosen root.
+         No user data is an MSI resource. CreateFolder removes only an empty
+         directory on uninstall; configuration, hashes, modules and IDs remain. -->
+    <Component Id="PrivateServiceData" Directory="DATADIR" Guid="$(var.DataGuid)" Condition="INSTALLSERVICE = &quot;1&quot;">
+      <RegistryValue Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="DataAclComponent" Type="integer" Value="1" KeyPath="yes" />
       <CreateFolder><PermissionEx Sddl="D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" /></CreateFolder>
     </Component>
     <Feature Id="WinMNG" Title="WinMNG" Level="1">
