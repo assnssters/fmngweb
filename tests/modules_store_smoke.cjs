@@ -175,6 +175,11 @@ async function main() {
         assert.equal((await api('/api/modules/detail?id=' + id)).manifest.version, '2.0.0', 'rejected packages leave live version intact');
         assert.equal(await fs.readFile(path.join(directory, 'main.txt'), 'utf8'), 'second');
         assert.equal(await fs.readFile(path.join(directory, 'module_config.json'), 'utf8'), config);
+        await install('1.0.0', '2.0.0', 200, { allow_downgrade: true });
+        assert.equal((await api('/api/modules/detail?id=' + id)).manifest.version, '1.0.0', 'explicit downgrade selects the requested release');
+        assert.equal(await fs.readFile(path.join(directory, 'module_config.json'), 'utf8'), config, 'explicit downgrade preserves config');
+        assert.equal(await fs.readFile(path.join(directory, 'data', 'ghi chú.txt'), 'utf8'), 'Dữ liệu người dùng', 'explicit downgrade preserves data');
+        await install('2.0.0', '1.0.0');
         const direct = await browse(repo + 'manifest.json');
         assert.equal(direct.modules[0].id, 'direct_module');
         await api('/api/modules/store/install', { url: repo + 'manifest.json', id: 'direct_module', version: '1.0.0', expected_version: null });
@@ -184,6 +189,7 @@ async function main() {
         await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
         for (const [name, bytes] of protectedFiles) assert.deepEqual(await fs.readFile(path.join(data, name)), bytes, name + ' unchanged');
         await until(async () => !(await fs.readdir(path.join(data, 'modules'))).some(name => name.startsWith('.import-') || name.startsWith('.stage-') || name.startsWith('.previous-')), 'package staging cleanup');
+        await until(async () => !(await fs.readdir(path.join(data, '.runtime'))).some(name => name.startsWith('module-store-')), 'downloaded package cleanup');
         console.log('Module store: Python static root/catalog/worker/direct manifest, authenticated install/update, version conflicts, hash/ID rollback, data preservation and uninstall passed.');
     } catch (error) { console.error(output, repositoryOutput); throw error; }
     finally {
