@@ -83,7 +83,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
   const $ = id => document.getElementById(id);
   const file = $('module-file'), name = $('module-file-name'), list = $('modules-list');
   const tabs = ['store', 'installed', 'install'];
-  let items = [], loading = false, importing = false, stopped = false, listController = null, upload = null;
+  let items = [], loading = false, importing = false, stopped = false, listController = null, listGeneration = 0, upload = null;
   function showTab(selected) {
     for (const tab of tabs) {
       const active = tab === selected, button = $(`modules-tab-${tab}`);
@@ -111,7 +111,8 @@ window.WinMNGSettings?.registerTranslations({vi:{
     const select = $('module-store-repositories'); select.replaceChildren();
     if (!repositories.length) { const option = document.createElement('option'); option.value = ''; option.textContent = text('Choose a repository to browse.'); select.append(option); }
     for (const url of repositories) { const option = document.createElement('option'); option.value = url; option.textContent = url; select.append(option); }
-    select.value = source; $('module-store-remove').disabled = !repositories.length || storeBusy; $('module-store-refresh').disabled = !repositories.length || storeBusy;
+    select.value = source; select.disabled = storeBusy; $('module-store-search').disabled = storeBusy; $('module-store-fetch').disabled = storeBusy;
+    $('module-store-remove').disabled = !repositories.length || storeBusy; $('module-store-refresh').disabled = !repositories.length || storeBusy;
   }
   function rememberRepository(source) { repositories = [source,...repositories.filter(value => value !== source)].slice(0,12); saveRepositories(); renderRepositories(source); }
   async function storeAPI(url,body,timeout = 30000,controller = new AbortController()) {
@@ -172,14 +173,18 @@ window.WinMNGSettings?.registerTranslations({vi:{
   }
   async function storeOperation(run) {
     if (storeBusy || stopped) return;
+    const source = catalog.source;
+    // A fetch started before the mutation cannot replace its catalog state.
+    catalogGeneration++; catalogController?.abort(); catalogController = null;
+    $('module-store-list').setAttribute('aria-busy','false');
     storeBusy = true; renderStore(); renderRepositories(); storeNotice(text('Installing…'));
     try {
       const message = await run(); if (stopped) return;
-      notifyChanged(); await refresh();
-      const data = await storeAPI('/api/modules/store/catalog',{url:catalog.source});
+      notifyChanged(); await refresh(true);
+      const data = await storeAPI('/api/modules/store/catalog',{url:source});
       if (!stopped) { catalog = data; renderStore(); storeNotice(message); }
     } catch (error) {
-      if (!stopped) { storeNotice(text('Operation failed: ') + error.message,true); if (error.status === 409 && catalog) { try { catalog = await storeAPI('/api/modules/store/catalog',{url:catalog.source}); } catch (_) {} } }
+      if (!stopped) { storeNotice(text('Operation failed: ') + error.message,true); if (error.status === 409 && catalog) { try { catalog = await storeAPI('/api/modules/store/catalog',{url:source}); } catch (_) {} } }
     } finally { storeBusy = false; if (!stopped) { renderStore(); renderRepositories(); } }
   }
   $('module-store-search-form').addEventListener('submit',event => { event.preventDefault(); const query = $('module-store-search').value.trim(); if (new RegExp('^https?:[/][/]','i').test(query)) return fetchCatalog(query); renderStore(); if (!catalog) storeNotice(text('Only HTTP or HTTPS repository URLs without embedded credentials are supported.'),true); });
@@ -207,8 +212,9 @@ window.WinMNGSettings?.registerTranslations({vi:{
     if (!visible.length) { const empty = document.createElement('div'); empty.className = 'module-muted'; empty.textContent = text(items.length ? 'No matching modules' : 'No modules installed'); fragment.append(empty); }
     list.replaceChildren(fragment); $('module-count').textContent = `${visible.length} / ${items.length}`;
   }
-  async function refresh() {
-    if (loading || stopped) return;
+  async function refresh(force = false) {
+    if ((loading && !force) || stopped) return;
+    const generation = ++listGeneration; listController?.abort();
     loading = true; $('module-refresh').disabled = true; list.setAttribute('aria-busy','true');
     const controller = new AbortController(); listController = controller;
     const timer = setTimeout(() => controller.abort(), 20000);
@@ -216,12 +222,12 @@ window.WinMNGSettings?.registerTranslations({vi:{
       const response = await fetch('/api/modules/list', {signal:controller.signal});
       const data = await response.json().catch(() => ({}));
       if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
-      if (stopped) return;
+      if (stopped || generation !== listGeneration) return;
       items = Array.isArray(data.modules) ? data.modules : []; $('module-list-error').hidden = true; render();
     } catch (error) {
-      if (stopped) return;
+      if (stopped || generation !== listGeneration) return;
       const status = $('module-list-error'); status.textContent = text('Could not load modules: ') + (error.name === 'AbortError' ? text('The request timed out. Refresh to check the result before retrying.') : error.message); status.dataset.error = 'true'; status.hidden = false;
-    } finally { clearTimeout(timer); loading = false; listController = null; $('module-refresh').disabled = false; list.setAttribute('aria-busy','false'); }
+    } finally { clearTimeout(timer); if (generation === listGeneration) { loading = false; listController = null; $('module-refresh').disabled = false; list.setAttribute('aria-busy','false'); } }
   }
   function uploadPackage(form) {
     return new Promise((resolve, reject) => {
@@ -254,7 +260,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
     try {
       const result = await uploadPackage(form);
       if (stopped) return;
-      notifyChanged(); file.value = ''; name.textContent = text('No file selected'); status.textContent = text('Installed successfully'); await refresh();
+      notifyChanged(); file.value = ''; name.textContent = text('No file selected'); status.textContent = text('Installed successfully'); await refresh(true);
       if (result.module_id) location.href = `/app_modules/${encodeURIComponent(String(result.module_id))}`;
     } catch (error) { if (!stopped) { status.dataset.error = 'true'; status.textContent = text('Import failed: ') + error.message; } }
     finally { importing = false; upload = null; progress.hidden = true; $('module-import').disabled = false; $('module-pick').disabled = false; file.disabled = false; }
@@ -262,6 +268,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
   window.addEventListener('pagehide', () => { stopped = true; catalogGeneration++; for (const controller of storeControllers) controller.abort(); listController?.abort(); upload?.abort(); });
   window.addEventListener('pageshow', event => { if (event.persisted) { stopped = false; refresh(); if (repositories[0]) fetchCatalog(repositories[0],false); } });
   window.addEventListener('winmng:settings', () => { render(); renderStore(); renderRepositories(); });
+  window.addEventListener('winmng:modules-changed', () => { if (!storeBusy && !stopped) { refresh(true); if (catalog) fetchCatalog(catalog.source,false); } });
   renderRepositories(); renderStore(); if (repositories[0]) fetchCatalog(repositories[0],false);
   refresh();
 })();

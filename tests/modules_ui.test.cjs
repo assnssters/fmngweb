@@ -266,4 +266,23 @@ test('store ignores an older catalog response, refuses credential URLs and cance
     assert.notEqual(env.nodes.get('module-store-status').textContent,'Hidden');
 });
 
+test('mutation supersedes pending catalog and installed-list fetches and refreshes its original repository',async()=>{
+    const oldList=deferred(),oldCatalog=deferred(),install=deferred();let listCount=0,catalogCount=0,installed=null;
+    const catalog=source=>({source,modules:[{id:'safe',installed_version:installed,versions:[{version:'1.0'}]}]});
+    const env=environment('app_modules.html',async(url,options)=>{
+        if(url==='/api/modules/list')return ++listCount===1 ? oldList.promise : response({modules:[{id:'safe',version:'1.0'}]});
+        if(url==='/api/modules/store/catalog'){catalogCount++;return catalogCount===2 ? oldCatalog.promise : response(catalog(JSON.parse(options.body).url));}
+        if(url==='/api/modules/store/install')return install.promise;
+        throw new Error(url);
+    });await tick();env.nodes.get('module-store-search').value='https://first.test';await env.nodes.get('module-store-search-form').emit('submit');
+    env.nodes.get('module-store-search').value='https://second.test';const fetching=env.nodes.get('module-store-search-form').emit('submit');
+    const installing=env.nodes.get('module-store-list').children[0].children.at(-1).children[1].emit('click');
+    assert.equal(env.nodes.get('module-store-search').disabled,true);
+    oldCatalog.resolve(response(catalog('https://second.test')));await fetching;installed='1.0';install.resolve(response({module_id:'safe'}));await installing;
+    oldList.resolve(response({modules:[]}));await tick();
+    assert.equal(env.nodes.get('module-count').textContent,'1 / 1');assert.ok(env.nodes.get('module-store-list').textContent.includes('Installed version: 1.0'));
+    const catalogs=env.requests.filter(item=>item.url==='/api/modules/store/catalog');assert.equal(JSON.parse(catalogs.at(-1).options.body).url,'https://first.test/');
+    assert.equal(env.nodes.get('module-store-search').disabled,false);
+});
+
 });
