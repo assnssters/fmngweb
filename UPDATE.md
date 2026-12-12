@@ -2,6 +2,46 @@
 
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
+## Installer Linux/Windows và Windows SCM — 2026-12-13
+
+- Worker chỉ xử lý dòng `- ` đầu tiên của UTODO: installer `.sh` tự giải
+  nén từng kiến trúc Linux, MSI Windows và workflow Actions riêng. Không
+  sửa/xóa/sắp lại UTODO, không làm các tác vụ encode/view-only/store kế tiếp.
+- `installer/linux/`: nhúng nguyên binary gzip, chỉ nhận ELF64 tĩnh đúng
+  x64/ARM64; từ chối interpreter/shared library khi đóng gói. Installer
+  kiểm tra OS/CPU, SHA-256 và chạy `--help` trong home/root tạm trước khi
+  ghi đích; có màu, `--check`, `--yes`, `--prefix`, thay binary nguyên tử.
+  Không tải thêm, không tạo module hoặc đổi dữ liệu `~/.winmng`.
+- `installer/windows/`: WiX 5.0.2, MSI per-machine có UI gọn chọn thư mục,
+  PATH và service bật sẵn. Native MSI tables quản lý PATH/service, repair,
+  uninstall và upgrade; lưu lại hai thư mục/hai lựa chọn, CLI được ưu tiên.
+  Dữ liệu service `%ProgramData%\WinMNG` chỉ SYSTEM/Administrators, giữ
+  nguyên khi gỡ/cập nhật; console vẫn mặc định `%USERPROFILE%\.winmng`.
+  Script ZIP cũ chuyển sang entry point MSI, công cụ manual service nhận
+  cờ SCM mới; không đóng gói source/example/dữ liệu riêng.
+- `src/windows_service.rs`, `src/main.rs`: SCM native qua Windows API,
+  `--windows-service --root ABSOLUTE_PATH`, service WinMNG LocalSystem;
+  báo Running sau bind, STOP/SHUTDOWN đi qua cleanup terminal/agent/module
+  hiện có; tránh handoff LocalSystem lặp lại, không thêm dependency.
+- `.github/workflows/installers.yml`: workflow manual **Build installers**,
+  bốn target musl/MSVC và CRT tĩnh/cache theo target; artifact chỉ `.sh`
+  hoặc `.msi`. Có install/standalone smoke Linux và install/repair/SCM
+  restart/uninstall/options smoke Windows với root tạm. Không sửa build.yml.
+- Kiểm chứng cục bộ: fmt, Clippy `-D warnings`, **137 test Rust**, **176
+  test Node**, release GNU và x64 musl đều đạt; standalone, HTTPS/WSS,
+  relay smoke đạt. Linux installer cuối cài vào prefix tạm, byte binary
+  trùng release musl và standalone smoke đạt. Actionlint, PowerShell/XML
+  parser và kiểm tra đầu vào PE/version/output đều đạt.
+- WiX thật compile/link/bind/ICE validation cả x64/ARM64 dưới Wine bằng
+  PE fixture vô hại; dùng CAB mszip. Đây không phải test cài MSI hoặc
+  runtime WinMNG trên Windows. Windows GNU type-check --tests đạt; ARM64
+  MSVC local dừng ở ring vì thiếu header Windows SDK. CI/native Windows,
+  ARM64 và Termux chưa chạy; không khẳng định kết quả các môi trường đó.
+- Release mới chép ra `./winmng` ngoài Git, restart cùng root tạm tại
+  `http://127.0.0.1:8767`, PID 2228134; login/CSS/Settings JS HTTP 200,
+  SHA process trùng release, config tạm giữ nguyên. Installer Linux thật
+  ở `artifacts/winmng-2.0.0-linux-x64.sh` ngoài Git (~4,53 MB).
+
 ## Review độc lập README — 2026-12-13
 
 - Hoàn tất duy nhất tác vụ đầu UTODO: “tạo lại README.md gọn vừa”. Hai agent

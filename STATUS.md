@@ -1,34 +1,62 @@
 # Worker status — 2026-12-13
 
-Task: first `- ` line of UTODO.md only: Linux self-extracting installers,
-Windows MSI, and a separate installer Actions workflow. UTODO is unchanged.
+DONE implementation: first `- ` task in UTODO.md, Linux self-extracting
+installers + Windows MSI + separate Actions workflow. UTODO is unchanged.
+No subsequent task was taken.
 
-In progress:
-- Linux packaging, Windows MSI, SCM runtime, and workflow delegated by file.
-- Linux packages target static musl x64/ARM64, verify compatibility first,
-  and install only the embedded binary; user data stays separate.
-- Windows uses native MSI UI with install path, PATH/service enabled by
-  default; SCM runs with explicit persistent ProgramData root.
-- Preparing isolated install/repair/service/uninstall verification.
+What changed:
+- installer/linux/: embedded gzip binary per arch, static ELF validation,
+  OS/CPU/SHA/runtime checks before installation, colored UI, atomic replace.
+- installer/windows/: compact native MSI UI, admin/path chooser, PATH and
+  automatic LocalSystem service ON by default, repair/upgrade persistence.
+  Protected ProgramData service data survives uninstall; no user data bundled.
+- src/windows_service.rs + main.rs: native SCM, --windows-service with
+  explicit absolute --root; RUNNING after bind, graceful STOP/SHUTDOWN.
+- .github/workflows/installers.yml: manual Build installers, four musl/MSVC
+  targets, per-target cache, installer-only artifacts and isolated smoke tests.
+- README + platform docs; legacy packaging entry point now MSI.
 
-Remaining: integrate/review, run checks/release/native Linux installers,
-restart the temporary preview with new release, update UPDATE.md, commit.
-Windows runtime results must come from native Windows CI; no such result yet.
+Commits: 3b7749d scope, 92ec01c Linux/SCM/workflow, ef0cc70 README,
+52d2cf6 MSI, c19a4a1 input validation/legacy compatibility.
+This handoff and UPDATE.md are committed together after verification.
 
-Verification planned:
+Verified locally (all passed):
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-node --test tests/*.test.cjs
+cargo test --locked                         # 137 Rust tests
+node --test tests/*.test.cjs                 # 176 tests
 cargo build --release --locked
 cargo build --release --locked --target x86_64-unknown-linux-musl
 node tests/standalone_smoke.cjs ./target/release/winmng
+node tests/https_smoke.cjs ./target/release/winmng
+node tests/relay_smoke.cjs ./target/release/winmng
+/tmp/fmngweb-actionlint/actionlint .github/workflows/installers.yml
+git diff --check
 ```
-Installer-specific commands will be recorded after integration.
+Linux actual package/check/install into temporary prefix, byte comparison
+and standalone smoke also passed:
+```sh
+sh installer/linux/package.sh target/x86_64-unknown-linux-musl/release/winmng x86_64-unknown-linux-musl artifacts/winmng-2.0.0-linux-x64.sh
+sh artifacts/winmng-2.0.0-linux-x64.sh --check --no-color
+# Install with --yes --prefix TEMP_DIRECTORY; then run standalone smoke.
+```
+PowerShell/XML parse and PE/version/output rejection harness passed.
+WiX 5.0.2 compiled/linked/bound/ICE-validated exact XML for x64 + ARM64
+under Wine using harmless PE fixtures; this was not Windows server runtime.
+Windows GNU --tests type-check passed.
 
-Existing temporary preview (previous reviewer):
-- http://127.0.0.1:8767, root /tmp/fmngweb-build-preview-g6Py8I/data.
-- Browser smoke previously timed out on localhost before HTTP requests;
-  no Windows/ARM64/Termux runtime validation from that review.
-- Previous task completed README review; see UPDATE.md for history.
+Incomplete verification: hosted CI/native Windows install/repair/service/
+uninstall and real ARM64 runtime have not run. Local ARM64 MSVC check
+stopped in ring because Windows SDK headers are absent. Native follow-up:
+```powershell
+.\installer\windows\build.ps1 -Binary .\target\x86_64-pc-windows-msvc\release\winmng.exe -Architecture x64 -Version 2.0.0 -Output .\artifacts\winmng-2.0.0-windows-x64.msi
+.\installer\windows_smoke.ps1 -Msi .\artifacts\winmng-2.0.0-windows-x64.msi
+```
+Build installers workflow performs these checks for both Windows targets.
+
+New native release running: http://127.0.0.1:8767, PID 2228134.
+Same temporary root: /tmp/fmngweb-build-preview-g6Py8I/data.
+Login/CSS/JS HTTP 200; process SHA matches release; existing config preserved.
+./winmng and artifacts/winmng-2.0.0-linux-x64.sh remain outside Git.
+No real data changed; no client files removed.
