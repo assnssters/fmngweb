@@ -1,4 +1,14 @@
-# Worker status — 2026-12-13
+# Independent reviewer status — 2026-12-13
+
+Review in progress for the first UTODO installer task only; UTODO unchanged.
+Latest implementation diff inspected; two independent platform audits active.
+Reviewer reran fmt, Clippy, 137 Rust tests, 176 Node tests, release build
+and actionlint successfully. Standalone release HTTP smoke passed.
+Native Windows install/repair/upgrade/service/UI remains unverified.
+The installer workflow is not available on origin (GitHub API HTTP 404);
+no hosted run can be claimed. Browser smoke needs a Chromium executable.
+
+Prior implementation handoff follows.
 
 DONE implementation: first `- ` task in UTODO.md, Linux self-extracting
 installers + Windows MSI + separate Actions workflow. UTODO is unchanged.
