@@ -69,7 +69,9 @@ Login/CSS/settings JS HTTP 200; process SHA matches latest x64 musl release
 and ./winmng. Existing config hash preserved. Binary/artifacts outside Git.
 No real user data changed or client files removed.
 
-Worker continuation 2026-12-13: closing installer review gaps only.
-Agents auditing DATADIR ACL, native MSI UI tests and Linux ARM64 runtime.
-Root extending MSI upgrade smoke and rerunning local build/tests.
-UTODO unchanged; native Windows evidence remains pending.
+Independent review continuation 2026-12-13 (HEAD 4345a91):
+- Reviewing new UI smoke, major upgrades and changed-root ACL fix with three
+  read-only agents; rerunning local build/test and actual Linux installation.
+- Commits 105f4b9/58199b6/4345a91 add ACL refresh and native UI/upgrade
+  coverage. These scripts still need real Windows execution evidence.
+- Only first UTODO task is in scope; its exact line remains unchanged.
