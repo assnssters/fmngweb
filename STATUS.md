@@ -3,9 +3,14 @@
 Review in progress for only the first UTODO task (Remote View only).
 Clean starting tree at bce8206; reading worker diff and independently
 rerunning build/tests/runtime checks. UTODO unchanged pending validation.
-Reviewer found/fixed failed HTTP mouseup tracking and failed transition
-cleanup; added six regressions (55 focused tests pass). Release/runtime
-validation pending. Worker handoff below records earlier results.
+Reviewer fixed failed HTTP mouseup/cleanup and rejected press tracking;
+added seven regressions plus shipped Chromium failure/pen coverage.
+142 Rust tests passed; Node final rerun and final release rebuild pending.
+Earlier release Chromium/standalone (GNU+musl), HTTPS, native direct/relay
+passed. Extra native fault injection confirmed release before save and
+retry after failure. Final preview restart pending; UTODO unchanged.
+Full HTTP browser smoke still stalls at CDP Page.navigate (host issue).
+Worker handoff below records earlier results.
 
 DONE: Completed exactly the first `- ` line in UTODO.md: Remote Settings
 now has View only / Chỉ xem; enabled mode shows a small slashed cursor.

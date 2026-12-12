@@ -303,6 +303,23 @@ test('a rejected HTTP press needs no release while an unconfirmed press still ne
     }
 });
 
+test('rejecting a later press cannot discard an earlier unreleased HTTP press', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    let action = f.send('mousedown', { button: 'left' }); await tick();
+    await f.finishHttp(); await action;
+    action = f.send('mouseup', { button: 'left' }); await tick();
+    await f.failHttp(); await action;
+    action = f.send('mousedown', { button: 'left' }); await tick();
+    await f.finishHttp({ ok: false, status: 429 }); await action;
+    assert.equal(f.state().httpHeld, 1, 'the first accepted press still needs cleanup');
+    const toggled = f.toggle(true); await tick();
+    assert.equal(f.sent.at(-1).action, 'mouseup');
+    assert.equal(f.saves.length, 0);
+    await f.finishHttp();
+    f.saves.shift().resolve({ allow_input: false }); await toggled;
+    assert.equal(f.state().httpHeld, 0);
+});
+
 test('a slider save queued just before View only also waits for HTTP cleanup', async () => {
     const f = fixture(); f.apply({ allow_input: true });
     const press = f.send('mousedown', { button: 'left' }); await tick();

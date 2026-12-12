@@ -1568,7 +1568,7 @@ window.WinMNGSettings?.registerTranslations({
             const payload = typeof source === 'function' ? source() : source;
             onSend();
             const buttonKey = JSON.stringify([payload.monitor, payload.session_id ?? null, payload.button || 'left']);
-            if (payload.action === 'mousedown') desktopHttpButtons.set(buttonKey, payload);
+            if (payload.action === 'mousedown' && !desktopHttpButtons.has(buttonKey)) desktopHttpButtons.set(buttonKey, payload);
             const controller = typeof AbortController === 'function' ? new AbortController() : null;
             const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
             return fetch('/api/monitor/action', {
