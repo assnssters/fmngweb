@@ -1,5 +1,42 @@
 # Nhật ký cập nhật
 
+## Remote: View only và con trỏ chỉ xem — 2026-12-13
+
+- Worker chỉ xử lý dòng `- ` đầu UTODO: đổi nút cho phép điều khiển trong
+  Settings của Remote thành **View only / Chỉ xem**. Giữ nguyên toàn bộ
+  UTODO cho reviewer; không lấy tác vụ tiếp theo. Các checkpoint triển khai:
+  `fdd7c37`, `5ed805b`, `2e36d55`.
+- `src/features/monitor/monitor.html`: toggle bật tương ứng
+  `allow_input:false`, mặc định chỉ xem; giữ nguyên config/API/prefs cũ.
+  Con trỏ chỉ xem 12×16 px có gạch chéo nhỏ bên dưới cho chuột và cảm ứng,
+  thay cho con trỏ điều khiển 17×23 px. Nhấc ngón tay vẫn giữ con trỏ;
+  zoom/Fit tiếp tục hoạt động cục bộ. `README.md` ghi rõ tuỳ chọn mới.
+- Chặn input ngay khi bật, chỉ mở lại sau lưu thành công; lỗi lưu trả về
+  trạng thái đã xác nhận và hiện lỗi. Huỷ input chờ HTTP/WS theo thế hệ,
+  reset composition/modifier/repeat và gesture; chặn gửi clipboard trong
+  client, huỷ write đang chờ. Không để phản hồi GET cũ đổi lựa chọn mới.
+  Socket đóng để server nhả nút; HTTP fallback gửi riêng cleanup mouseup
+  trước mọi PUT settings, kể cả khi đồng thời kéo slider chất lượng.
+- `tests/remote_view_only.test.cjs`: 14 regression cho inverse/default,
+  pending/failure, GET cũ, input chờ, IME, drag và thứ tự release/settings.
+  Hai fixture queue/IME cũ khởi tạo rõ chế độ điều khiển.
+  `remote_view_only_browser_smoke.cjs` dùng toàn bộ client và asset nhúng
+  của binary trong trang file bảo mật; Chromium gửi GET/PUT qua bridge
+  tới API thật dùng root tạm, kiểm toggle thật, lưu, lỗi, chuột/touch,
+  kích thước/gạch chéo, clipboard gate, zoom và HTTP input 403.
+- Kiểm chứng source cuối: fmt, Clippy `-D warnings`, **142 test Rust**
+  tuần tự và **205 test Node** đều đạt. Release GNU đạt Chromium nói trên,
+  standalone, HTTPS/WSS và native X11 input/Unicode/clipboard, hai controller
+  độc lập, disconnect release và input khi video nghẽn sáu giây. Không
+  thay đổi dữ liệu thật. Release musl cuối cũng đạt Chromium/standalone và
+  native X11 qua outbound relay; ELF static PIE stripped không có
+  interpreter/NEEDED. Chép bản musl ra `./winmng` ngoài Git, restart preview
+  tại `http://127.0.0.1:8767`, PID 125719, cùng root tạm; login/CSS/settings
+  JS HTTP 200, hash process khớp release và config tạm giữ nguyên.
+- Giới hạn: browser fixture dùng trang file và bridge cho API settings;
+  không khẳng định đã hết lỗi HTTP navigation Chromium của môi trường.
+  Chưa chạy Android thật, Windows/ARM64 hoặc CI đa target trong lượt này.
+
 ## Review Remote: chất lượng GPU, đổi kích thước và WebCodecs thật — 2026-12-13
 
 - Reviewer chỉ xử lý dòng encoder CPU/GPU/preset đầu UTODO; review diff,

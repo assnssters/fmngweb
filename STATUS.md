@@ -1,67 +1,63 @@
-# REVIEWER status — 2026-12-13
+# WORKER status — 2026-12-13
 
-DONE: Reviewed Remote Desktop CPU/GPU H.264/HEVC/AV1 encoders and presets;
-fixed three bugs, verified final releases and removed only that exact task
-line from UTODO.md. No subsequent task started. Existing installer removal
-in UTODO.md and BLOCKED.md edits remain separate, uncommitted handoff edits.
+DONE: Completed exactly the first `- ` line in UTODO.md: Remote Settings
+now has View only / Chỉ xem; enabled mode shows a small slashed cursor.
+UTODO.md is unchanged; reviewer must remove the task. No next task started.
 
-Review fixes and checkpoints:
-- 071ad60: QSV/VAAPI quality98–100 uses positive global_quality, avoiding
-  FFmpeg's zero sentinel that silently selected default quality. Regression
-  spans all three codecs; explicit NVENC/AMF QP0 stays supported.
-- 23d9213 + 5249f47: discard video encoder during odd-size JPEG fallback;
-  return to even dimensions begins a new keyframe. Same-socket 64→65→64
-  regression reproduced old failure and passes with real FFmpeg encoding.
-- 0c37b47 + 6c31692: optimizeForLatency makes WebCodecs output the first
-  frame before the server waits for its ACK. Real Chromium reproduced the
-  old five-second watchdog failure; final GNU/musl assets pass H264/AV1
-  key/delta decoding, visible pixels, canvas dimensions and per-frame ACKs.
-- Browser smoke also exercises compatible CPU/GPU encoder/preset DOM
-  choices and saved preferences, extracting client HTML from the supplied
-  binary. README documents slow CPU presets may hit bounded runtime limits.
+Changes / checkpoints:
+- fdd7c37: inverse View only toggle preserves config/API/prefs allow_input.
+  Default remains view-only. Cursor is 12x16 with small diagonal slash,
+  compared with control cursor 17x23, for desktop mouse and touch.
+- 5ed805b: input gate applies immediately and at each queued send; old
+  HTTP/WS events cannot replay after re-enable. Reset IME/modifiers/repeat
+  and gestures; close control socket so server releases held buttons.
+  HTTP fallback explicitly releases accepted mouse presses before save.
+  Preserve touch cursor after finger lift, suppress client clipboard writes.
+- 2e36d55: every settings save waits for HTTP drag cleanup, including
+  simultaneous quality/scale/FPS changes. Failed saves restore confirmed
+  mode and report error; stale loads cannot undo a newer choice.
+- README updated; 14 new VM regressions and full embedded-client Chromium
+  smoke added. Existing queue/IME fixtures initialize control explicitly.
 
-Verification completed locally on final source/releases:
+Verification completed locally on final source and release binaries:
     cargo fmt --all -- --check
     cargo clippy --all-targets --locked -- -D warnings
-    cargo test --locked -- --test-threads=1       # 142 passed
-    node --test tests/*.test.cjs                 # 191 passed, no skips
+    cargo test --locked -- --test-threads=1        # 142 passed
+    node --test tests/*.test.cjs                  # 205 passed, no skips
     cargo build --release --locked
     cargo build --release --locked --target x86_64-unknown-linux-musl
-    cargo check --tests --locked --target x86_64-pc-windows-gnu
-    node tests/standalone_smoke.cjs BINARY        # GNU + musl
+    node tests/remote_view_only_browser_smoke.cjs BINARY
+    node tests/standalone_smoke.cjs BINARY
     node tests/https_smoke.cjs ./target/release/winmng
-    node tests/native_remote_smoke.cjs MUSL_BINARY
-    NATIVE_REMOTE_RESIZE=1 node tests/native_remote_smoke.cjs BINARY
-    NATIVE_REMOTE_CODECS_ONLY=1 NATIVE_REMOTE_WEBCODECS=1 node tests/native_remote_smoke.cjs GNU_BINARY
-    NATIVE_REMOTE_CODECS_ONLY=1 NATIVE_REMOTE_WEBCODECS=1 NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs MUSL_BINARY
+    node tests/native_remote_smoke.cjs ./target/release/winmng
+    NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs ./target/x86_64-unknown-linux-musl/release/winmng
     git diff --check
-Here BINARY means both target/release/winmng and
- target/x86_64-unknown-linux-musl/release/winmng.
-Full musl X11 checks passed input/Unicode/clipboard, independent concurrent
-controllers, disconnect release and responsive input with blocked video 6s.
-Native codec checks decode all three CPU formats independently with FFmpeg,
-change preset on one socket, reject invalid preset and recover JPEG.
-Temporary GPU probe tested all 9 compiled NVENC/QSV/VAAPI combinations on
-final musl: bounded device/driver errors (~0.8–0.93s), no capture/encoder
-children after each attempt, then successful JPEG recovery/permit release.
+BINARY means both target/release/winmng and
+target/x86_64-unknown-linux-musl/release/winmng.
+Chromium tests complete embedded HTML/CSS/scripts from each binary in a
+secure file page with settings GET/PUT forwarded to actual authenticated
+API on isolated temp data. Checks actual toggles, persistence, failures,
+mouse/touch cursor geometry/slash, clipboard gate, local zoom and input 403.
+Native X11 directly and via relay passes keyboard/Unicode/clipboard, two
+independent controllers, disconnect release, input with video blocked 6s.
 
-Limits, not claimed as runtime verification:
-- Host VMware SVGA has no usable hardware encoder; physical GPU encoding,
-  AMF (absent from host FFmpeg), Windows and ARM64 runtime remain untested.
-- HEVC unsupported in this Chromium; UI filters it, FFmpeg decode passes.
-- Full browser HTTP navigation still stalls before UI assertions here;
-  secure file Chromium test uses real embedded renderer/DOM and genuine
-  native WS payloads. It passes directly and for relay-captured payloads.
-- Windows GNU was type-check only, with two existing cfg import warnings.
-
-Fresh static release preview: http://127.0.0.1:8767 ; PID 3980714
+Final musl preview: http://127.0.0.1:8767 ; PID 125719
 Root: /tmp/fmngweb-build-preview-g6Py8I/data
-Login/CSS/settings JS HTTP200; running process SHA matches final musl and
-./winmng. Same temporary config preserved; no real data changed. Static PIE
-is stripped, has no interpreter/NEEDED; binaries remain outside Git.
+Same temporary root/config preserved; login/CSS/settings JS HTTP 200.
+Running process SHA matches final musl release and ignored ./winmng.
+ELF is stripped static PIE, no interpreter/NEEDED. No real data changed.
 
-Prior installer blocker retained (outside this task):
-MSI LocalSystem service permits unsafe user-selected INSTALLFOLDER ACLs;
-DATADIR existing owner/children also need checks. Do not rewrite arbitrary
-user folder ACLs or delete data. Native Windows/MSI permission tests and
-hosted installer workflow remain unverified; details in UPDATE.md.
+Incomplete / limits:
+- No known remaining work within this task. Physical Android IME/cursor,
+  Windows/ARM64 runtime and hosted CI were not tested this turn.
+- Chromium file-page smoke avoids this host's earlier HTTP navigation
+  stall; no claim that full browser HTTP navigation issue is resolved.
+- Clipboard suppression is client behavior; existing clipboard API protocol
+  is unchanged. Backend keyboard/mouse permission is still allow_input.
+
+Prior work retained for handoff:
+- Encoder task reviewed/completed before this worker; details in UPDATE.md.
+- Installer blocker remains outside this task: MSI LocalSystem service can
+  use unsafe user-selected INSTALLFOLDER ACLs; existing DATADIR owner/child
+  ACL checks also needed. Do not rewrite arbitrary folder ACLs/delete data.
+  Native Windows/MSI permission tests and hosted workflow remain unverified.
