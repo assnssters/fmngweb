@@ -36,6 +36,7 @@ window.WinMNGSettings?.registerTranslations({
         "Allow browser clipboard access to receive remote text.": "Cho phép trình duyệt truy cập bảng nhớ tạm để nhận văn bản từ xa.",
         "Connection is slow. Wait before typing again.": "Kết nối chậm. Hãy chờ trước khi nhập tiếp.",
         "View only": "Chỉ xem",
+        "Could not release remote mouse. Try switching View only again.": "Không thể nhả chuột từ xa. Hãy thử bật Chỉ xem lại.",
         "Close": "Đóng",
         "No displays available. Start a desktop on this machine.": "Chưa có màn hình. Hãy mở desktop trên máy này.",
         "Could not load displays.": "Không tải được danh sách màn hình.",
@@ -906,6 +907,7 @@ window.WinMNGSettings?.registerTranslations({
             applyRemoteControls(value);
             await startWebSocketRDP(getCurrentCfg());
         } catch (error) {
+            document.getElementById('rdp-settings-status').textContent = error.message;
             applyRemoteControls(remoteControls);
             await startWebSocketRDP(getCurrentCfg());
             throw error;
@@ -921,7 +923,9 @@ window.WinMNGSettings?.registerTranslations({
             scale: Number(document.getElementById('setting-scale').value) / 100
         };
         const status = document.getElementById('rdp-settings-status');
+        const cleanup = desktopHttpCleanup;
         const save = async () => {
+            await cleanup;
             await desktopHttpCleanup;
             const value = window.WinMNGSettings?.saveRemoteDesktop
                 ? await window.WinMNGSettings.saveRemoteDesktop(patch)
@@ -1428,27 +1432,40 @@ window.WinMNGSettings?.registerTranslations({
     const desktopHttpButtons = new Map();
     function releaseDesktopHttpButtons() {
         if (!desktopHttpButtons.size) return desktopHttpCleanup;
-        const releases = [...desktopHttpButtons.values()];
-        desktopHttpButtons.clear();
+        const releases = [...desktopHttpButtons.entries()];
         // HTTP has no disconnect cleanup. Finish any press already in flight,
         // then release it before persisting allow_input:false. Never replay
         // ordinary queued input during this cleanup.
         const release = async () => {
-            for (const press of releases) {
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), 6000);
-                try {
-                    await fetch('/api/monitor/action', {
-                        method: 'POST', headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ ...press, action: 'mouseup' }), signal: controller.signal
-                    });
-                } catch (_) {} finally { clearTimeout(timer); }
+            for (const [key, press] of releases) {
+                // A normal release may already be in flight. Only forget a
+                // press after a confirmed release; retry transient failures.
+                for (let attempt = 0; attempt < 3 && desktopHttpButtons.get(key) === press; attempt++) {
+                    const controller = new AbortController();
+                    const timer = setTimeout(() => controller.abort(), 6000);
+                    try {
+                        const response = await fetch('/api/monitor/action', {
+                            method: 'POST', headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ ...press, action: 'mouseup' }), signal: controller.signal
+                        });
+                        if (response.ok) desktopHttpButtons.delete(key);
+                    } catch (_) {} finally { clearTimeout(timer); }
+                }
+                if (desktopHttpButtons.get(key) === press)
+                    throw new Error(remoteText('Could not release remote mouse. Try switching View only again.'));
             }
         };
         desktopHttpPending++;
         desktopHttpRequest = desktopHttpRequest.then(release, release).finally(() => { desktopHttpPending--; });
         desktopHttpCleanup = desktopHttpRequest;
-        return desktopHttpCleanup;
+        // Settings transitions await the original rejection. Other callers
+        // can apply server settings without awaiting cleanup. A failed attempt
+        // must not poison future saves after the transition has rolled back.
+        const cleanup = desktopHttpCleanup;
+        cleanup.catch(() => {
+            if (desktopHttpCleanup === cleanup) desktopHttpCleanup = Promise.resolve();
+        });
+        return cleanup;
     }
     function setRemoteInputEnabled(enabled) {
         const changed = remoteInputEnabled !== enabled;
@@ -1557,9 +1574,10 @@ window.WinMNGSettings?.registerTranslations({
             return fetch('/api/monitor/action', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
                 ...(controller ? { signal: controller.signal } : {})
+            }).then(response => {
+                if (response.ok && payload.action === 'mouseup') desktopHttpButtons.delete(buttonKey);
             }).catch(() => {}).finally(() => {
                 if (timer !== null) clearTimeout(timer);
-                if (payload.action === 'mouseup') desktopHttpButtons.delete(buttonKey);
             });
         };
         // Both producers share HTTP ordering, including unsent events resumed
@@ -1701,7 +1719,7 @@ window.WinMNGSettings?.registerTranslations({
         if (!e.isPrimary) return;
         if (e.pointerType === 'touch') return;
         if (nativePointerId === e.pointerId) syncNativeButtons(e);
-        if (e.pointerType === 'mouse' && !nativeButtons.size) {
+            if (e.pointerType !== 'touch' && !nativeButtons.size) {
             queueNativeMove(nativeCoords(e), e.pointerType, 30);
             return;
         }

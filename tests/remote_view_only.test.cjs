@@ -55,14 +55,14 @@ function fixture() {
         fetch(url, options) {
             assert.equal(url, '/api/monitor/action');
             sent.push(JSON.parse(options.body));
-            return new Promise(resolve => requests.push(resolve));
+            return new Promise((resolve, reject) => requests.push(Object.assign(resolve, { reject })));
         }
     });
     vm.runInContext(section('    function getMonitorIdx()', '    function getCoords('), sandbox);
     vm.runInContext(section('    function applyRemoteControls(', '    let desktopCodecInfos ='), sandbox);
     return {
         sandbox, element, saves, sent, requests,
-        state: () => JSON.parse(vm.runInContext('JSON.stringify({ enabled: remoteInputEnabled, generation: desktopInputGeneration, pointerQueue: pointerQueue.length, held: pointerButtons.size, keyboardPending, keyboardPendingBytes })', sandbox)),
+        state: () => JSON.parse(vm.runInContext('JSON.stringify({ enabled: remoteInputEnabled, generation: desktopInputGeneration, pointerQueue: pointerQueue.length, held: pointerButtons.size, httpHeld: desktopHttpButtons.size, keyboardPending, keyboardPendingBytes })', sandbox)),
         enable(value) { return sandbox.setRemoteInputEnabled(value); },
         apply(value) { sandbox.applyRemoteControls(value); },
         toggle(checked) { element('setting-view-only').checked = checked; return sandbox.toggleRemoteViewOnly(); },
@@ -74,7 +74,8 @@ function fixture() {
             sandbox.configureDesktopInputSocket(socket, sandbox.getCurrentCfg());
             return socket;
         },
-        async finishHttp() { requests.shift()?.({ ok: true }); await tick(); }
+        async finishHttp(response = { ok: true }) { requests.shift()?.(response); await tick(); },
+        async failHttp() { requests.shift()?.reject(new Error('Connection lost')); await tick(); }
     };
 }
 
@@ -261,6 +262,105 @@ test('a concurrent slider save cannot persist disabled input before HTTP drag cl
     f.saves.shift().resolve({ allow_input: false, quality: 85 }); await toggled;
     assert.equal(f.element('setting-view-only').checked, true);
     assert.equal(f.state().enabled, false);
+});
+
+test('failed HTTP mouseup remains tracked for View only cleanup', async () => {
+    for (const failure of ['http', 'network']) {
+        const f = fixture(); f.apply({ allow_input: true });
+        const press = f.send('mousedown', { button: 'left' }); await tick();
+        await f.finishHttp(); await press;
+        const release = f.send('mouseup', { button: 'left' }); await tick();
+        if (failure === 'http') await f.finishHttp({ ok: false, status: 500 });
+        else await f.failHttp();
+        await release;
+        assert.equal(f.state().httpHeld, 1, 'unconfirmed release must retain the accepted press');
+        const toggled = f.toggle(true); await tick();
+        assert.equal(f.sent.at(-1).action, 'mouseup');
+        assert.equal(f.sent.length, 3, 'mode transition retries the failed ordinary release');
+        assert.equal(f.saves.length, 0);
+        await f.finishHttp();
+        assert.equal(f.state().httpHeld, 0);
+        f.saves.shift().resolve({ allow_input: false }); await toggled;
+    }
+});
+
+test('a slider save queued just before View only also waits for HTTP cleanup', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    const press = f.send('mousedown', { button: 'left' }); await tick();
+    await f.finishHttp(); await press;
+    const slider = f.sandbox.saveRemoteControls();
+    const toggled = f.toggle(true); await tick();
+    assert.equal(f.saves.length, 0);
+    await f.finishHttp();
+    assert.equal(f.saves.length, 1);
+    f.saves.shift().resolve({ allow_input: true }); await slider; await tick();
+    assert.equal(f.saves[0].patch.allow_input, false);
+    f.saves.shift().resolve({ allow_input: false }); await toggled;
+});
+
+test('View only retries transient cleanup failures before saving disabled input', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    const press = f.send('mousedown', { button: 'right' }); await tick();
+    await f.finishHttp(); await press;
+    const toggled = f.toggle(true); await tick();
+    await f.finishHttp({ ok: false, status: 503 });
+    assert.equal(f.saves.length, 0);
+    assert.equal(f.state().httpHeld, 1);
+    assert.deepEqual(f.sent.map(value => value.action), ['mousedown', 'mouseup', 'mouseup']);
+    await f.finishHttp();
+    f.saves.shift().resolve({ allow_input: false }); await toggled;
+    assert.equal(f.state().httpHeld, 0);
+});
+
+test('failed cleanup blocks concurrent settings saves and leaves the drag available for retry', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    const press = f.send('mousedown', { button: 'left' }); await tick();
+    await f.finishHttp(); await press;
+    const toggled = f.toggle(true).catch(error => error);
+    const slider = f.sandbox.saveRemoteControls().catch(error => error);
+    await tick();
+    for (let attempt = 0; attempt < 3; attempt++) await f.failHttp();
+    const [toggleError, sliderError] = await Promise.all([toggled, slider]);
+    assert.match(toggleError.message, /release remote mouse/);
+    assert.match(sliderError.message, /release remote mouse/);
+    assert.equal(f.saves.length, 0, 'permission cannot be disabled before releasing the host mouse');
+    assert.equal(f.state().httpHeld, 1);
+    assert.deepEqual([f.element('setting-view-only').checked, f.element('setting-view-only').disabled, f.state().enabled], [false, false, true]);
+    assert.match(f.element('rdp-settings-status').textContent, /release remote mouse/);
+    const retried = f.toggle(true); await tick(); await f.finishHttp();
+    assert.equal(f.saves.length, 1);
+    f.saves.shift().resolve({ allow_input: false }); await retried;
+    assert.equal(f.state().httpHeld, 0);
+});
+
+test('View only does not duplicate a successful HTTP release already in flight', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    const press = f.send('mousedown', { button: 'left' }); await tick();
+    await f.finishHttp(); await press;
+    const release = f.send('mouseup', { button: 'left' }); await tick();
+    const toggled = f.toggle(true); await tick();
+    await f.finishHttp(); await release;
+    assert.deepEqual(f.sent.map(value => value.action), ['mousedown', 'mouseup']);
+    assert.equal(f.state().httpHeld, 0);
+    f.saves.shift().resolve({ allow_input: false }); await toggled;
+});
+
+test('a failed cleanup cannot poison later saves after a confirmed ordinary release', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    const press = f.send('mousedown', { button: 'left' }); await tick();
+    await f.finishHttp(); await press;
+    const toggled = f.toggle(true).catch(error => error); await tick();
+    for (let attempt = 0; attempt < 3; attempt++) await f.failHttp();
+    assert.match((await toggled).message, /release remote mouse/);
+    const release = f.transport({ action: 'mouseup', monitor: 2, session_id: 7, button: 'left' }); await tick();
+    await f.finishHttp(); await release;
+    assert.equal(f.state().httpHeld, 0);
+    const slider = f.sandbox.saveRemoteControls(); await tick();
+    assert.equal(f.saves.length, 1, 'an old cleanup rejection cannot reject a later settings save');
+    f.saves.shift().resolve({ allow_input: true }); await slider;
+    const retried = f.toggle(true); await tick();
+    assert.equal(f.saves.length, 1);
+    f.saves.shift().resolve({ allow_input: false }); await retried;
 });
 
 test('resetting the IME after a mode change cancels composed commits and starts a fresh text context', () => {

@@ -3,7 +3,9 @@
 Review in progress for only the first UTODO task (Remote View only).
 Clean starting tree at bce8206; reading worker diff and independently
 rerunning build/tests/runtime checks. UTODO unchanged pending validation.
-The worker handoff below records earlier results, not reviewer results.
+Reviewer found/fixed failed HTTP mouseup tracking and failed transition
+cleanup; added six regressions (55 focused tests pass). Release/runtime
+validation pending. Worker handoff below records earlier results.
 
 DONE: Completed exactly the first `- ` line in UTODO.md: Remote Settings
 now has View only / Chỉ xem; enabled mode shows a small slashed cursor.
