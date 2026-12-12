@@ -1,5 +1,32 @@
 # Nhật ký cập nhật
 
+## Review Remote: chất lượng GPU, đổi kích thước và WebCodecs thật — 2026-12-13
+
+- Reviewer chỉ xử lý dòng encoder CPU/GPU/preset đầu UTODO; review diff,
+  chia agent độc lập cho backend, browser và lỗi GPU. Giữ thay đổi
+  UTODO/BLOCKED có sẵn từ lượt trước ngoài các commit review.
+- `remote_codec.rs` (`071ad60`): QSV/VAAPI không nhận global_quality bằng
+  0 ở quality98–100 vì FFmpeg dùng đó làm giá trị chưa chỉ định; giữ mức
+  tối thiểu 1. Regression bao phủ cả ba codec; NVENC/AMF giữ QP0 hợp lệ.
+- `backend.rs` (`23d9213`): bỏ encoder đang đệm khi kích thước lẻ chuyển
+  sang JPEG để lúc trở về kích thước chẵn bắt đầu bằng keyframe mới. Test
+  `NATIVE_REMOTE_RESIZE=1` dùng grim giả trong thư mục tạm, FFmpeg và WS
+  thật; tái hiện lỗi ở release cũ và đạt sau sửa (64→65→64, decode độc lập).
+- `monitor.html` (`0c37b47`): đặt optimizeForLatency cho VideoDecoder.
+  Chromium thật trước sửa giữ frame đầu mà server đang chờ ACK, gây
+  watchdog/JPEG sau 5 giây; sau sửa H.264 và AV1 xuất key/delta ngay.
+  `NATIVE_REMOTE_WEBCODECS=1` lấy client nhúng từ `/monitor` của binary,
+  thử DOM encoder/preset/lưu lựa chọn và decode từng payload capture thật
+  trong trang file bảo mật, kiểm pixel/canvas/ACK từng frame. H.265 bị
+  browser hiện tại từ chối đúng theo capability. Test release cũ thất bại.
+- Chín tổ hợp GPU NVENC/QSV/VAAPI trên host VMware không có encoder khả
+  dụng trả lỗi sau 0,77–1,14 giây; không còn capture/encoder child process
+  sau từng lần, reconnect JPEG phục hồi desktop thật. Không coi đây là
+  bằng chứng encode GPU thành công. README ghi preset CPU chậm trên màn
+  hình lớn có thể vượt giới hạn thời gian/hàng đợi và cần chọn nhanh hơn.
+- Kiểm chứng release cuối và trạng thái hoàn tất ghi trong STATUS.md;
+  không dùng dữ liệu thật và không nhận tác vụ UTODO tiếp theo.
+
 ## Remote: encoder CPU/GPU và preset theo encoder — 2026-12-13
 
 - Worker chỉ xử lý dòng `- ` đầu hiện tại của UTODO: mở rộng encode
