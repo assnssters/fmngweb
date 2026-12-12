@@ -1197,3 +1197,36 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   hardware encoder, rollover AVI rất dài, Android vật lý, runtime Windows/
   ARM64 hoặc hosted CI. Không chạy lại general HTTP browser navigation vốn
   timeout trên host; WebCodecs smoke dùng trang file bảo mật với client nhúng.
+
+## Review: hoàn tất sửa lag Remote Desktop — 2026-12-13
+
+- Chỉ review dòng đầu `- fix lag remote desktop` trong UTODO: đọc diff các
+  commit worker, chia agent độc lập audit codec/bounds, pipeline ACK và thử
+  browser; không phát hiện blocker. Bỏ đúng dòng này sau kiểm chứng, không
+  sửa/reorder các dòng còn lại hoặc nhận tác vụ tiếp theo. STATUS có DONE
+  và gộp dưới 100 dòng; giữ nguyên lịch sử kiểm chứng worker phía trên.
+- `tests/native_remote_smoke.cjs`, commit `932024f`: thêm assertion ảnh đầu
+  tiên sau ACK phải tới dưới ba giây, ngoài kiểm pixel/timestamp mới và
+  giữ đủ reference frame. Không còn chỉ in latency mà không kiểm giới hạn.
+- Reviewer chạy fmt, Clippy `-D warnings`, **147 Rust test** tuần tự và
+  **217 Node test**, build release GNU/x64 musl, standalone cả hai và
+  HTTPS/WSS/HTTPS relay GNU: đều đạt. Agent độc lập thử pipe FFmpeg thật
+  H.264/H.265 1920×1080, 40 ảnh từng submit/output và idle một giây: đạt.
+- GNU native X11 trực tiếp và musl qua outbound relay đều đạt hai lần
+  ACK hold một giây với H.264/H.265/AV1: ảnh đầu có pixel/timestamp mới,
+  phục hồi **50–204 ms**. Input/Unicode/clipboard, hai controller, disconnect
+  release và TCP video nghẽn hơn sáu giây vẫn đáp ứng input **25–28 ms**,
+  phục hồi ảnh mới cùng socket. Musl live resize 64→65 JPEG→64 keyframe đạt.
+- Chromium thật với renderer nhúng và payload native đạt H.264/AV1/key/delta
+  và ACK từng frame trực tiếp/relay; H.265 browser không hỗ trợ, FFmpeg
+  độc lập giải mã đạt. General HTTP browser smoke đã thử lại nhưng timeout
+  CDP Page.navigate trước assertion; control bằng server Node HTTP đơn giản
+  cũng lỗi tương tự, kể cả no-proxy. Không ghi nhận full browser smoke đạt.
+- Musl stripped static PIE **10.820.104 byte**, không INTERP/NEEDED. Restart
+  preview bằng release đã review tại `http://127.0.0.1:8767`, PID **1371230**,
+  cùng root tạm `/tmp/fmngweb-build-preview-g6Py8I/data`; login/CSS/settings/
+  picker JS HTTP200, hash process/release/`./winmng` khớp, config tạm không
+  đổi. Không dùng dữ liệu thật hoặc commit binary/generated file.
+- Giới hạn còn lại: FPS trên WAN vẫn theo RTT của flow một frame chờ ACK;
+  chưa chạy GPU encoder vật lý, AVI rollover dài, Android thật, Windows/
+  ARM64 runtime hoặc hosted CI. Không lấy cross-build làm runtime test.
