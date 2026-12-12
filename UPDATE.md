@@ -2,6 +2,18 @@
 
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
+## Bỏ smoke test khỏi build Linux/Windows — 2026-12-12
+
+- `.github/workflows/build.yml`: bỏ toàn bộ smoke/runtime test, chạy
+  `--help` và Rust unit test Windows khỏi hai job build. Bỏ Node setup và
+  các gói Linux chỉ dùng cho smoke; giữ job `checks` riêng như trước.
+- Giữ bốn target Linux musl/Windows MSVC, CRT tĩnh, cache theo target,
+  kiểm tra ELF/CRT và upload artifact chỉ chứa binary. Job Windows Rust-only
+  tiếp tục kiểm tra khả năng build khi không có compiler cài sẵn.
+- Kiểm chứng: `actionlint`, parse YAML, đối chiếu cấu trúc workflow và
+  `git diff --check` đạt. Không sửa backend/client; không chạy lại runtime
+  hoặc khẳng định kết quả CI đa target trong lượt thay đổi workflow này.
+
 ## Hoàn thiện build và vòng đời tiến trình Windows — 2026-12-12
 
 - `build-windows.ps1`: dùng SHA-256 và giải nén ZIP của .NET để Windows

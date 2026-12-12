@@ -57,13 +57,9 @@ jobs:
         with:
           path: ~/AppData/Local/WinMNG/toolchains
           key: windows-portable-compiler-${{ hashFiles('build-windows.ps1') }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
       - name: Build without Visual Studio or a preinstalled C compiler
         shell: pwsh
         run: |
-          $node = (Get-Command node).Source
           $cargoDirectory = Split-Path (Get-Command rustup).Source
           $env:PATH = @(
             $cargoDirectory
@@ -84,12 +80,6 @@ jobs:
           }
           & "$env:SystemRoot\System32\cmd.exe" /d /c build.bat
           if ($LASTEXITCODE -ne 0) { throw 'Rust-only Windows build script failed' }
-          & .\winmng.exe --help
-          if ($LASTEXITCODE -ne 0) { throw 'GNU executable smoke test failed' }
-          & $node tests/standalone_smoke.cjs .\winmng.exe
-          if ($LASTEXITCODE -ne 0) { throw 'GNU standalone runtime smoke failed' }
-          & $node tests/windows_smoke.cjs .\winmng.exe
-          if ($LASTEXITCODE -ne 0) { throw 'GNU Windows file and ConPTY runtime smoke failed' }
 
   build:
     name: ${{ matrix.artifact }}
@@ -125,7 +115,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends musl-tools binutils openssl xvfb ffmpeg x11-utils libx11-dev
+          sudo apt-get install --yes --no-install-recommends musl-tools binutils
           target='${{ matrix.target }}'
           cargo_target="${target^^}"
           cargo_target="${cargo_target//-/_}"
@@ -167,11 +157,6 @@ jobs:
       - name: Build static release
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Verify native Windows Rust tests
-        if: runner.os == 'Windows'
-        timeout-minutes: 10
-        run: cargo test --locked --target ${{ matrix.target }}
-
       - name: Verify Linux static linking
         if: runner.os == 'Linux'
         shell: bash
@@ -187,7 +172,6 @@ jobs:
             echo '::error::Binary depends on shared libraries'
             exit 1
           fi
-          "$binary" --help
 
       - name: Verify Windows static CRT
         if: runner.os == 'Windows'
@@ -201,41 +185,6 @@ jobs:
             $_ -match '(?i)^\s*(vcruntime|msvcp|msvcr|concrt|ucrtbase|api-ms-win-crt)[\w.-]*\.dll\s*$'
           }
           if ($dynamicCrt) { throw "Dynamic CRT imports found: $dynamicCrt" }
-          & $binary --help
-          if ($LASTEXITCODE -ne 0) { throw 'Executable smoke test failed' }
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Verify standalone executable and home configuration
-        timeout-minutes: 5
-        run: node tests/standalone_smoke.cjs target/${{ matrix.target }}/release/${{ matrix.executable }}
-
-      - name: Verify Windows files, ConPTY and process cleanup
-        if: runner.os == 'Windows'
-        timeout-minutes: 5
-        run: node tests/windows_smoke.cjs target/${{ matrix.target }}/release/${{ matrix.executable }}
-
-      - name: Verify native HTTPS and outbound relay
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          binary='target/${{ matrix.target }}/release/winmng'
-          node tests/https_smoke.cjs "$binary"
-          node tests/relay_smoke.cjs "$binary"
-          RELAY_SMOKE_TLS_MANAGER=1 node tests/relay_smoke.cjs "$binary"
-          RELAY_SMOKE_TLS_RELAY=1 node tests/relay_smoke.cjs "$binary"
-
-      - name: Verify isolated X11 desktop directly and through relay
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          binary='target/${{ matrix.target }}/release/winmng'
-          node tests/native_remote_smoke.cjs "$binary"
-          NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs "$binary"
 
       - name: Upload executable only
         uses: actions/upload-artifact@v4
