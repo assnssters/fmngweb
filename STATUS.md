@@ -1,4 +1,8 @@
-# WORKER installer status — 2026-12-13
+# Independent REVIEWER installer status — 2026-12-13
+
+Current review: clean working tree at 98429bc; reviewing latest installer diff,
+running build/test and actual temporary installs with three independent agents.
+Native Windows and hosted workflow evidence are still required for sign-off.
 
 Only the first `- ` task in UTODO.md was handled: Linux self-extracting
 installers, Windows MSI and a separate Actions workflow. UTODO.md is unchanged.
