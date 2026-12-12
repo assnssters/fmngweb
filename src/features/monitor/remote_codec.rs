@@ -202,8 +202,7 @@ fn configure_encoder(cmd: &mut Command, codec: Codec, info: &CodecInfo, preset: 
     // their default quality. Keep their best setting positive; explicit QP
     // controls on NVENC/AMF can use zero. CPU baseline H.264 rejects CRF=0.
     let minimum = u32::from(
-        matches!(info.device, "intel" | "vaapi")
-            || (codec == Codec::H264 && info.device == "cpu"),
+        matches!(info.device, "intel" | "vaapi") || (codec == Codec::H264 && info.device == "cpu"),
     );
     let quantizer = ((100 - quality.clamp(10, 100)) as u32 * 35 / 90)
         .max(minimum)
@@ -583,8 +582,10 @@ impl Encoder {
         cmd.args([
             "-f",
             match codec {
-                Codec::H264 => "h264",
-                Codec::H265 => "hevc",
+                // AVI supplies exact packet lengths even on a nonseekable
+                // pipe. Raw Annex-B needs the next picture's AUD to finish
+                // the current one, retaining an old picture across each ACK.
+                Codec::H264 | Codec::H265 => "avi",
                 Codec::Av1 => "ivf",
             },
         ]);
@@ -763,20 +764,36 @@ impl Encoder {
             Ok(())
         }
     }
+    /// Wait for the submitted picture, never feeding a later capture merely
+    /// to obtain output. A stalled/buffering encoder falls back after 3 s.
     pub fn poll(&mut self) -> Result<Option<EncodedFrame>, String> {
-        let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(frame) = shared.frames.pop_front() {
-            shared.queued_bytes -= frame.data.len();
-            return Ok(Some(frame));
+        let deadline = Instant::now() + IO_TIMEOUT;
+        loop {
+            let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(frame) = shared.frames.pop_front() {
+                shared.queued_bytes -= frame.data.len();
+                return Ok(Some(frame));
+            }
+            if let Some(error) = &shared.error {
+                return Err(error.clone());
+            }
+            let pending = !shared.timestamps.is_empty();
+            drop(shared);
+            if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                return Err(self.failure("Video encoder exited"));
+            }
+            if !pending {
+                return Ok(None);
+            }
+            if Instant::now() >= deadline {
+                return Err(self.failure("Video encoder output timed out"));
+            }
+            thread::sleep(Duration::from_millis(1));
         }
-        if let Some(error) = &shared.error {
-            return Err(error.clone());
-        }
-        drop(shared);
-        if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
-            return Err(self.failure("Video encoder exited"));
-        }
-        Ok(None)
+    }
+    pub fn has_pending_input(&self) -> bool {
+        let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        !shared.timestamps.is_empty() || !shared.frames.is_empty()
     }
     fn failure(&self, prefix: &str) -> String {
         let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -909,6 +926,8 @@ struct Parser {
     codec: Codec,
     bytes: Vec<u8>,
     ivf_header: bool,
+    avi_header: bool,
+    avi_movi: bool,
     reduced_still: bool,
     codec_string: String,
 }
@@ -918,6 +937,8 @@ impl Parser {
             codec,
             bytes: Vec::new(),
             ivf_header: false,
+            avi_header: false,
+            avi_movi: false,
             reduced_still: false,
             codec_string: codec.codec_string().into(),
         }
@@ -930,44 +951,76 @@ impl Parser {
         Ok(())
     }
     fn next(&mut self, eof: bool) -> Result<Option<(Vec<u8>, bool, String)>, String> {
-        if self.codec == Codec::Av1 {
-            return self.next_ivf();
-        }
-        let mut aud = None;
-        let mut second = None;
-        let starts = start_codes(&self.bytes);
-        for &(at, len) in &starts {
-            let Some(header) = self.bytes.get(at + len) else {
-                break;
-            };
-            let kind = if self.codec == Codec::H264 {
-                header & 31
-            } else {
-                (header >> 1) & 63
-            };
-            if kind == if self.codec == Codec::H264 { 9 } else { 35 } {
-                if aud.is_some() {
-                    second = Some(at);
-                    break;
-                }
-                aud = Some(at);
-            }
-        }
-        let end = match second {
-            Some(at) => at,
-            None if eof && aud.is_some() => self.bytes.len(),
-            _ => return Ok(None),
+        let frame = if self.codec == Codec::Av1 {
+            self.next_ivf()?
+        } else {
+            self.next_avi()?
         };
-        if end == 0 || end > MAX_PACKET {
-            return Err("Invalid encoded access unit length".into());
+        if frame.is_none() && eof && !self.bytes.is_empty() {
+            return Err("Truncated encoded video container".into());
         }
-        let frame: Vec<_> = self.bytes.drain(..end).collect();
+        Ok(frame)
+    }
+    fn next_avi(&mut self) -> Result<Option<(Vec<u8>, bool, String)>, String> {
+        loop {
+            if !self.avi_header || self.bytes.starts_with(b"RIFF") {
+                if self.bytes.len() < 12 {
+                    return Ok(None);
+                }
+                if &self.bytes[..4] != b"RIFF" || !matches!(&self.bytes[8..12], b"AVI " | b"AVIX") {
+                    return Err("Invalid AVI stream header".into());
+                }
+                // Streaming RIFF/movi lengths may be 0xffffffff. Finite RIFF
+                // segments can also roll over to OpenDML RIFF/AVIX segments.
+                self.bytes.drain(..12);
+                self.avi_header = true;
+                self.avi_movi = false;
+            }
+            if self.bytes.len() < 8 {
+                return Ok(None);
+            }
+            let size = u32::from_le_bytes(self.bytes[4..8].try_into().unwrap()) as usize;
+            if &self.bytes[..4] == b"LIST" {
+                if self.bytes.len() < 12 {
+                    return Ok(None);
+                }
+                if size < 4 {
+                    return Err("Invalid AVI list length".into());
+                }
+                if &self.bytes[8..12] == b"movi" || self.avi_movi && &self.bytes[8..12] == b"rec " {
+                    self.bytes.drain(..12);
+                    self.avi_movi = true;
+                    continue;
+                }
+            }
+            let video = self.avi_movi && matches!(&self.bytes[..4], b"00dc" | b"00db");
+            // Metadata is small for a single video stream. Reject malicious
+            // lengths before buffering, and never search media for chunk IDs.
+            if size > if video { MAX_PACKET } else { 64 * 1024 } {
+                return Err("AVI chunk exceeds video or metadata limit".into());
+            }
+            let end = 8 + size;
+            let padded_end = end + (size & 1);
+            if self.bytes.len() < padded_end {
+                return Ok(None);
+            }
+            if video && size > 0 {
+                let frame = self.bytes[8..end].to_vec();
+                self.bytes.drain(..padded_end);
+                return self.annexb_frame(frame).map(Some);
+            }
+            self.bytes.drain(..padded_end);
+        }
+    }
+    fn annexb_frame(&mut self, frame: Vec<u8>) -> Result<(Vec<u8>, bool, String), String> {
         let mut key = false;
+        let mut picture = false;
         for (at, len) in start_codes(&frame) {
             let Some(header) = frame.get(at + len) else {
                 continue;
             };
             if self.codec == Codec::H264 {
+                picture |= (1..=5).contains(&(header & 31));
                 key |= header & 31 == 5;
                 if header & 31 == 7 && frame.len() >= at + len + 4 {
                     self.codec_string = format!(
@@ -978,10 +1031,14 @@ impl Parser {
                     );
                 }
             } else {
+                picture |= ((header >> 1) & 63) <= 31;
                 key |= (16..=21).contains(&((header >> 1) & 63));
             }
         }
-        Ok(Some((frame, key, self.codec_string.clone())))
+        if !picture {
+            return Err("AVI packet contains no Annex-B picture".into());
+        }
+        Ok((frame, key, self.codec_string.clone()))
     }
     fn next_ivf(&mut self) -> Result<Option<(Vec<u8>, bool, String)>, String> {
         if !self.ivf_header {
@@ -1155,20 +1212,13 @@ mod tests {
             let codec = Codec::parse(info.codec).unwrap();
             for quality in 98..=100 {
                 let mut command = Command::new("ffmpeg");
-                configure_encoder(
-                    &mut command,
-                    codec,
-                    &info,
-                    info.default_preset,
-                    quality,
-                );
+                configure_encoder(&mut command, codec, &info, info.default_preset, quality);
                 let args: Vec<_> = command
                     .get_args()
                     .map(|arg| arg.to_str().unwrap())
                     .collect();
                 assert!(
-                    args.windows(2)
-                        .any(|pair| pair == ["-global_quality", "1"]),
+                    args.windows(2).any(|pair| pair == ["-global_quality", "1"]),
                     "{} quality {} must avoid the unspecified quality sentinel",
                     info.encoder,
                     quality
@@ -1177,26 +1227,48 @@ mod tests {
         }
     }
 
+    fn avi_chunk(kind: &[u8; 4], bytes: &[u8]) -> Vec<u8> {
+        let mut chunk = kind.to_vec();
+        chunk.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(bytes);
+        if bytes.len() & 1 != 0 {
+            chunk.push(0);
+        }
+        chunk
+    }
+
+    fn avi_stream(frame: &[u8]) -> Vec<u8> {
+        let mut bytes = b"RIFF\xff\xff\xff\xffAVI ".to_vec();
+        bytes.extend(avi_chunk(b"LIST", b"hdrl00dc"));
+        bytes.extend_from_slice(b"LIST\xff\xff\xff\xffmovi");
+        bytes.extend(avi_chunk(b"00dc", frame));
+        bytes
+    }
+
     #[test]
-    fn annexb_frames_keep_complete_units_across_pipe_chunks() {
+    fn avi_annexb_delivers_a_single_frame_across_pipe_chunks() {
         let first = [
             0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x67, 0x42, 0xc0, 0x1e, 0, 0, 1, 0x65, 0xab, 0xcd,
         ];
         let second = [0, 0, 0, 1, 0x09, 0xf0, 0, 0, 1, 0x41, 0x12];
         let mut parser = Parser::new(Codec::H264);
-        for byte in first.into_iter().chain(second[..4].iter().copied()) {
-            parser.push(&[byte]).unwrap();
+        let stream = avi_stream(&first);
+        for byte in &stream[..stream.len() - 1] {
+            parser.push(&[*byte]).unwrap();
             assert!(parser.next(false).unwrap().is_none());
         }
-        parser.push(&second[4..]).unwrap();
+        parser.push(&stream[stream.len() - 1..]).unwrap();
         let (bytes, key, codec) = parser.next(false).unwrap().unwrap();
         assert_eq!(bytes, first);
         assert!(key);
         assert_eq!(codec, "avc1.42C01E");
         assert!(parser.next(false).unwrap().is_none());
-        let (bytes, key, _) = parser.next(true).unwrap().unwrap();
+        parser.push(&avi_chunk(b"JUNK", b"00dcLISTRIFF")).unwrap();
+        parser.push(&avi_chunk(b"00dc", &second)).unwrap();
+        let (bytes, key, _) = parser.next(false).unwrap().unwrap();
         assert_eq!(bytes, second);
         assert!(!key);
+        assert!(parser.next(true).unwrap().is_none());
     }
 
     #[test]
@@ -1204,14 +1276,47 @@ mod tests {
         let first = [0, 0, 0, 1, 70, 1, 0x50, 0, 0, 1, 38, 1, 0x80];
         let second = [0, 0, 1, 70, 1, 0x50, 0, 0, 1, 2, 1, 0x80];
         let mut parser = Parser::new(Codec::H265);
-        parser.push(&first).unwrap();
-        parser.push(&second).unwrap();
+        parser.push(&avi_stream(&first)).unwrap();
         let (bytes, key, _) = parser.next(false).unwrap().unwrap();
         assert_eq!(bytes, first);
         assert!(key);
-        let (bytes, key, _) = parser.next(true).unwrap().unwrap();
-        assert_eq!(bytes, second);
-        assert!(!key);
+        // Long running AVI streams may start a new OpenDML RIFF/AVIX
+        // segment. Ignore indexes without mistaking their bytes for video.
+        parser.push(&avi_chunk(b"idx1", b"00dc")).unwrap();
+        let mut next_segment = avi_stream(&second);
+        next_segment[8..12].copy_from_slice(b"AVIX");
+        for byte in next_segment {
+            parser.push(&[byte]).unwrap();
+            if let Some((bytes, key, _)) = parser.next(false).unwrap() {
+                assert_eq!(bytes, second);
+                assert!(!key);
+                return;
+            }
+        }
+        panic!("A complete AVIX packet is delivered without another picture");
+    }
+
+    #[test]
+    fn avi_rejects_oversize_metadata_video_and_truncated_packets() {
+        let frame = [0, 0, 1, 0x65, 0x80];
+        for (kind, length) in [(b"JUNK", 65537u32), (b"00dc", MAX_PACKET as u32 + 1)] {
+            let mut parser = Parser::new(Codec::H264);
+            let mut stream = avi_stream(&frame);
+            stream.truncate(stream.len() - avi_chunk(b"00dc", &frame).len());
+            stream.extend_from_slice(kind);
+            stream.extend_from_slice(&length.to_le_bytes());
+            parser.push(&stream).unwrap();
+            assert!(parser.next(false).is_err());
+        }
+        let mut parser = Parser::new(Codec::H264);
+        let mut stream = avi_stream(&frame);
+        stream.pop();
+        parser.push(&stream).unwrap();
+        assert!(parser.next(false).unwrap().is_none());
+        assert!(parser.next(true).is_err());
+        let mut parser = Parser::new(Codec::H264);
+        parser.push(&avi_stream(b"00dcRIFFLIST")).unwrap();
+        assert!(parser.next(false).is_err());
     }
 
     fn ivf_frame(frame: &[u8]) -> Vec<u8> {
@@ -1293,17 +1398,20 @@ mod tests {
                 for pixel in pixels.as_chunks_mut::<4>().0 {
                     pixel.copy_from_slice(&[50, 100, 150, 255]);
                 }
-                for at in 0..4 {
-                    encoder.submit(&pixels, at * 100_000).unwrap();
-                }
-                let until = Instant::now() + IO_TIMEOUT;
                 let mut frames = Vec::new();
-                while frames.len() < 3 && Instant::now() < until {
-                    if let Some(frame) = encoder.poll().unwrap() {
-                        frames.push(frame);
-                    } else {
-                        thread::sleep(Duration::from_millis(2));
-                    }
+                for at in 0..3 {
+                    assert!(!encoder.has_pending_input());
+                    assert!(encoder.poll().unwrap().is_none());
+                    encoder.submit(&pixels, at * 100_000).unwrap();
+                    assert!(encoder.has_pending_input());
+                    let frame = encoder.poll().unwrap().unwrap_or_else(|| {
+                        panic!(
+                            "{} emits one picture without submitting another",
+                            codec.name()
+                        )
+                    });
+                    frames.push(frame);
+                    assert!(!encoder.has_pending_input());
                 }
                 assert_eq!(
                     frames.len(),

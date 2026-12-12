@@ -965,9 +965,11 @@ fn capture_loop(
             let video = encoder.as_mut().unwrap();
             let packet = video.poll().and_then(|pending| {
                 if pending.is_some() { return Ok(pending); }
-                // Annex-B access units need the next AUD to delimit a frame.
-                // Continue feeding while no output is ready, including an
-                // unchanged desktop; stop feeding while awaiting browser ACK.
+                // A length-delimited output packet completes without feeding
+                // another picture. Keep at most one input in the encoder so
+                // asynchronous output cannot prefetch a stale picture across
+                // a slow browser acknowledgement. Native capture still drains.
+                if video.has_pending_input() { return Ok(None); }
                 video.submit(pixels, stream_start.elapsed().as_micros() as u64)?;
                 video.poll()
             });

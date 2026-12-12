@@ -350,13 +350,16 @@ async function verifyCodecs(base, cookie, capabilities, paint) {
             // supplies its boundary. Keep every predecessor for independent
             // decoding so this also rejects dropping reference pictures.
             const history = frames.slice();
+            const recoveryTimes = [];
             for (const color of [0xff0000, 0x0000ff]) {
                 const before = videoFrames(viewer).length;
                 await paint(color);
                 await pause(1000);
                 assert.equal(videoFrames(viewer).length, before, `${encoder} remains bounded while the browser holds its ACK`);
+                const acknowledgedAt = performance.now();
                 viewer.send({ type: 'frame_ack' });
                 const [resumed] = await collect(viewer, 1, before);
+                recoveryTimes.push(Math.round(performance.now() - acknowledgedAt));
                 history.push(resumed);
                 const rgb = (await decodedVideoColors(codec, history)).at(-1);
                 const expected = [color >> 16 & 255, color >> 8 & 255, color & 255];
@@ -365,6 +368,7 @@ async function verifyCodecs(base, cookie, capabilities, paint) {
                 assert.ok(resumed.format.timestamp_us - history.at(-2).format.timestamp_us > 800000,
                     `${encoder} resumed timestamp belongs to a fresh capture after the one-second stall`);
             }
+            console.log(`${encoder} delayed-ACK freshness passed twice: current pixels and capture timestamps, recovery ${recoveryTimes.join('/')} ms.`);
             await paint(0x00ff00);
             if (codec === 'h264') {
                 const before = videoFrames(viewer).length;
