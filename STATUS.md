@@ -37,6 +37,10 @@ Chưa làm / giới hạn:
 Reviewer đang xác minh (2026-12-13):
 - Hai agent rà soát độc lập source/README; sửa thiếu điều kiện FFmpeg cho
   capture X11/GPU và ghi rõ Node.js 22+ cho bộ kiểm tra trình duyệt.
-- Tự chạy fmt, Clippy `-D warnings`, 135 test Rust, 159 test Node và
-  build release Linux x64 GNU: đạt. Đang kiểm tra smoke và chạy lại preview.
+- Tự chạy fmt, Clippy `-D warnings`, 135 test Rust, 159 test Node, build
+  release Linux x64 GNU; standalone, HTTPS/WSS, relay smoke: đều đạt.
+- Preview mới PID 1951513, URL/root tạm giữ như trên; HTTP 200, process
+  khớp release, hash dữ liệu tạm giữ nguyên.
+- Chromium smoke timeout `Page.navigate` trước login; agent tái hiện trên
+  HTTP server tối giản không dùng WinMNG. Đang kiểm tra môi trường browser.
 - Giữ nguyên dòng UTODO cho tới khi kiểm chứng runtime hoàn tất.
