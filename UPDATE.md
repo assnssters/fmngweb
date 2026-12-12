@@ -2,6 +2,37 @@
 
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
+## Review installer: output Linux và quyền executable service — 2026-12-13
+
+- Reviewer chỉ kiểm tra dòng `- ` đầu UTODO; đọc diff và chia ba agent
+  Linux/MSI/workflow-SCM. Giữ nguyên UTODO vì tác vụ **chưa sẵn sàng**.
+- `installer/linux/package.sh`, `tests/linux_installer.test.cjs`, commit
+  `123251b`: từ chối output là thư mục. Trước đó `mv` đưa file staging
+  tên ngẫu nhiên vào thư mục và báo thành công sai đường dẫn. Regression
+  kiểm tra lỗi và không để archive trong thư mục đích; 13 test Linux đạt.
+- Phát hiện blocker MSI: `Product.wxs` chạy executable từ `INSTALLFOLDER`
+  tuỳ chọn dưới LocalSystem; `UI.wxs` cho chọn thư mục bất kỳ và chỉ
+  `DATADIR` có PermissionEx. Thư mục executable có quyền ghi cho user thường
+  có thể cho phép thay binary service. Đối chiếu source và bảng quyền MSI
+  đã compile; chưa thử khai thác trên Windows native. Program Files với
+  quyền mặc định tránh trường hợp này. Cần chặn root không an toàn bằng
+  kiểm tra quyền/owner/quyền thay thư mục từ parent và test user thường;
+  kiểm tra thêm owner/child ACL của DATADIR có sẵn. Không tự đổi ACL/owner
+  hàng loạt trên thư mục dữ liệu người dùng để né vấn đề.
+- Kiểm chứng trực tiếp: fmt, Clippy `-D warnings`, **137 test Rust** tuần tự,
+  **180 test Node** không skip, release GNU/x64 musl, standalone cả hai,
+  HTTPS/WSS, relay, actionlint và diff check đạt. Windows GNU chỉ type-check,
+  còn hai cảnh báo import cfg có sẵn. Browser smoke thử lại vẫn timeout
+  CDP `Page.navigate` trước UI, không khẳng định pass.
+- Linux x64 thật đóng gói/check/cài vào path Unicode/nháy/semicolon/dollar,
+  so byte/mode và chạy standalone HTTP/API đạt; agent độc lập xác minh giữ
+  dữ liệu. Fixture chính `/tmp/winmng-review-final-3yrsk9ob`. ELF musl không
+  có interpreter/NEEDED. Chưa có native Windows/ARM64 hoặc hosted workflow;
+  giữ các giới hạn và lệnh tiếp tục trong STATUS dưới 100 dòng.
+- Chép release ra `./winmng` ngoài Git, restart cùng root tạm tại
+  `http://127.0.0.1:8767`, PID 3355084; login/CSS/settings JS HTTP 200,
+  SHA process khớp release và hash config giữ nguyên. Không đổi dữ liệu thật.
+
 ## Installer: giữ trạng thái MSI qua nâng quyền — 2026-12-13
 
 - Worker chỉ xử lý dòng `- ` đầu UTODO; giữ nguyên toàn bộ UTODO. Ba agent
