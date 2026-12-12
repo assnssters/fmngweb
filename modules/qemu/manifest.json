@@ -1,0 +1,12 @@
+{
+  "id": "qemu", "name": "QEMU Virtual Machines", "version": "1.0.0",
+  "description": "Run local QEMU virtual machines and control their display in a browser.",
+  "runtime": "builtin:qemu",
+  "gui": { "kind": "html", "file": "gui.html", "embed_shell": false },
+  "config": { "arch": "x86_64", "cpu": "host", "accel": "auto", "ram": 512, "cores": 2, "audio": false, "network": true, "usb": false, "virtio": true, "cache": "writeback", "disk_format": "qcow2" },
+  "ui": { "fields": [], "actions": [
+    { "id": "detect", "label": "Detect QEMU", "kind": "qemu", "operation": "detect" },
+    { "id": "start", "label": "Run virtual machine", "kind": "qemu", "operation": "start" },
+    { "id": "stop", "label": "Power off virtual machine", "kind": "qemu", "operation": "stop" }
+  ] }
+}

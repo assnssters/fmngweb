@@ -31,6 +31,8 @@ use crate::common::fs::replace_file;
 #[cfg(windows)]
 use crate::common::windows_job;
 use crate::{ApiError, AppState};
+#[path = "qemu.rs"]
+mod qemu;
 type Result<T> = std::result::Result<T, ApiError>;
 const MAX_LOG_BYTES: usize = 80_000;
 const MAX_LOG_LINE: usize = 8_000;
@@ -123,6 +125,7 @@ impl Drop for ModuleProcess {
 
 pub struct ModulesState {
     root: PathBuf,
+    qemu_sessions: Mutex<HashMap<String, qemu::Session>>,
     operations: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
     installation: Arc<Semaphore>,
     processes: Mutex<HashMap<String, ModuleProcess>>,
@@ -135,6 +138,7 @@ impl ModulesState {
     pub fn new(root: &FsPath) -> Self {
         Self {
             root: root.join("modules"),
+            qemu_sessions: Mutex::new(HashMap::new()),
             operations: std::sync::Mutex::new(HashMap::new()),
             installation: Arc::new(Semaphore::new(1)),
             processes: Mutex::new(HashMap::new()),
@@ -422,6 +426,10 @@ impl ModulesState {
     }
     async fn stop(&self, id: &str) -> Result<()> {
         validate_id(id)?;
+        self.qemu_sessions
+            .lock()
+            .await
+            .remove(&module_key(id, cfg!(windows)));
         // Never hold the shared map lock while waiting on OS processes or pipes.
         let process = {
             self.processes
@@ -436,6 +444,7 @@ impl ModulesState {
     }
     pub async fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
+        self.qemu_sessions.lock().await.clear();
         let processes: Vec<_> = self
             .processes
             .lock()
@@ -1023,6 +1032,7 @@ async fn read_limited(path: &FsPath, limit: u64, label: &str) -> Result<Vec<u8>>
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(qemu::router())
         .merge(store::router())
         .route("/api/modules/list", get(list))
         .route("/api/modules/detail", get(detail))
@@ -1221,6 +1231,9 @@ async fn action(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<
             .ok_or_else(|| bad("config must be object"))?
             .extend(values.clone());
         s.modules.save_config(id, &config).await?;
+    }
+    if m["runtime"].as_str() == Some("builtin:qemu") && action["kind"].as_str() == Some("qemu") {
+        return Ok(Json(qemu::action(&s.modules, id, action, &config).await?));
     }
     if let Some(download) = action["download"].as_object() {
         download_binary(
