@@ -1,6 +1,5 @@
 
 installẻ là build ở cái riêng tab action 
-- sửa nút allow remote trong setting  thành nút view only bật tát, nếu   bật view only thì  con trỏ trong   đó thành con trỏ kiểu nhỏ hơn và có gạch chéo ở dưới cursor nhỏ nhỏ
 - thêm  cho phép file manager  call , lấy path file kiểu có  tab nào cần chọn file , thư mục, call về  file manager,  hiện ra dialog chọn file, trong đó chỉ có vài nút cơ bản : tạo  file, thư mục,  rename, upload, khi ấn vào file, ở dưới nó sẽ lên: select : name file  sau đó ấn nút select để xong chọn path
  nếu folder thì vào folder đó, select , sau đó âns nút select như file
 - fix lag remote desktop

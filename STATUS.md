@@ -1,75 +1,52 @@
 # REVIEWER status — 2026-12-13
 
-Review in progress for only the first UTODO task (Remote View only).
-Clean starting tree at bce8206; reading worker diff and independently
-rerunning build/tests/runtime checks. UTODO unchanged pending validation.
-Reviewer fixed failed HTTP mouseup/cleanup and rejected press tracking;
-added seven regressions plus shipped Chromium failure/pen coverage.
-142 Rust tests passed; Node final rerun and final release rebuild pending.
-Earlier release Chromium/standalone (GNU+musl), HTTPS, native direct/relay
-passed. Extra native fault injection confirmed release before save and
-retry after failure. Final preview restart pending; UTODO unchanged.
-Full HTTP browser smoke still stalls at CDP Page.navigate (host issue).
-Worker handoff below records earlier results.
+DONE: Reviewed and completed only the first UTODO task: Remote Settings
+View only / Chỉ xem toggle with a smaller slashed cursor. Removed exactly
+that task line after final build, tests and actual runtime validation.
+No next task started. Real user data/configuration was not changed.
 
-DONE: Completed exactly the first `- ` line in UTODO.md: Remote Settings
-now has View only / Chỉ xem; enabled mode shows a small slashed cursor.
-UTODO.md is unchanged; reviewer must remove the task. No next task started.
+Review scope and fixes:
+- Reviewed worker diff 61fe26b..bce8206 with independent second reviewer.
+- Found/reproduced failed HTTP mouseup being forgotten and failed cleanup
+  still saving allow_input:false, potentially leaving host mouse held.
+- Keep unconfirmed presses until release HTTP success; bounded retries
+  before saving disabled input. Exhaustion restores confirmed mode and
+  reports an error; subsequent retry works. Concurrent saves wait; old
+  rejection cannot poison future saves. Explicitly rejected new presses
+  need no cleanup; an older unreleased press remains tracked.
+- Pen hover also updates the small slashed cursor. Added eight Node
+  regressions and full embedded Chromium failure/retry/pen assertions.
+- Review commits: a6ec228, 5a91553, 4b50632, f741dbb, 9ed970f, 28a45f5.
 
-Changes / checkpoints:
-- fdd7c37: inverse View only toggle preserves config/API/prefs allow_input.
-  Default remains view-only. Cursor is 12x16 with small diagonal slash,
-  compared with control cursor 17x23, for desktop mouse and touch.
-- 5ed805b: input gate applies immediately and at each queued send; old
-  HTTP/WS events cannot replay after re-enable. Reset IME/modifiers/repeat
-  and gestures; close control socket so server releases held buttons.
-  HTTP fallback explicitly releases accepted mouse presses before save.
-  Preserve touch cursor after finger lift, suppress client clipboard writes.
-- 2e36d55: every settings save waits for HTTP drag cleanup, including
-  simultaneous quality/scale/FPS changes. Failed saves restore confirmed
-  mode and report error; stale loads cannot undo a newer choice.
-- README updated; 14 new VM regressions and full embedded-client Chromium
-  smoke added. Existing queue/IME fixtures initialize control explicitly.
+Final verification completed locally:
+- cargo fmt --all -- --check
+- cargo clippy --all-targets --locked -- -D warnings
+- cargo test --locked -- --test-threads=1: 142 passed
+- node --test tests/*.test.cjs: 213 passed, no skips
+- cargo build --release --locked: GNU and x86_64-unknown-linux-musl
+- remote_view_only_browser_smoke and standalone_smoke: both final binaries
+- https_smoke: final GNU (HTTPS, WSS and relay)
+- native_remote_smoke: direct GNU before last tracking fix; final musl via
+  outbound relay, independent controllers/input/Unicode/clipboard,
+  disconnect release and responsive input with video TCP blocked 6s.
+- Extra temporary native fault-injection harness: both final binaries;
+  current client VM + real API + isolated Xvfb/Xlib actual button events.
+  Failed ordinary release, transient/exhausted cleanup and retry, release
+  before settings:false, HTTP403, WS disconnect after permission:false.
+- git diff --check passed. No CI or foreign runtime result claimed.
 
-Verification completed locally on final source and release binaries:
-    cargo fmt --all -- --check
-    cargo clippy --all-targets --locked -- -D warnings
-    cargo test --locked -- --test-threads=1        # 142 passed
-    node --test tests/*.test.cjs                  # 205 passed, no skips
-    cargo build --release --locked
-    cargo build --release --locked --target x86_64-unknown-linux-musl
-    node tests/remote_view_only_browser_smoke.cjs BINARY
-    node tests/standalone_smoke.cjs BINARY
-    node tests/https_smoke.cjs ./target/release/winmng
-    node tests/native_remote_smoke.cjs ./target/release/winmng
-    NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs ./target/x86_64-unknown-linux-musl/release/winmng
-    git diff --check
-BINARY means both target/release/winmng and
-target/x86_64-unknown-linux-musl/release/winmng.
-Chromium tests complete embedded HTML/CSS/scripts from each binary in a
-secure file page with settings GET/PUT forwarded to actual authenticated
-API on isolated temp data. Checks actual toggles, persistence, failures,
-mouse/touch cursor geometry/slash, clipboard gate, local zoom and input 403.
-Native X11 directly and via relay passes keyboard/Unicode/clipboard, two
-independent controllers, disconnect release, input with video blocked 6s.
+Running final musl preview: http://127.0.0.1:8767 ; PID 458202
+Temporary data root: /tmp/fmngweb-build-preview-g6Py8I/data
+Login/CSS/settings JS HTTP200; process SHA matches final musl release and
+ignored ./winmng (10,770,952 bytes). Config unchanged across restart.
+Static PIE stripped; no ELF interpreter or NEEDED shared libraries.
 
-Final musl preview: http://127.0.0.1:8767 ; PID 125719
-Root: /tmp/fmngweb-build-preview-g6Py8I/data
-Same temporary root/config preserved; login/CSS/settings JS HTTP 200.
-Running process SHA matches final musl release and ignored ./winmng.
-ELF is stripped static PIE, no interpreter/NEEDED. No real data changed.
-
-Incomplete / limits:
-- No known remaining work within this task. Physical Android IME/cursor,
-  Windows/ARM64 runtime and hosted CI were not tested this turn.
-- Chromium file-page smoke avoids this host's earlier HTTP navigation
-  stall; no claim that full browser HTTP navigation issue is resolved.
-- Clipboard suppression is client behavior; existing clipboard API protocol
-  is unchanged. Backend keyboard/mouse permission is still allow_input.
-
-Prior work retained for handoff:
-- Encoder task reviewed/completed before this worker; details in UPDATE.md.
-- Installer blocker remains outside this task: MSI LocalSystem service can
-  use unsafe user-selected INSTALLFOLDER ACLs; existing DATADIR owner/child
-  ACL checks also needed. Do not rewrite arbitrary folder ACLs/delete data.
-  Native Windows/MSI permission tests and hosted workflow remain unverified.
+Limits / handoff:
+- Full HTTP browser smoke still times out at CDP Page.navigate on this
+  host, before UI assertions; full embedded client file-page smoke passes.
+- Physical Android IME, Windows/ARM64 runtime and hosted CI unverified.
+- Clipboard blocking is client behavior; backend API protocol unchanged.
+- Prior installer blocker outside task: MSI LocalSystem INSTALLFOLDER
+  ACL safety and existing DATADIR owner/child ACL checks still needed.
+  Do not rewrite arbitrary folder ACLs or delete user module/data folders.
+- See UPDATE.md for detailed implementation/review and older history.

@@ -1055,18 +1055,35 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   release và hai binary tại gốc dự án. Không đổi dữ liệu hay server thật.
   Chưa kiểm chứng IME Android trên thiết bị thật, runtime Windows/ARM64
   hoặc CI đa target trong lượt này.
+
 ## Review độc lập: View only và nhả chuột HTTP lỗi — 2026-12-13
 
 - Chỉ review dòng đầu UTODO về View only/con trỏ nhỏ có gạch chéo,
-  từ diff worker `61fe26b..bce8206`; chia thêm agent review độc lập.
-- Tìm và tái hiện lỗi HTTP `mouseup` thất bại vẫn xoá theo dõi nút giữ,
-  và cleanup lỗi vẫn lưu `allow_input:false`, có thể để chuột host bị giữ.
-  `monitor.html` chỉ xoá press sau HTTP thành công, thử cleanup tối đa ba
-  lần có timeout; lỗi còn lại chặn lưu, báo trạng thái và khôi phục chế độ
-  đã xác nhận. Save đồng thời chờ cleanup; lỗi cũ không chặn lần thử sau.
-  Hover bút cũng cập nhật con trỏ chỉ xem như chuột.
-- Thêm sáu regression trong `remote_view_only.test.cjs`: HTTP/network lỗi,
-  cleanup thử lại/hết lượt, save cạnh tranh trước/sau toggle, không nhả
-  lặp và không lưu lại Promise lỗi. 55 test input liên quan đã đạt;
-  build release và kiểm chứng runtime cuối đang thực hiện.
-
+  từ diff worker 61fe26b..bce8206; chia thêm agent review độc lập.
+- Tìm và tái hiện lỗi HTTP mouseup thất bại vẫn xoá theo dõi nút giữ,
+  và cleanup lỗi vẫn lưu allow_input:false, có thể để chuột host bị giữ.
+  monitor.html chỉ xoá press sau release HTTP thành công, thử cleanup tối
+  đa ba lần có timeout; lỗi còn lại chặn lưu, báo trạng thái và khôi phục
+  chế độ đã xác nhận. Save đồng thời chờ cleanup; lỗi cũ không chặn lần
+  thử sau. Press bị HTTP từ chối không cần cleanup; press cũ chưa nhả vẫn
+  được giữ nếu press mới thất bại. Hover bút cập nhật con trỏ như chuột.
+- Thêm tám regression trong tests/remote_view_only.test.cjs cho lỗi
+  HTTP/network, retry/hết lượt, save cạnh tranh, release đang chờ và
+  press thất bại. Chromium client nhúng kiểm thêm pen và lỗi release,
+  rollback, retry qua switch thật, API settings thật với dữ liệu tạm.
+- Kiểm chứng cuối: fmt, Clippy -D warnings, 142 test Rust tuần tự và
+  213 test Node đạt. Release GNU và x64 musl đều build/chạy thành công,
+  đạt View only Chromium, standalone và native fault injection bổ sung
+  bằng client VM + API thật + Xvfb/Xlib: nhả chuột trước khi lưu false,
+  retry sau ba lỗi, HTTP403 và WS disconnect nhả nút sau khi tắt input.
+  GNU HTTPS/WSS đạt; native X11 trực tiếp đạt trước lần chỉnh tracking
+  cuối, musl native qua relay đạt lại trên bản cuối (video nghẽn 6 giây).
+- Bản musl cuối static PIE stripped, 10.770.952 byte, không interpreter
+  hay NEEDED, đã chép ra ./winmng ngoài Git và restart preview cùng root
+  tạm tại http://127.0.0.1:8767, PID 458202. Login/CSS/settings JS HTTP200;
+  hash process khớp binary cuối, config tạm không đổi, không dùng dữ liệu
+  thật. Chỉ xoá đúng dòng UTODO đã review, không nhận tác vụ kế tiếp.
+- Full HTTP browser smoke vẫn lỗi CDP Page.navigate của môi trường;
+  Chromium dùng toàn bộ client nhúng trên trang file bảo mật đạt cả hai
+  binary. Không khẳng định Android thật, Windows/ARM64 hoặc hosted CI đã
+  được kiểm chứng trong lượt này.
