@@ -360,6 +360,8 @@ async function verifyCodecs(base, cookie, capabilities, paint) {
                 viewer.send({ type: 'frame_ack' });
                 const [resumed] = await collect(viewer, 1, before);
                 recoveryTimes.push(Math.round(performance.now() - acknowledgedAt));
+                assert.ok(recoveryTimes.at(-1) < 3000,
+                    `${encoder} resumes promptly after delayed ACK: ${recoveryTimes.at(-1)} ms`);
                 history.push(resumed);
                 const rgb = (await decodedVideoColors(codec, history)).at(-1);
                 const expected = [color >> 16 & 255, color >> 8 & 255, color & 255];
