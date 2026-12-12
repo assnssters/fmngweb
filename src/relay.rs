@@ -1449,7 +1449,11 @@ async fn client_connection_with_token(
                         };
                         let out=tx.clone();let client=http.clone();
                         let job_key=key.clone();
-                        let handle=jobs.spawn(async move {let _permit=permit;let _legacy_permit=legacy_permit;forward_http(client,local_addr,data,body,out,streaming).await;(key,false)});
+                        // A request can race hello_ack after the relay publishes
+                        // this connection. Its stream flag already proves the
+                        // peer supports chunked responses and duplicate headers.
+                        let response_streaming=is_streamed||streaming;
+                        let handle=jobs.spawn(async move {let _permit=permit;let _legacy_permit=legacy_permit;forward_http(client,local_addr,data,body,out,response_streaming).await;(key,false)});
                         request_jobs.insert(job_key,handle);
                     },
                     "http_request_chunk"=>{
@@ -1972,6 +1976,93 @@ mod tests {
         assert!(relay_ca_connector(&path).is_err());
         std::fs::remove_file(&path).unwrap();
         assert!(relay_ca_connector(&path).is_err());
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn streamed_request_preserves_duplicate_headers_before_hello_ack() {
+        async fn cookies() -> Response {
+            let mut response = StatusCode::OK.into_response();
+            for cookie in ["session=secret; Path=/", "extra=one; Path=/"] {
+                response
+                    .headers_mut()
+                    .append("set-cookie", HeaderValue::from_str(cookie).unwrap());
+            }
+            response
+        }
+        let local = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let local_addr = local.local_addr().unwrap();
+        let manager = tokio::spawn(async move {
+            axum::serve(local, Router::new().route("/cookies", get(cookies)))
+                .await
+                .unwrap();
+        });
+        let (head_tx, head_rx) = oneshot::channel();
+        let head_tx = Arc::new(Mutex::new(Some(head_tx)));
+        let relay = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let relay_port = relay.local_addr().unwrap().port();
+        let app = Router::new().route(
+            "/winmng/ws",
+            get(move |ws: WebSocketUpgrade| {
+                let head_tx = head_tx.clone();
+                async move {
+                    ws.on_upgrade(move |mut socket| async move {
+                        let Some(Ok(Message::Text(hello))) = socket.recv().await else {
+                            return;
+                        };
+                        let hello: Value = serde_json::from_str(&hello).unwrap();
+                        assert_eq!(hello["type"], "hello");
+                        // Hold hello_ack until after the response. This models
+                        // the relay admitting HTTP between registering a live
+                        // connection and queuing its capability acknowledgment.
+                        for message in [
+                            json!({"type":"http_request","req_id":"first","method":"GET","path":"/cookies","headers":[],"stream":true}),
+                            json!({"type":"http_request_end","req_id":"first"}),
+                        ] {
+                            socket
+                                .send(Message::Text(message.to_string().into()))
+                                .await
+                                .unwrap();
+                        }
+                        while let Some(Ok(Message::Text(message))) = socket.recv().await {
+                            let message: Value = serde_json::from_str(&message).unwrap();
+                            if matches!(
+                                text_field(&message, "type"),
+                                "http_response" | "http_response_start"
+                            ) {
+                                if let Some(head_tx) = head_tx.lock().unwrap().take() {
+                                    let _ = head_tx.send(message);
+                                }
+                                break;
+                            }
+                        }
+                    })
+                }
+            }),
+        );
+        let relay_task = tokio::spawn(async move {
+            axum::serve(relay, app).await.unwrap();
+        });
+        let control = format!("ws://127.0.0.1:{relay_port}/winmng/ws");
+        let outbound = tokio::spawn(async move {
+            client_connection(&control, "testclient", local_addr, reqwest::Client::new()).await
+        });
+        let head = tokio::time::timeout(Duration::from_secs(3), head_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let cookies = header_pairs(&head["headers"])
+            .into_iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .map(|(_, value)| value)
+            .collect::<Vec<_>>();
+        assert_eq!(cookies, ["session=secret; Path=/", "extra=one; Path=/"]);
+        assert_eq!(head["type"], "http_response_start");
+        outbound.abort();
+        relay_task.abort();
+        manager.abort();
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_peers_stream_http_forward_cookies_and_authenticate_ws() {

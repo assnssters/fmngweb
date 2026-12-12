@@ -22,7 +22,9 @@ function Get-PortableCompiler {
     $marker = Join-Path $compilerRoot '.winmng-archive-sha256'
     $compiler = Join-Path $compilerRoot 'bin\x86_64-w64-mingw32-clang.exe'
     $archiver = Join-Path $compilerRoot 'bin\llvm-ar.exe'
+    $dlltool = Join-Path $compilerRoot 'bin\dlltool.exe'
     if ((Test-Path -LiteralPath $compiler) -and (Test-Path -LiteralPath $archiver) -and
+        (Test-Path -LiteralPath $dlltool) -and
         (Test-Path -LiteralPath $marker) -and ((Get-Content -LiteralPath $marker -Raw).Trim() -eq $expectedHash)) {
         return $compilerRoot
     }
@@ -85,6 +87,9 @@ try {
             Invoke-Checked rustup @('toolchain', 'install', $toolchain, '--profile', 'minimal')
         }
         $compilerRoot = Get-PortableCompiler
+        # rustc invokes dlltool.exe for raw-dylib imports in windows-sys.
+        # Expose the verified portable tools only to this build process.
+        $env:PATH = (Join-Path $compilerRoot 'bin') + [IO.Path]::PathSeparator + $env:PATH
         $sysroot = (& rustup run $toolchain rustc --print sysroot | Out-String).Trim()
         if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the Rust GNU sysroot.' }
         $linker = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained\x86_64-w64-mingw32-gcc.exe'

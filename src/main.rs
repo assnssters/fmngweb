@@ -1128,7 +1128,7 @@ mod integration_tests {
             assert!(!html.contains("{{ url_for"));
             assert!(html.contains("style.css"), "{page}");
         }
-        let module_id = "<script>\"x\"</script>";
+        let module_id = "<script>\"x;\"</script>";
         let html = render(
             &state,
             "app_module_detail.html",
@@ -1141,9 +1141,12 @@ mod integration_tests {
             .split_once("const moduleId = ")
             .unwrap()
             .1
-            .split_once(";\n")
+            .lines()
+            .next()
             .unwrap()
-            .0;
+            .trim_end()
+            .strip_suffix(';')
+            .unwrap();
         assert!(!module_id_json.contains('<'));
         assert!(!module_id_json.contains('>'));
         assert_eq!(
@@ -1288,6 +1291,29 @@ mod integration_tests {
             .headers_mut()
             .insert("cookie", cookie.parse().unwrap());
         let (mut ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        #[cfg(windows)]
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            // ConPTY needs the terminal's cursor-position response before CMD
+            // starts reading commands. Follow the same exchange as xterm.
+            let mut startup = String::new();
+            let mut cursor_reports = 0;
+            while let Some(Ok(message)) = ws.next().await {
+                if let Message::Text(text) = message {
+                    startup.push_str(&text);
+                    let queries = startup.matches("\x1b[6n").count();
+                    for _ in cursor_reports..queries {
+                        ws.send(Message::Text("\x1b[1;1R".into())).await.unwrap();
+                    }
+                    cursor_reports = queries;
+                    if startup.contains('>') {
+                        break;
+                    }
+                }
+            }
+            assert!(startup.contains('>'), "CMD startup output: {startup}");
+        })
+        .await
+        .unwrap();
         ws.send(Message::Text("\x01110;30".into())).await.unwrap();
         let expected = "winmng-tiếng Việt-đường dẫn-😀";
         #[cfg(unix)]
@@ -1300,24 +1326,49 @@ mod integration_tests {
                 .collect::<String>()
         );
         #[cfg(not(unix))]
-        let command = format!("echo {expected}\r");
+        let command = format!(
+            "chcp 65001 >nul\recho {expected}>winmng-unicode-test.txt\rtype winmng-unicode-test.txt\r"
+        );
         // On Unix the expected text is absent from the echoed command. A match
         // therefore verifies decoded PTY output rather than just local echo.
+        // Windows additionally verifies the UTF-8 file written by CMD and its
+        // output from `type`, after the one occurrence in the echoed input.
         ws.send(Message::Text(command.into())).await.unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
             let mut buffer = String::new();
+            #[cfg(windows)]
+            let mut cursor_reports = 0;
+            let required_matches = if cfg!(windows) { 2 } else { 1 };
             while let Some(Ok(msg)) = ws.next().await {
                 if let Message::Text(s) = msg {
                     buffer.push_str(&s);
-                    if buffer.contains(expected) {
+                    #[cfg(windows)]
+                    {
+                        let queries = buffer.matches("\x1b[6n").count();
+                        for _ in cursor_reports..queries {
+                            ws.send(Message::Text("\x1b[1;1R".into())).await.unwrap();
+                        }
+                        cursor_reports = queries;
+                    }
+                    if buffer.matches(expected).count() >= required_matches {
                         break;
                     }
                 }
             }
-            assert!(buffer.contains(expected), "terminal output: {buffer}");
+            assert!(
+                buffer.matches(expected).count() >= required_matches,
+                "terminal output: {buffer}"
+            );
         })
         .await
         .unwrap();
+        #[cfg(windows)]
+        assert_eq!(
+            std::fs::read_to_string(root.0.join("winmng-unicode-test.txt"))
+                .unwrap()
+                .trim_end_matches(['\r', '\n']),
+            expected
+        );
         ws.close(None).await.unwrap();
         assert_eq!(
             http.delete(format!("{base}/api/shell/sessions/{id}"))

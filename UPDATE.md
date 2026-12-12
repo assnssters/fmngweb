@@ -2,6 +2,35 @@
 
 Tài liệu này ghi lại yêu cầu của chủ dự án và các thay đổi đã làm để agent tiếp theo có thể tiếp tục mà không phải suy đoán. Chi tiết quy tắc làm việc nằm trong `AGENTS.md`; lệnh chạy nằm trong `README.md`.
 
+## Hoàn thiện build và vòng đời tiến trình Windows — 2026-12-12
+
+- `build-windows.ps1`: dùng SHA-256 và giải nén ZIP của .NET để Windows
+  PowerShell được gọi từ PowerShell 7 vẫn chuẩn bị compiler được. Đưa
+  compiler portable đã xác minh vào PATH của riêng tiến trình build để Rust
+  tìm `dlltool.exe`; kiểm tra cả công cụ này khi dùng cache. Không đổi PATH
+  hệ thống, phiên bản hoặc checksum compiler đã ghim.
+- `src/windows_agent.rs`, `src/common/`: tạo LocalSystem replacement ở trạng
+  thái suspended, gắn Windows Job rồi resume; đóng launcher dọn server và
+  tiến trình con. Lỗi gắn Job dọn child rồi fallback có log. CMD ngắn đã thoát
+  trước khi gắn Job vẫn được thu output/status; COMSPEC rỗng dùng `cmd.exe`.
+- `src/features/modules/backend.rs`: giữ Job riêng cho mỗi action/module,
+  dọn cây tiến trình khi stop/drop hoặc parent đã thoát; bỏ taskkill theo PID.
+  Kiểm tra giới hạn và trạng thái shutdown trước khi spawn background.
+- `src/features/files/backend.rs`: chặn tên thiết bị DOS, alias có dấu
+  chấm/khoảng trắng cuối và ADS trong tên mới hoặc entry archive Windows;
+  giữ tên UTF-8, dấu nháy và đường dẫn Unix. Remote Windows thêm EXTENDEDKEY
+  cho phím điều hướng và nhả touch tại tọa độ lần inject cuối.
+- `tests/windows_smoke.cjs`, workflow: thêm kiểm tra Windows thật cho binary
+  độc lập ở đường dẫn tiếng Việt, file CRUD/download/range, CMD/ConPTY,
+  Unicode, resize, ownership, dọn descendant và đóng launcher. Hai target
+  MSVC chạy Rust unit test; GNU kiểm tra build chỉ có Rust và compiler tải
+  tự động. Giữ bốn artifact musl/MSVC chỉ chứa binary và CRT tĩnh.
+- Fixture Rust trả ConPTY cursor-position query, kiểm tra CMD ghi file UTF-8
+  thật và chấp nhận CRLF của checkout Windows. Relay nhận request streaming
+  đến trước hello_ack vẫn trả header lặp đầy đủ, giữ các Set-Cookie.
+- Kiểm chứng cục bộ và kết quả CI cuối được bổ sung sau lượt xác minh tích
+  hợp. Mọi smoke dùng dữ liệu tạm; không thay đổi dữ liệu thật.
+
 ## Ổ Linux, dialog lỗi file và Windows tự chuẩn bị build — 2026-12-12
 
 - `src/features/files/backend.rs`: chỉ hiện mount là thư mục có quyền đọc
