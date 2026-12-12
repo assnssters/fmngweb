@@ -28,6 +28,7 @@ const sandbox = vm.createContext({
 vm.runInContext(section('    function createDesktopInputBridge(', '    const desktopInput ='), sandbox);
 vm.runInContext(section('    function createDesktopFrameRenderer(', '    const AUDIO_SR ='), sandbox);
 vm.runInContext(section('    function getMonitorIdx()', '    function getCoords('), sandbox);
+vm.runInContext('remoteInputEnabled = true', sandbox);
 function flushTimers() { while (timers.length) timers.shift()(); }
 class Input {
     value = '';

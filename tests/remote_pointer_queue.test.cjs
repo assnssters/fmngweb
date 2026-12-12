@@ -33,6 +33,7 @@ function queue() {
         }
     });
     vm.runInContext(html.slice(start, end), sandbox);
+    vm.runInContext('remoteInputEnabled = true', sandbox);
     return {
         sent,
         socketSent,

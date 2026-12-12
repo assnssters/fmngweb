@@ -334,7 +334,8 @@ window.WinMNGSettings?.registerTranslations({
         pointer-events: none;
     }
 
-    #remote-cursor.view-only { width: 12px !important; height: 16px !important; }
+    #remote-cursor { width: 17px; height: 23px; }
+    #remote-cursor.view-only { width: 12px; height: 16px; }
     #remote-cursor.view-only::after {
         content: '';
         position: absolute;
@@ -898,13 +899,15 @@ window.WinMNGSettings?.registerTranslations({
         toggle.disabled = true;
         // Disabling takes effect before the network round trip. Enabling waits
         // for confirmation so a failed save cannot permit remote input.
-        if (toggle.checked) setRemoteInputEnabled(false);
+        const released = toggle.checked ? setRemoteInputEnabled(false) : Promise.resolve();
         try {
+            await released;
             const value = await saveRemoteControls();
             applyRemoteControls(value);
             await startWebSocketRDP(getCurrentCfg());
         } catch (error) {
             applyRemoteControls(remoteControls);
+            await startWebSocketRDP(getCurrentCfg());
             throw error;
         } finally { toggle.disabled = false; }
     }
@@ -1144,9 +1147,9 @@ window.WinMNGSettings?.registerTranslations({
                 try { message = JSON.parse(ev.data); } catch (_) { renderer.push(ev.data); return; }
                 if (message.type === 'capabilities') {
                     acknowledgeFrames = message.frame_ack === true;
-                    if (message.input_ws_path === '/ws/rdp/input') {
+                    if (remoteInputEnabled && message.input_ws_path === '/ws/rdp/input') {
                         if (!stopDesktopControl) stopDesktopControl = createDesktopControlSocket(cfg, () => switchToken === rdpSwitchToken && rdpRunning);
-                    } else if (message.input_ws === true && message.input_ack === true) configureDesktopInputSocket(connection, cfg);
+                    } else if (remoteInputEnabled && message.input_ws === true && message.input_ack === true) configureDesktopInputSocket(connection, cfg);
                     return;
                 }
                 if (message.type === 'input_ack') { acknowledgeDesktopInput(message); return; }
@@ -1420,12 +1423,37 @@ window.WinMNGSettings?.registerTranslations({
     let lastX = 0, lastY = 0, lastMoveTime = 0;
     function getMonitorIdx() { return getCurrentCfg().monitor; }
     let remoteInputEnabled = false, desktopInputGeneration = 0;
+    const desktopHttpButtons = new Map();
+    function releaseDesktopHttpButtons() {
+        if (!desktopHttpButtons.size) return Promise.resolve();
+        const releases = [...desktopHttpButtons.values()];
+        desktopHttpButtons.clear();
+        // HTTP has no disconnect cleanup. Finish any press already in flight,
+        // then release it before persisting allow_input:false. Never replay
+        // ordinary queued input during this cleanup.
+        const release = async () => {
+            for (const press of releases) {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 6000);
+                try {
+                    await fetch('/api/monitor/action', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ ...press, action: 'mouseup' }), signal: controller.signal
+                    });
+                } catch (_) {} finally { clearTimeout(timer); }
+            }
+        };
+        desktopHttpPending++;
+        desktopHttpRequest = desktopHttpRequest.then(release, release).finally(() => { desktopHttpPending--; });
+        return desktopHttpRequest;
+    }
     function setRemoteInputEnabled(enabled) {
         const changed = remoteInputEnabled !== enabled;
         remoteInputEnabled = enabled;
         remoteCursor.classList.toggle('view-only', !enabled);
         interactionLayer.style.cursor = enabled ? 'default' : 'none';
         if (changed) {
+            desktopTouch.cancel();
             stopRemoteKeyRepeat();
             resetRemoteModifiers();
             desktopInput.reset();
@@ -1434,7 +1462,6 @@ window.WinMNGSettings?.registerTranslations({
             desktopInputGeneration++;
             cancelNativeMove();
             pointerQueue.length = 0;
-            desktopTouch.cancel();
             releaseNativePointer();
             pointerButtons.clear();
             remoteKeyboard.close();
@@ -1446,6 +1473,7 @@ window.WinMNGSettings?.registerTranslations({
             if (socket) { try { socket.close(); } catch (_) {} }
         }
         if (changed) startClipS2C(true);
+        return !enabled && changed ? releaseDesktopHttpButtons() : Promise.resolve();
     }
     let desktopInputSocket = null, desktopSocketTarget = null, nextDesktopInputId = 0;
     const desktopInputAcks = new Map();
@@ -1519,12 +1547,17 @@ window.WinMNGSettings?.registerTranslations({
             if (!remoteInputEnabled || generation !== desktopInputGeneration) { onSend(); return; }
             const payload = typeof source === 'function' ? source() : source;
             onSend();
+            const buttonKey = JSON.stringify([payload.monitor, payload.session_id ?? null, payload.button || 'left']);
+            if (payload.action === 'mousedown') desktopHttpButtons.set(buttonKey, payload);
             const controller = typeof AbortController === 'function' ? new AbortController() : null;
             const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
             return fetch('/api/monitor/action', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
                 ...(controller ? { signal: controller.signal } : {})
-            }).catch(() => {}).finally(() => { if (timer !== null) clearTimeout(timer); });
+            }).catch(() => {}).finally(() => {
+                if (timer !== null) clearTimeout(timer);
+                if (payload.action === 'mouseup') desktopHttpButtons.delete(buttonKey);
+            });
         };
         // Both producers share HTTP ordering, including unsent events resumed
         // together after a socket loss. Never run fallback requests in parallel.
@@ -1633,7 +1666,9 @@ window.WinMNGSettings?.registerTranslations({
         remoteCursor.style.visibility = remoteInputEnabled ? 'hidden' : 'visible';
         return coords;
     }
-    img.addEventListener('pointerleave', () => { remoteCursor.style.visibility = 'hidden'; });
+    img.addEventListener('pointerleave', event => {
+        if (event.pointerType !== 'touch') remoteCursor.style.visibility = 'hidden';
+    });
     function syncNativeButtons(event) {
         // Pointer Events reports chorded presses/releases as pointermove, not
         // another pointerdown/up. Reconcile the mask to retain every button.
@@ -1649,7 +1684,7 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     img.addEventListener('pointerdown', e => {
-        if (!e.isPrimary || e.pointerType === 'touch' || ![0, 1, 2].includes(e.button)) return;
+        if (!remoteInputEnabled || !e.isPrimary || e.pointerType === 'touch' || ![0, 1, 2].includes(e.button)) return;
         if (nativePointerId !== null && nativePointerId !== e.pointerId) return;
         flushNativeMove();
         e.preventDefault(); img.setPointerCapture(e.pointerId);
@@ -1866,7 +1901,7 @@ window.WinMNGSettings?.registerTranslations({
     const remoteCursor = document.createElement('span');
     remoteCursor.id = 'remote-cursor';
     remoteCursor.setAttribute('aria-hidden', 'true');
-    remoteCursor.style.cssText = 'position:absolute;left:50%;top:50%;width:17px;height:23px;z-index:20;pointer-events:none;visibility:hidden;transform:translate(-1px,-1px);filter:drop-shadow(1px 1px 2px #000) drop-shadow(-1px -1px 1px #000);';
+    remoteCursor.style.cssText = 'position:absolute;left:50%;top:50%;z-index:20;pointer-events:none;visibility:hidden;transform:translate(-1px,-1px);filter:drop-shadow(1px 1px 2px #000) drop-shadow(-1px -1px 1px #000);';
     const cursorArrow = document.createElement('span');
     cursorArrow.style.cssText = 'display:block;width:100%;height:100%;background:#fff;clip-path:polygon(0 0,0 82%,24% 63%,46% 100%,62% 91%,40% 56%,76% 56%);';
     remoteCursor.appendChild(cursorArrow);

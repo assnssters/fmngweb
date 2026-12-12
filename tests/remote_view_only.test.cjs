@@ -1,0 +1,268 @@
+require('./source_paths.cjs').withSourceTemplates(['monitor.html'], () => {
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const test = require('node:test');
+const { sourcePath } = require('./source_paths.cjs');
+const html = fs.readFileSync(sourcePath('monitor.html'), 'utf8');
+const tick = async () => { for (let i = 0; i < 128; i++) await Promise.resolve(); };
+function section(start, end) {
+    const from = html.indexOf(start), to = html.indexOf(end, from);
+    assert.ok(from >= 0 && to > from, 'shipped client section exists: ' + start);
+    return html.slice(from, to);
+}
+function fixture() {
+    const fields = new Map(), sent = [], requests = [], saves = [], timers = new Map();
+    let nextTimer = 0, closed = 0, restarts = 0;
+    function element(id) {
+        if (!fields.has(id)) {
+            const classes = new Set();
+            fields.set(id, {
+                checked: false, disabled: false, value: '', textContent: '', style: {},
+                classList: { toggle(name, value) { value ? classes.add(name) : classes.delete(name); }, contains: name => classes.has(name) },
+                setAttribute(name, value) { this[name] = String(value); },
+                removeAttribute(name) { delete this[name]; },
+                blur() {}, querySelectorAll() { return []; }
+            });
+        }
+        return fields.get(id);
+    }
+    element('setting-fps').value = '25';
+    element('setting-quality').value = '70';
+    element('setting-scale').value = '70';
+    const sandbox = vm.createContext({
+        AbortController, document: { getElementById: element }, window: {},
+        remoteControls: { backend: 'auto', allow_input: false, fps: 25, quality: 70, scale: 0.7 },
+        remoteSave: Promise.resolve(), remoteControlsRevision: 0, remoteText: key => key,
+        remoteCursor: element('remote-cursor'), interactionLayer: element('interaction-layer'),
+        remoteKeybar: { querySelectorAll: () => [] }, hiddenInput: { value: '', blur() {} },
+        nativeButtons: new Map(), nativePointerId: null,
+        img: { hasPointerCapture: () => false },
+        desktopTouch: { cancel() {} }, desktopInput: { reset() {}, resetModifiers() {} },
+        remoteKeyboard: { close() {} }, clipboardSync: { refresh() {} },
+        stopRemoteKeyRepeat() {}, resetRemoteModifiers() {}, releaseNativePointer() {}, startClipS2C() {},
+        stopDesktopControl() { closed++; }, stopDesktopRenderer: null, wsConn: null,
+        getCurrentCfg: () => ({ monitor: 2, session_id: 7 }),
+        async startWebSocketRDP() { restarts++; },
+        remoteJson(url, options = {}) {
+            assert.equal(url, '/api/rdp/settings');
+            assert.equal(options.method, 'PUT');
+            const patch = JSON.parse(options.body);
+            return new Promise((resolve, reject) => saves.push({ patch, resolve, reject }));
+        },
+        setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; },
+        clearTimeout(id) { timers.delete(id); },
+        fetch(url, options) {
+            assert.equal(url, '/api/monitor/action');
+            sent.push(JSON.parse(options.body));
+            return new Promise(resolve => requests.push(resolve));
+        }
+    });
+    vm.runInContext(section('    function getMonitorIdx()', '    function getCoords('), sandbox);
+    vm.runInContext(section('    function applyRemoteControls(', '    let desktopCodecInfos ='), sandbox);
+    return {
+        sandbox, element, saves, sent, requests,
+        state: () => JSON.parse(vm.runInContext('JSON.stringify({ enabled: remoteInputEnabled, generation: desktopInputGeneration, pointerQueue: pointerQueue.length, held: pointerButtons.size, keyboardPending, keyboardPendingBytes })', sandbox)),
+        enable(value) { return sandbox.setRemoteInputEnabled(value); },
+        apply(value) { sandbox.applyRemoteControls(value); },
+        toggle(checked) { element('setting-view-only').checked = checked; return sandbox.toggleRemoteViewOnly(); },
+        send: (...args) => sandbox.sendAction(...args),
+        transport: (...args) => sandbox.sendDesktopAction(...args),
+        closed: () => closed, restarts: () => restarts,
+        connect() {
+            const socket = { readyState: 1, wire: [], send(packet) { this.wire.push(JSON.parse(packet)); }, close() { this.readyState = 3; } };
+            sandbox.configureDesktopInputSocket(socket, sandbox.getCurrentCfg());
+            return socket;
+        },
+        async finishHttp() { requests.shift()?.({ ok: true }); await tick(); }
+    };
+}
+
+test('View only restores the inverse of existing allow_input settings without rewriting preferences', () => {
+    const f = fixture();
+    f.apply({ allow_input: false });
+    assert.equal(f.element('setting-view-only').checked, true);
+    assert.equal(f.state().enabled, false);
+    f.apply({ allow_input: true });
+    assert.equal(f.element('setting-view-only').checked, false);
+    assert.equal(f.state().enabled, true);
+    assert.equal(f.saves.length, 0, 'reading old settings never writes config');
+});
+
+test('View only blocks keyboard, pointer and direct transport before any server response', async () => {
+    const f = fixture();
+    for (const [action, fields] of [['text', { text: 'Tiếng Việt 🎉' }], ['key', { key: 'Enter' }], ['click', {}], ['mousemove', {}], ['scroll', { delta: 120 }]])
+        await f.send(action, fields);
+    await f.transport({ action: 'text', monitor: 2, session_id: 7, text: 'direct' });
+    await tick();
+    assert.deepEqual(f.sent, []);
+    assert.equal(f.state().keyboardPending, 0);
+    assert.equal(f.state().pointerQueue, 0);
+});
+
+test('turning View only on immediately gates input and saves allow_input false', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    const toggled = f.toggle(true); await tick();
+    assert.equal(f.state().enabled, false, 'the save round trip cannot leave control enabled');
+    assert.equal(f.element('setting-view-only').disabled, true);
+    assert.equal(f.saves.length, 1);
+    assert.equal(f.saves[0].patch.allow_input, false);
+    await f.send('text', { text: 'must not reach host' });
+    assert.equal(f.sent.length, 0);
+    f.saves.shift().resolve({ allow_input: false });
+    await toggled;
+    assert.equal(f.element('setting-view-only').disabled, false);
+    assert.equal(f.element('setting-view-only').checked, true);
+    assert.equal(f.state().enabled, false);
+});
+
+test('turning View only off waits for save success before accepting input', async () => {
+    const f = fixture(); f.apply({ allow_input: false });
+    const toggled = f.toggle(false); await tick();
+    assert.equal(f.state().enabled, false);
+    assert.equal(f.saves[0].patch.allow_input, true);
+    await f.send('key', { key: 'Enter' });
+    assert.equal(f.sent.length, 0);
+    f.saves.shift().resolve({ allow_input: true }); await toggled;
+    assert.equal(f.state().enabled, true);
+    assert.equal(f.element('setting-view-only').checked, false);
+    const fresh = f.send('text', { text: 'Việt 👩🏽‍💻' }); await tick();
+    assert.equal(f.sent[0].text, 'Việt 👩🏽‍💻');
+    await f.finishHttp(); await fresh;
+});
+
+test('failed View only save restores the last server setting and leaves an actionable error', async () => {
+    for (const allowed of [false, true]) {
+        const f = fixture(); f.apply({ allow_input: allowed });
+        const toggled = Promise.resolve(f.toggle(allowed)).catch(() => {});
+        await tick(); f.saves.shift().reject(new Error('Unable to save settings')); await toggled;
+        assert.equal(f.element('setting-view-only').disabled, false);
+        assert.equal(f.element('setting-view-only').checked, !allowed);
+        assert.equal(f.state().enabled, allowed);
+        assert.match(f.element('rdp-settings-status').textContent, /Unable to save settings/);
+    }
+});
+
+test('an older settings load cannot undo a newer View only choice', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    let resolveLoad;
+    f.sandbox.window.WinMNGSettings = { loadRemoteDesktop: () => new Promise(resolve => { resolveLoad = resolve; }) };
+    const loading = f.sandbox.loadRemoteControls();
+    const toggled = f.toggle(true); await tick();
+    f.saves.shift().resolve({ allow_input: false }); await toggled;
+    resolveLoad({ allow_input: true }); await loading;
+    assert.equal(f.state().enabled, false);
+    assert.equal(f.element('setting-view-only').checked, true);
+});
+
+test('a settings refresh cannot re-enable input during the View only save', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    const toggled = f.toggle(true); await tick();
+    f.sandbox.window.WinMNGSettings = { loadRemoteDesktop: async () => ({ allow_input: true }) };
+    await f.sandbox.loadRemoteControls();
+    assert.equal(f.state().enabled, false);
+    assert.equal(f.element('setting-view-only').checked, true);
+    f.saves.shift().resolve({ allow_input: false }); await toggled;
+});
+
+test('queued HTTP and Unicode keyboard events cannot replay after View only is toggled off again', async () => {
+    const f = fixture(); f.enable(true);
+    const first = f.transport({ action: 'text', monitor: 2, session_id: 7, text: 'already sent' }); await tick();
+    const queued = f.transport({ action: 'click', monitor: 2, session_id: 7 });
+    const keyboard = f.send('text', { text: 'stale Việt 🎉' });
+    await tick(); assert.equal(f.sent.length, 1);
+    f.enable(false); f.enable(true);
+    await f.finishHttp(); await Promise.all([first, queued, keyboard]); await tick();
+    assert.deepEqual(f.sent.map(value => value.text), ['already sent']);
+    assert.equal(f.state().keyboardPending, 0);
+    assert.equal(f.state().keyboardPendingBytes, 0);
+    const fresh = f.send('text', { text: 'new' }); await tick();
+    assert.equal(f.sent.at(-1).text, 'new');
+    await f.finishHttp(); await fresh;
+});
+
+test('View only discards unsent socket window waiters instead of resuming them through HTTP', async () => {
+    const f = fixture(); f.enable(true); const socket = f.connect();
+    for (let i = 0; i < 8; i++) await f.transport({ action: 'text', monitor: 2, session_id: 7, text: String(i) });
+    assert.equal(socket.wire.length, 8);
+    const waiting = f.transport({ action: 'text', monitor: 2, session_id: 7, text: 'stale' });
+    f.enable(false); f.enable(true);
+    f.sandbox.clearDesktopInputSocket(socket);
+    await waiting; await tick();
+    assert.equal(socket.wire.length, 8);
+    assert.equal(f.sent.length, 0, 'disabled input never falls back to HTTP');
+});
+
+test('View only clears accepted drag state and queued pointer actions', async () => {
+    const f = fixture(); f.enable(true);
+    const press = f.send('mousedown', { x_percent: 0.5, y_percent: 0.5, button: 'left' }); await tick();
+    f.send('mousemove', { x_percent: 0.8, y_percent: 0.5 });
+    f.send('click', { x_percent: 0.8, y_percent: 0.5 }); await tick();
+    assert.equal(f.state().held, 1);
+    const released = f.enable(false);
+    assert.equal(f.state().held, 0);
+    assert.equal(f.state().pointerQueue, 0);
+    assert.ok(f.closed() > 0, 'old control connection closes so the server releases held input');
+    f.enable(true); await f.finishHttp();
+    assert.deepEqual(f.sent.map(value => value.action), ['mousedown', 'mouseup']);
+    assert.deepEqual([f.sent[1].monitor, f.sent[1].session_id, f.sent[1].button], [2, 7, 'left']);
+    await f.finishHttp(); await Promise.all([press, released]); await tick();
+    assert.deepEqual(f.sent.map(value => value.action), ['mousedown', 'mouseup']);
+});
+
+test('View only sends exactly one cleanup release when an unsent mouseup was already queued', async () => {
+    const f = fixture(); f.enable(true);
+    const press = f.send('mousedown', { button: 'right', x_percent: 0.3, y_percent: 0.4 }); await tick();
+    f.send('mousemove', { button: 'right', x_percent: 0.7, y_percent: 0.4 });
+    f.send('mouseup', { button: 'right', x_percent: 0.7, y_percent: 0.4 });
+    const released = f.enable(false);
+    await f.finishHttp();
+    assert.deepEqual(f.sent.map(value => value.action), ['mousedown', 'mouseup']);
+    assert.equal(f.sent[1].button, 'right');
+    await f.finishHttp(); await Promise.all([press, released]); await tick();
+    assert.equal(f.sent.length, 2, 'queued ordinary release was cancelled and cleanup released only once');
+});
+
+test('View only permission save waits for HTTP drag cleanup while all normal input is gated', async () => {
+    const f = fixture(); f.apply({ allow_input: true });
+    const press = f.send('mousedown', { button: 'left', x_percent: 0.3, y_percent: 0.4 }); await tick();
+    const toggled = f.toggle(true); await tick();
+    assert.equal(f.state().enabled, false);
+    assert.equal(f.element('setting-view-only').disabled, true);
+    assert.equal(f.saves.length, 0, 'server must still allow the cleanup mouseup');
+    await f.finishHttp();
+    assert.deepEqual(f.sent.map(value => value.action), ['mousedown', 'mouseup']);
+    assert.equal(f.saves.length, 0, 'persisting disabled input waits for cleanup response');
+    await f.send('click', {}); await f.send('text', { text: 'must not run' });
+    await f.finishHttp(); await press;
+    assert.equal(f.saves.length, 1);
+    assert.equal(f.saves[0].patch.allow_input, false);
+    f.saves.shift().resolve({ allow_input: false }); await toggled;
+    assert.deepEqual(f.sent.map(value => value.action), ['mousedown', 'mouseup']);
+});
+
+test('resetting the IME after a mode change cancels composed commits and starts a fresh text context', () => {
+    const timers = new Map(), sent = [];
+    let nextTimer = 0;
+    const sandbox = vm.createContext({
+        setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; },
+        clearTimeout(id) { timers.delete(id); }
+    });
+    vm.runInContext(section('    function createDesktopInputBridge(', '    const desktopInput ='), sandbox);
+    const input = {
+        value: '', listeners: {},
+        addEventListener(type, handler) { this.listeners[type] = handler; },
+        fire(type, fields = {}) { this.listeners[type]?.({ preventDefault() {}, ...fields }); }
+    };
+    const bridge = sandbox.createDesktopInputBridge(input, (action, fields) => sent.push({ action, ...fields }));
+    input.fire('compositionstart'); input.value = 'Việt';
+    input.fire('compositionend');
+    assert.equal(timers.size, 1, 'composition scheduled its delayed commit');
+    bridge.reset();
+    assert.equal(timers.size, 0, 'stale composed text cannot commit after re-enabling');
+    assert.equal(input.value, '');
+    input.value = 'new 🎉'; input.fire('input', { inputType: 'insertText' });
+    assert.deepEqual(sent.map(value => value.text), ['new 🎉']);
+    assert.equal(sent.some(value => value.action === 'key'), false, 'new text has no backspaces from the old context');
+});
+});
