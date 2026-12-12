@@ -1155,3 +1155,45 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   URL HTTP/localhost cũng blank. Suite picker dùng trang file với toàn bộ
   client nhúng và bridge tới API thật; chưa xác minh HTTP browser cookie/
   tải CSS native trên host, Android vật lý, runtime Windows/ARM64 hoặc CI.
+
+## Worker: giảm trễ ảnh Remote sau ACK chậm — 2026-12-13
+
+- Chỉ xử lý dòng đầu bắt đầu bằng "- " trong UTODO.md: fix lag remote
+  desktop. Giữ nguyên từng byte UTODO để reviewer xử lý; không nhận việc sau.
+- Tái hiện trên release cũ bằng Xvfb/Xlib thật: giữ ACK một giây, đổi
+  desktop xanh sang đỏ, ảnh H.264 tiếp theo vẫn xanh (RGB 1,255,1). Parser
+  Annex-B cũ cần AUD của ảnh sau, giữ ảnh đã mã hóa cũ qua cả vòng ACK.
+- src/features/monitor/remote_codec.rs: FFmpeg xuất H.264/H.265 qua AVI trong
+  pipe nội bộ, lấy packet theo độ dài chính xác; giữ Annex-B/keyframe/profile
+  cho browser, AV1 giữ IVF. Parser giới hạn video 24 MiB/metadata 64 KiB,
+  xử lý header/packet phân mảnh, padding lẻ, JUNK/index và RIFF/AVIX. Không
+  suy đoán ranh giới bằng khoảng nghỉ hoặc kích thước read; không thêm dependency.
+- backend.rs và Encoder giữ tối đa một ảnh đầu vào đang chờ output, chờ
+  có giới hạn ba giây để lấy output ngay trong cùng capture tick. Không nạp
+  ảnh tương lai vào encoder; native capture tiếp tục được drain khi chờ ACK,
+  delta/reference frame giữ đúng thứ tự. Route/giao thức/client không đổi.
+- tests/native_remote_smoke.cjs thêm hai lần giữ ACK một giây cho từng
+  libx264/libx265/libaom-av1, đổi màu và kiểm ảnh đầu tiên sau ACK, timestamp
+  mới và giải mã cùng đầy đủ reference frame bằng FFmpeg độc lập. Test cũ
+  thất bại trước sửa, đạt sau sửa. Rust test kiểm single-submit/output với
+  mọi preset CPU được quảng bá, timeout khi encoder nhận input không xuất
+  ảnh và giải phóng process. README ghi hành vi video mới.
+- Kiểm chứng cuối cục bộ: fmt, Clippy -D warnings, 147 Rust test tuần tự
+  và 217 Node test đạt. GNU/musl release đều build và standalone đạt. GNU
+  native X11 trực tiếp + outbound relay, musl native qua relay đạt toàn bộ
+  input/Unicode/clipboard, hai browser, disconnect release, video TCP nghẽn
+  hơn sáu giây và phục hồi cùng socket. Ba codec đều gửi ảnh mới sau ACK;
+  thời gian phục hồi đo được 50–356 ms ở FPS 10, gồm capture/encode.
+- Chromium thật trên payload native đạt H.264/AV1 với GNU trực tiếp và
+  musl qua relay; trình duyệt host không hỗ trợ H.265, FFmpeg độc lập đã
+  giải mã H.265. GNU live resize 64→65 JPEG→64 H.264/keyframe mới đạt.
+- Bản musl static PIE stripped 10.820.104 byte, không INTERP/NEEDED, chép
+  ra ./winmng ngoài Git. Restart preview cùng root tạm tại
+  http://127.0.0.1:8767, PID 1255626; login/style/settings/picker HTTP200,
+  hash process khớp release và ./winmng; config tạm không đổi, không dùng
+  dữ liệu thật. Checkpoint: 237c3cf, 1bce570, 155de0e.
+- Giới hạn: giữ flow một frame chờ ACK để tránh backlog nên FPS trên WAN
+  vẫn phụ thuộc RTT; bản sửa loại bỏ ảnh cũ bị giữ trong encoder. Chưa chạy
+  hardware encoder, rollover AVI rất dài, Android vật lý, runtime Windows/
+  ARM64 hoặc hosted CI. Không chạy lại general HTTP browser navigation vốn
+  timeout trên host; WebCodecs smoke dùng trang file bảo mật với client nhúng.

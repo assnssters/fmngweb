@@ -184,6 +184,10 @@ Danh sách dựa trên encoder được biên dịch trong FFmpeg; GPU còn cầ
 phần cứng/driver và quyền truy cập. Lỗi khởi tạo/mã hóa/giải mã tự chuyển
 về JPEG và hiển thị lý do. Encoder/preset lưu riêng trong trình duyệt,
 không đổi cấu hình host. WebCodecs thường cần HTTPS hoặc localhost.
+Video chỉ giữ một ảnh đang mã hóa/chờ xác nhận; khi trình duyệt hoặc relay
+chậm, ảnh kế tiếp lấy từ desktop hiện tại. H.264/H.265 dùng packet AVI có
+độ dài rõ ràng trong pipe FFmpeg để không giữ ảnh cũ chờ lần capture sau;
+giao thức trình duyệt vẫn nhận từng ảnh Annex-B như trước.
 Linux tự dò Wayland,
 X11 rồi GPU/DRM; không tạo desktop ảo. Cần quyền truy cập desktop/display:
 X11 cần FFmpeg có `x11grab`, `DISPLAY`/Xauthority và XTEST; Wayland tùy
