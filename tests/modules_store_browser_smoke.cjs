@@ -22,7 +22,8 @@ async function stop(child) {
 async function main() {
     assert.ok(process.argv[2], 'provide the freshly built release binary');
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-store-browser-'));
-    let server, repository, chrome, socket;
+    const throughRelay = process.argv.includes('--relay');
+    let server, repository, relay, chrome, socket;
     try {
         const root = path.join(temporary, 'data'), repo = path.join(temporary, 'repository');
         await fs.mkdir(root); await fs.mkdir(repo);
@@ -38,15 +39,30 @@ async function main() {
         const setup = spawn(binary, ['--root', root, '--setpass', password], { cwd: temporary, stdio: 'pipe' });
         let setupErrors = ''; setup.stderr.on('data', bytes => { setupErrors += bytes; });
         assert.equal((await once(setup, 'exit'))[0], 0, setupErrors);
-        server = spawn(binary, ['--root', root], { cwd: temporary, stdio: 'pipe' });
+        let relayBase = '';
+        if (throughRelay) {
+            relay = spawn(binary, ['--root', path.join(temporary, 'relay'), '--relay', '--host', '127.0.0.1', '--port', '0'], { cwd: temporary, stdio: 'pipe' });
+            let relayLogs = ''; relay.stdout.on('data', bytes => { relayLogs += bytes; }); relay.stderr.on('data', bytes => { relayLogs += bytes; });
+            await until(() => /listening on (http:\/\/[^\s]+)/.test(relayLogs), 'relay server');
+            relayBase = relayLogs.match(/listening on (http:\/\/[^\s]+)/)[1];
+        }
+        server = spawn(binary, ['--root', root, ...(throughRelay ? ['--outbound-only', '--server', relayBase] : [])], { cwd: temporary, stdio: 'pipe' });
         let serverLogs = ''; server.stdout.on('data', bytes => { serverLogs += bytes; }); server.stderr.on('data', bytes => { serverLogs += bytes; });
-        await until(() => /listening on (http:\/\/[^\s]+)/.test(serverLogs), 'release server');
-        const base = serverLogs.match(/listening on (http:\/\/[^\s]+)/)[1];
+        let base, routePrefix = '';
+        if (throughRelay) {
+            let client;
+            await until(async () => { client = (await (await fetch(relayBase + '/api/clients')).json()).clients.find(value => value.online); return !!client; }, 'outbound-only manager online');
+            routePrefix = '/winmng/' + client.id + '/web'; base = relayBase + routePrefix;
+        } else {
+            await until(() => /listening on (http:\/\/[^\s]+)/.test(serverLogs), 'release server');
+            base = serverLogs.match(/listening on (http:\/\/[^\s]+)/)[1];
+        }
         const login = await fetch(base + '/login', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ password }) });
         assert.ok([302, 303].includes(login.status));
         const cookie = login.headers.get('set-cookie').split(';')[0];
         async function request(url, options = {}) {
-            const response = await fetch(base + url, { ...options, headers: { ...options.headers, cookie } });
+            const target = throughRelay && url.startsWith(routePrefix + '/') ? relayBase + url : base + url;
+            const response = await fetch(target, { ...options, headers: { ...options.headers, cookie } });
             return { status: response.status, body: await response.text() };
         }
         let html = (await request('/module_store')).body;
@@ -165,8 +181,12 @@ async function main() {
         assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".drawer-links a[data-section]"),node=>node.dataset.section)'), builtins, 'uninstall preserves all default tabs');
         assert.equal(await evaluate('__confirmations.length'), 1);
         assert.deepEqual(errors, [], 'complete store and drawer have no browser exceptions');
+        if (throughRelay) {
+            assert.ok((await evaluate('__fetchLog.filter(item=>item.url.includes("/api/modules/"))')).every(item => item.url.startsWith(routePrefix + '/')), 'relay bootstrap scopes store/drawer API URLs');
+            assert.ok(await evaluate('new URL(document.querySelector("#drawer-module-links a").href,location.href).pathname.startsWith(' + JSON.stringify(routePrefix + '/app_modules/') + ')'), 'dynamic module href keeps the relay client prefix');
+        }
         assert.ok(repoLogs.includes('GET /index.json') && repoLogs.includes('GET /1.0.0.json') && repoLogs.includes('GET /2.0.0.json'), 'Python static repo served catalog and both versions');
-        console.log('Module Store release Chromium passed: URL catalog, safe Unicode, version install/update retaining data, dynamic drawer/uninstall/reorder, desktop/touch resize, and preserved built-in tabs.');
-    } finally { socket?.close(); await stop(chrome); await stop(server); await stop(repository); await fs.rm(temporary, { recursive: true, force: true }); }
+        console.log('Module Store release Chromium passed (' + (throughRelay ? 'outbound relay' : 'direct') + '): URL catalog, safe Unicode, version install/update retaining data, dynamic drawer/uninstall/reorder, desktop/touch resize, and preserved built-in tabs.');
+    } finally { socket?.close(); await stop(chrome); await stop(server); await stop(relay); await stop(repository); await fs.rm(temporary, { recursive: true, force: true }); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
