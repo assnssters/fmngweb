@@ -115,6 +115,7 @@ async function main() {
         assert.equal(await evaluate('document.querySelectorAll("#module-store-list img").length'), 0, 'catalog labels never create HTML');
         await version('1.0.0'); await click('#module-store-list [data-store-action=install]');
         await settled('document.querySelector(' + JSON.stringify(row) + ')?.textContent.includes("1.0.0")', 'installed module becomes drawer tab');
+        await settled('!document.querySelector("#module-store-list [data-store-action=version]").disabled', 'store install finishes refreshing');
         const manifestPath = path.join(root, 'modules', id, 'manifest.json');
         assert.equal(JSON.parse(await fs.readFile(manifestPath, 'utf8')).version, '1.0.0');
         const retained = '{"message":"Cấu hình giữ nguyên 😀"}';
@@ -122,6 +123,7 @@ async function main() {
         await fs.mkdir(path.join(root, 'modules', id, 'data')); await fs.writeFile(path.join(root, 'modules', id, 'data', 'giữ.txt'), 'dữ liệu riêng');
         await version('2.0.0'); await click('#module-store-list [data-store-action=install]');
         await settled('document.querySelector(' + JSON.stringify(row) + ')?.textContent.includes("2.0.0")', 'version update refreshes drawer');
+        await settled('!document.querySelector("#module-store-list [data-store-action=version]").disabled', 'store update finishes refreshing');
         assert.equal(JSON.parse(await fs.readFile(manifestPath, 'utf8')).version, '2.0.0');
         assert.equal(await fs.readFile(path.join(root, 'modules', id, 'module_config.json'), 'utf8'), retained);
         assert.equal(await fs.readFile(path.join(root, 'modules', id, 'data', 'giữ.txt'), 'utf8'), 'dữ liệu riêng');
