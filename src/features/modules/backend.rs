@@ -1,4 +1,6 @@
 //! Manifest based native modules, bounded output, streamed uploads and confined files.
+#[path = "store.rs"]
+mod store;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Multipart, Path, Query, State},
@@ -1021,6 +1023,7 @@ async fn read_limited(path: &FsPath, limit: u64, label: &str) -> Result<Vec<u8>>
 
 pub fn router() -> Router<AppState> {
     Router::new()
+        .merge(store::router())
         .route("/api/modules/list", get(list))
         .route("/api/modules/detail", get(detail))
         .route(
