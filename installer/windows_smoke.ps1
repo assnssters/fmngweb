@@ -207,9 +207,12 @@ try {
     }
     throw
 } finally {
-    try {
-        if ($installed) { Invoke-Msi @('/x', ('"' + $activeMsi + '"')) 'cleanup' }
-    } finally {
-        Remove-Item -LiteralPath $temporary -Recurse -Force
+    if ($installed) {
+        try { Invoke-Msi @('/x', ('"' + $activeMsi + '"')) 'cleanup' }
+        catch {
+            Write-Output "Cleanup failed; isolated installation and logs retained at $temporary"
+            throw
+        }
     }
+    Remove-Item -LiteralPath $temporary -Recurse -Force
 }
