@@ -92,6 +92,17 @@ fn release(value: &Value, base: &reqwest::Url, manifest: Option<&Value>) -> Resu
     if version.is_empty() {
         return Err(bad("catalog version cannot be empty"));
     }
+    // A direct manifest is application data, not a catalog descriptor. Fields
+    // such as url/package/sha256 may belong to that application and cannot
+    // redirect the package or describe a hash of their own containing JSON.
+    if let Some(manifest) = manifest {
+        return Ok(Release {
+            version,
+            url: base.clone(),
+            sha256: None,
+            inline: Some(manifest.clone()),
+        });
+    }
     let package = value["url"]
         .as_str()
         .or_else(|| value["package"].as_str())
@@ -102,13 +113,10 @@ fn release(value: &Value, base: &reqwest::Url, manifest: Option<&Value>) -> Resu
                 .map_err(|_| bad("invalid package URL"))?
                 .as_str(),
         )?,
-        None if manifest.is_some() => base.clone(),
         None => return Err(bad("each catalog version requires a package URL")),
     };
-    let inline = manifest.filter(|_| package.is_none()).cloned();
     let sha256 = value
         .get("sha256")
-        .filter(|_| inline.is_none())
         .map(|v| {
             let hash = v.as_str().ok_or_else(|| bad("sha256 must be a string"))?;
             if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -121,7 +129,7 @@ fn release(value: &Value, base: &reqwest::Url, manifest: Option<&Value>) -> Resu
         version,
         url,
         sha256,
-        inline,
+        inline: None,
     })
 }
 fn parse_catalog(source: reqwest::Url, value: Value) -> Result<Catalog> {
@@ -581,6 +589,16 @@ mod tests {
             catalog.modules[0].versions[0].inline.as_ref().unwrap()["html"],
             "<p>Hello</p>"
         );
+    }
+    #[test]
+    fn direct_manifest_application_fields_cannot_redirect_or_hash_the_package() {
+        let manifest = json!({"id":"direct","version":"2.0","url":"file:///application-url","package":{"application":"value"},"sha256":"application-owned-field","html":"<p>Hello</p>"});
+        let source = http_url("https://example.test/manifest.json").unwrap();
+        let catalog = parse_catalog(source.clone(), manifest.clone()).unwrap();
+        let release = &catalog.modules[0].versions[0];
+        assert_eq!(release.url, source);
+        assert_eq!(release.sha256, None);
+        assert_eq!(release.inline.as_ref(), Some(&manifest));
     }
     #[test]
     fn catalogs_reject_duplicate_ids_versions_hashes_and_non_http_packages() {
