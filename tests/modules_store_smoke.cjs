@@ -72,7 +72,8 @@ async function main() {
             fs.writeFile(path.join(repository, 'two.zip'), second),
             fs.writeFile(path.join(repository, 'alien.zip'), zip({ 'manifest.json': JSON.stringify(manifest('3.0.0', 'alien')) })),
             fs.writeFile(path.join(repository, 'manifest.json'), JSON.stringify(manifest('1.0.0', 'direct_module'))),
-            fs.writeFile(path.join(repository, 'broken.json'), '{broken')
+            fs.writeFile(path.join(repository, 'broken.json'), '{broken'),
+            fs.writeFile(path.join(repository, 'oversized.json'), ' '.repeat(1024 * 1024 + 1))
         ]);
         const catalog = { name: 'Kho module tiếng Việt', modules: [{ id, name: title,
             description: 'Repository URL / worker / static-page compatibility', versions: [
@@ -128,9 +129,11 @@ async function main() {
         assert.equal(rootCatalog.modules[0].installed_version, null);
         assert.ok(rootCatalog.modules[0].versions.some(version => version.version === '1.0.0'));
         assert.equal((await browse(repo + 'worker')).modules[0].id, id, 'extensionless worker URL');
+        assert.equal((await browse(repo + 'worker?channel=stable')).modules[0].id, id, 'worker query URL');
         assert.equal((await browse(repo + 'index.json')).modules[0].id, id, 'direct catalog URL');
         await api('/api/modules/store/catalog', { url: 'file:///etc/passwd' }, 400);
         await api('/api/modules/store/catalog', { url: repo + 'broken.json' }, 400);
+        await api('/api/modules/store/catalog', { url: repo + 'oversized.json' }, 400);
         await api('/api/modules/store/install', { url: repo, id, version: '1.0.0' }, 400);
         assert.equal((await install('1.0.0', null)).module_id, id);
         const directory = path.join(data, 'modules', id);
@@ -144,7 +147,15 @@ async function main() {
         await api('/api/modules/action', { id, action_id: 'background' });
         await install('2.0.0', '1.0.0', 409);
         await api('/api/modules/stop', { id });
-        assert.equal((await install('2.0.0', '1.0.0')).module_id, id);
+        const simultaneous = await Promise.all([0, 1].map(async () => {
+            const response = await fetch(base + '/api/modules/store/install', { method: 'POST',
+                headers: { cookie, 'content-type': 'application/json' },
+                body: JSON.stringify({ url: repo, id, version: '2.0.0', expected_version: '1.0.0' }),
+                signal: AbortSignal.timeout(15000) });
+            return { status: response.status, body: await response.json() };
+        }));
+        assert.deepEqual(simultaneous.map(response => response.status).sort(), [200, 409], 'one concurrent updater wins; the other sees a conflict');
+        assert.equal(simultaneous.find(response => response.status === 200).body.module_id, id);
         assert.equal((await api('/api/modules/detail?id=' + id)).manifest.version, '2.0.0');
         assert.equal(await fs.readFile(path.join(directory, 'module_config.json'), 'utf8'), config);
         assert.equal(await fs.readFile(path.join(directory, 'data', 'ghi chú.txt'), 'utf8'), 'Dữ liệu người dùng');
