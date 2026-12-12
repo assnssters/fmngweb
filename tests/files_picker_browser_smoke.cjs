@@ -56,6 +56,13 @@ async function main() {
         const login = await fetch(base + '/login', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ password }) });
         assert.ok([302, 303].includes(login.status));
         const cookie = login.headers.get('set-cookie').split(';')[0];
+        for (const [route, values] of [
+            ['/api/files/pick', { path: files, mode: 'directory' }],
+            ['/api/files/create', { path: files, name: 'unauthenticated.txt', kind: 'file' }]
+        ]) {
+            const response = await fetch(base + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(values) });
+            assert.equal(response.status, 401, 'picker endpoint requires authentication: ' + route);
+        }
         async function request(url, options = {}) {
             const target = throughRelay && url.startsWith('/') && !url.startsWith(routePrefix + '/') ? base + url : new URL(url, base);
             const response = await fetch(target, { ...options, headers: { ...options.headers, cookie } });
@@ -142,6 +149,17 @@ async function main() {
             await settled('!document.getElementById("wm-picker-go").disabled', 'picker load finishes');
         };
         await settled('!!window.WinMNGFiles && !document.getElementById("settings-server-save").disabled', 'complete shipped settings page');
+        for (let index = 0; index < 205; index++) await fs.writeFile(path.join(files, 'page-' + String(index).padStart(3, '0') + '.txt'), 'paging');
+        await start('file');
+        assert.equal(await evaluate('document.getElementById("wm-picker-list").children.length'), 100, 'large directories bound rendered rows');
+        await click('#wm-picker-next');
+        assert.equal(await evaluate('document.getElementById("wm-picker-page").textContent'), '2 / 3');
+        await click('#wm-picker-next'); await choose(path.join(files, 'page-204.txt'));
+        await click('#wm-picker-prev');
+        assert.equal(await evaluate('document.getElementById("wm-picker-selection").textContent'), 'Select: page-204.txt', 'paging preserves selected file');
+        await click('#wm-picker-select'); await settled('__result!=="pending"', 'selection from another page resolves');
+        assert.equal((await evaluate('__result')).path, path.join(files, 'page-204.txt'));
+        for (let index = 0; index < 205; index++) await fs.unlink(path.join(files, 'page-' + String(index).padStart(3, '0') + '.txt'));
         await start('file');
         assert.equal(await evaluate('document.querySelectorAll("#wm-file-picker img").length'), 0, 'hostile filenames are text, never HTML');
         await choose(path.join(files, hostile));
@@ -150,12 +168,16 @@ async function main() {
         await click('#wm-picker-select'); await settled('__result!=="pending"', 'file Select resolves');
         assert.deepEqual(await evaluate('__result'), { path: path.join(files, hostile), name: hostile, isDirectory: false });
         assert.equal(await fs.readFile(path.join(files, hostile), 'utf8'), 'untouched file contents');
-        await start('directory'); await choose(path.join(files, folder));
+        await start('directory');
+        assert.equal(await evaluate('document.querySelector(' + JSON.stringify(row(path.join(files, hostile))) + ').disabled'), true, 'directory mode disables regular file selection');
+        await choose(path.join(files, folder));
         await settled('document.getElementById("wm-picker-path").value===' + JSON.stringify(path.join(files, folder)), 'directory row navigates');
         await click('#wm-picker-select'); await settled('__result!=="pending"', 'directory Select resolves');
         assert.deepEqual(await evaluate('__result'), { path: path.join(files, folder), name: folder, isDirectory: true });
         await start(); await click('#wm-picker-cancel');
         assert.equal(await evaluate('__result'), null, 'Cancel resolves null');
+        await evaluate('window.__abortController=new AbortController();window.__result="pending";WinMNGFiles.pick({path:' + JSON.stringify(files) + ',signal:__abortController.signal}).then(value=>{__result=value});__abortController.abort();true');
+        await settled('__result===null && !document.getElementById("wm-file-picker")', 'caller abort closes picker');
         await start();
         await evaluate('document.getElementById("wm-picker-path").dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true,data:"đ"}));document.getElementById("wm-file-picker").dispatchEvent(new Event("cancel",{cancelable:true}));true');
         assert.equal(await evaluate('__result'), 'pending', 'native dialog cancel preserves active composition');
