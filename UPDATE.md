@@ -1131,3 +1131,27 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   assertion; smoke picker dùng trang file chứa client nhúng đầy đủ và API
   bridge xác thực, mọi API vẫn đi qua binary thật/relay thật. Không khẳng định
   Android vật lý, Windows/ARM64 runtime hoặc hosted CI đã được test.
+
+## Review độc lập: hộp chọn đường dẫn File Manager — 2026-12-13
+
+- Chỉ review tác vụ đầu UTODO về hộp chọn file/thư mục dùng chung, từ
+  diff ccfc2ef..be7aab2; agent thứ hai kiểm tra frontend, IME và backend.
+- Tái hiện lỗi nhãn Select giữ khoảng trắng trong tên đổi mới dù backend
+  đã trim; static/file-picker.js lấy tên từ path trả về. Regression Chromium
+  thất bại trước sửa và đạt sau build release (commit 671c9a4).
+- tests/files_picker_browser_smoke.cjs kiểm thêm phân trang 205 file, giữ
+  selection qua trang, xác thực API mới, mode directory và AbortSignal
+  của caller (361fdfc). Không thấy blocker khác trong phạm vi tác vụ.
+- Kiểm chứng cuối cục bộ: fmt, Clippy -D warnings, 145 Rust test và 217
+  Node test đạt. Build GNU/musl release và standalone đạt; picker Chromium
+  client nhúng + API thật trực tiếp/outbound relay đạt với cả hai binary.
+  Agent kiểm thêm IME tiếng Việt native + Enter không gửi form khi ghép.
+- Binary musl static PIE stripped 10.820.104 byte, không INTERP/NEEDED,
+  chép ra ./winmng ngoài Git. Preview mới PID 1024619 chạy cùng root tạm
+  tại http://127.0.0.1:8767; hash process khớp release, config không đổi,
+  login/asset HTTP200 và API picker chưa xác thực HTTP401. Không dùng
+  dữ liệu thật; chỉ xóa đúng dòng đầu UTODO đã review, không nhận việc sau.
+- General browser smoke vẫn timeout CDP Page.navigate của host; thử initial
+  URL HTTP/localhost cũng blank. Suite picker dùng trang file với toàn bộ
+  client nhúng và bridge tới API thật; chưa xác minh HTTP browser cookie/
+  tải CSS native trên host, Android vật lý, runtime Windows/ARM64 hoặc CI.

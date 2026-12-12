@@ -1,6 +1,5 @@
 
 installẻ là build ở cái riêng tab action 
-- thêm  cho phép file manager  call , lấy path file kiểu có  tab nào cần chọn file , thư mục, call về  file manager,  hiện ra dialog chọn file, trong đó chỉ có vài nút cơ bản : tạo  file, thư mục,  rename, upload, khi ấn vào file, ở dưới nó sẽ lên: select : name file  sau đó ấn nút select để xong chọn path
  nếu folder thì vào folder đó, select , sau đó âns nút select như file
 - fix lag remote desktop
 - xóa app module, thêm store module, cho phép tải module  dạng tab vào winmng, có nút tải và uninstall, làm phân drawer đủ rộng để chứa tab, chia thành 2 phần là tab mặc định ( ko thể xóa ) như terminal, remote, taskmgr và dưới là  phần động á xóa đc . cho phép thêm / fetch url  đa dạng , cho phép cho url repo thẳng vào thanh search của  phần store 

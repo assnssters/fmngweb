@@ -1,69 +1,58 @@
 # REVIEWER status — 2026-12-13
 
-IN PROGRESS: Reviewing only the first "- " task in UTODO.md: reusable
-File Manager server-path selection dialog. UTODO.md remains unchanged
-until final release verification. No next task started or real data changed.
-Baseline reviewer checks: fmt, Clippy, 145 Rust tests, 217 Node tests, GNU
-and musl release builds; GNU direct/relay picker Chromium and standalone
-passed. General browser smoke reproduced host CDP Page.navigate timeout.
-Confirmed and fixed rename label mismatch when backend trims a new name;
-the release Chromium regression failed before the fix as expected. Final
-rebuild, complete picker smoke and preview restart are pending.
+DONE: Reviewed and completed only the first "- " task in UTODO.md:
+reusable File Manager server-path selection dialog. Removed exactly that
+line; all other UTODO bytes are unchanged. No next task started.
 
-Implementation / commits:
-- 5c3b8c8: WinMNGFiles.pick({mode,path}) shared by built-in tabs and
-  same-origin module frames; Promise returns {path,name,isDirectory}
-  only after Select, null on cancel. File rows select; folders open and
-  allow selecting current folder. Basic create file/folder, rename,
-  upload, native path entry/up/drives and 100-row paging.
-- Module file/directory/folder fields expose Browse and save via the
-  existing serialized config flow; README documents the shared API.
-- files/backend.rs adds authenticated create (create_new/create_dir,
-  safe_child, no overwrite) and pick (metadata/type/path revalidation,
-  no recursive folder-size scan). Three Rust regressions added.
-- c9a83b9: independent review fixed mutation-refresh overlap and stale
-  rename target; cancel aborts requests, late responses stay inert.
-  Native dialog cancel preserves composition; viewport follows keyboard,
-  rotation/zoom and keeps Select/Cancel visible on short screens.
-- Assets are embedded in assets.rs; source client retained. No dependency
-  or sample module added. e41b464 adds full release Chromium smoke.
+Implementation and independent review:
+- Reviewed worker commits 5c3b8c8..be7aab2 and their complete change from
+  ccfc2ef; another agent reviewed frontend, IME and backend independently.
+- Shared WinMNGFiles.pick supports file/directory/any, explicit Select,
+  cancel/abort, module fields and same-origin iframe delegation. Basic
+  create file/folder, rename/upload, native paths and 100-row paging work.
+- Authenticated create refuses overwrite; pick revalidates actual type
+  without opening special files or recursively walking directories.
+- 671c9a4 fixed selection label after rename trims surrounding whitespace;
+  reproduced failing Chromium assertion before fix, passed after rebuild.
+- 361fdfc extends release browser checks for pagination/retained selection,
+  authenticated endpoints, disabled files in directory mode and caller abort.
+- Source client retained, assets embedded; no dependency or example added.
 
-Verification completed locally:
+Verification completed locally on final client/release:
 - cargo fmt --all -- --check
 - cargo clippy --all-targets --locked -- -D warnings
 - cargo test --locked -- --test-threads=1: 145 passed
 - node --test tests/*.test.cjs: 217 passed, no skips
 - cargo build --release --locked
 - cargo build --release --locked --target x86_64-unknown-linux-musl
-- node tests/standalone_smoke.cjs ./target/release/winmng
-- node tests/standalone_smoke.cjs ./target/x86_64-unknown-linux-musl/release/winmng
-- node tests/files_picker_browser_smoke.cjs ./target/release/winmng
-- node tests/files_picker_browser_smoke.cjs ./target/release/winmng --relay
-- The same two picker browser commands passed with final musl binary.
-  Tests use complete shipped settings client, embedded assets, real API
-  and isolated temporary data; file page + authenticated API bridge
-  works around host HTTP CDP navigation stall. Includes create/rename/
-  upload, Unicode/HTML safety, explicit confirmation, modes, concurrent
-  calls, failed validation, delayed cancel, refresh/rename regressions,
-  native cancel/composition, iframe delegation and relay URL scoping.
-  Geometry checked at 390/320/280x180 plus offset 300x240 IME viewport.
-- git diff --check; UTODO diff empty; static musl PIE stripped has no
-  ELF interpreter or NEEDED shared libraries.
+- tests/standalone_smoke.cjs passed with both release binaries.
+- tests/files_picker_browser_smoke.cjs passed direct and --relay with
+  both GNU and musl binaries, including new review regressions.
+- Full embedded settings client in Chromium + real authenticated APIs:
+  create/rename/upload, UTF-8/HTML safety, explicit selection, cancel,
+  concurrent calls, mutation refresh, stale rename, revalidation, iframe,
+  paging, theme/language and mobile geometry/IME viewport all passed.
+- Independent Chromium native Vietnamese IME + Enter did not submit the
+  create form while composing. git diff --check passed.
+- musl ELF static PIE stripped, 10,820,104 bytes; no INTERP or NEEDED.
 
-Running final preview: http://127.0.0.1:8767 ; PID 753820
+Running final preview: http://127.0.0.1:8767 ; PID 1024619
 Temporary data root: /tmp/fmngweb-build-preview-g6Py8I/data
 Restarted previous session preview with same root; config bytes unchanged.
-Login, picker JS/CSS, style and settings JS HTTP200; picker APIs reject
-unauthenticated calls HTTP401. Process SHA matches final musl release
-and ignored ./winmng (10,820,104 bytes).
+Login, picker JS/CSS, style and settings JS HTTP200; picker APIs HTTP401
+without authentication. Served picker contains the rename fix. Process
+SHA matches final musl release and ignored ./winmng. No real data changed.
 
-Incomplete / limits:
-- No outstanding implementation work for this task; reviewer pending.
-- files_dialogs_browser_smoke still fails CDP Page.navigate on this host
-  before UI assertions, matching prior STATUS. New picker Chromium
-  suite passes through the complete embedded-client bridge workaround.
+Limits / retained context:
+- General browser_smoke reproduces host CDP Page.navigate timeout before
+  UI assertions. Independent attempts with initial HTTP URL, localhost,
+  direct proxy and stopLoading also left a blank renderer. Picker suite
+  uses a file page with the entire embedded client and authenticated API
+  bridge to real direct/relay servers. Native HTTP browser cookie/CSS
+  loading is therefore not independently verified on this host.
 - Physical Android keyboard, Windows/ARM64 runtime and hosted CI not run.
-- Earlier reviewer completed View only; history remains in UPDATE.md.
+- No outstanding blocker found for reviewed task. Prior implementation
+  and View only review history are retained in UPDATE.md.
 - Unrelated prior installer blocker: MSI LocalSystem INSTALLFOLDER ACL
   safety and existing DATADIR owner/child ACL checks remain outside task.
   Do not rewrite arbitrary ACLs or delete user module/data directories.
