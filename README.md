@@ -165,6 +165,8 @@ CPU dùng libx264/libx265 (ultrafast đến placebo), libaom-av1 (0–8); GPU
 hỗ trợ NVIDIA NVENC (p1–p7), Intel QSV (veryfast đến veryslow), AMD AMF
 (speed/balanced/quality) và Linux VAAPI (preset mặc định của driver).
 Auto ưu tiên encoder CPU; preset Auto dùng mặc định nhanh của encoder.
+Preset CPU chậm có thể vượt giới hạn thời gian/hàng đợi khi desktop lớn;
+trường hợp đó dùng preset nhanh hơn hoặc JPEG.
 Danh sách dựa trên encoder được biên dịch trong FFmpeg; GPU còn cần đúng
 phần cứng/driver và quyền truy cập. Lỗi khởi tạo/mã hóa/giải mã tự chuyển
 về JPEG và hiển thị lý do. Encoder/preset lưu riêng trong trình duyệt,
