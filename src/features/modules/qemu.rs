@@ -44,7 +44,7 @@ fn token(value: &str, field: &str) -> Result<String> {
         || value.len() > 256
         || !value
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"_-.+,=".contains(&c))
+            .all(|c| c.is_ascii_alphanumeric() || b"_-.+,=/".contains(&c))
     {
         return Err(bad(format!("Invalid QEMU {field}")));
     }
@@ -92,6 +92,11 @@ fn choices(text: &str, host_first: bool) -> Vec<String> {
         items.push("host".into());
     }
     for line in text.lines() {
+        // x86 help appends CPUID feature names after the CPU model table.
+        // Those flags are valid only in cpu_features, not as CPU choices.
+        if host_first && line.trim() == "Recognized CPUID flags:" {
+            break;
+        }
         if line.is_empty()
             || line.ends_with(':')
             || line.starts_with("Available ")
@@ -552,6 +557,7 @@ mod tests {
         assert!(qemu_command(&json!({"ram":1}), &dir, 6000).is_err());
         assert!(qemu_command(&json!({"machine":"q35,accel=kvm"}), &dir, 6000).is_err());
         assert!(qemu_command(&json!({"vga":"virgl"}), &dir, 6000).is_ok());
+        assert!(qemu_command(&json!({"arch":"ppc","cpu":"conan/doyle"}), &dir, 6000).is_ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
@@ -567,6 +573,20 @@ mod tests {
                 true
             ),
             vec!["host", "486", "Broadwell"]
+        );
+        assert_eq!(
+            choices(
+                "Available CPUs:\nx86 max maximum\n\nRecognized CPUID flags:\n  sse sse2 avx\n  mmx aes\n",
+                true
+            ),
+            vec!["host", "max"]
+        );
+        assert_eq!(
+            choices(
+                "Available CPUs:\n  750p PVR 10080000\n  conan/doyle (alias for 750p)\n",
+                true
+            ),
+            vec!["host", "750p", "conan/doyle"]
         );
     }
 }
