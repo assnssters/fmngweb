@@ -1,8 +1,9 @@
-# WORKER status — 2026-12-13
+# REVIEWER status — 2026-12-13
 
-READY FOR REVIEW: completed only the first dash task in UTODO.md: remove
-obsolete parts/files and fix mobile layout/top navigation gap. UTODO.md is
-unchanged; reviewer must decide whether to remove that exact task line.
+IN REVIEW: only the first dash task in UTODO.md: obsolete-file cleanup and
+mobile layout/top navigation gap. Working tree was clean at fd71d5c.
+Read AGENTS/STATUS/UPDATE and latest diff; independent CSS audit delegated.
+Reviewer build/test/runtime validation pending. UTODO.md remains unchanged.
 
 Done:
 - Shared navbar starts at viewport top (previously 6px phone / 10px
