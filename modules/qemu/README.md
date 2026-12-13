@@ -55,8 +55,8 @@ viewers can connect to each VM. **Focus / full screen** enlarges the viewer.
 Pointer buttons, wheel, desktop keys and the small mobile key bar send guest
 input. The mobile text field sends ASCII keys; committed Vietnamese characters
 are converted to their unaccented Latin letters. The guest receives no Unicode
-text or clipboard synchronization. Browser modifier buttons apply to the next
-key, then release.
+text or clipboard synchronization. On-screen key taps release the active
+modifier buttons after that key.
 
 **Audio on host** plays on the server where QEMU runs; the VNC browser viewer
 does not stream audio. VirGL needs an EGL-capable QEMU build and an accessible
