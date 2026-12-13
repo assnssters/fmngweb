@@ -1,5 +1,5 @@
-// Real MiniJinja + Chromium UI checks; starts only the Rust test renderer,
-// a temporary fixture HTTP server and Chromium, never the winmng executable.
+// Optional binary argument checks actual release pages/assets in secure file
+// fixtures; without it, use the source renderer and a fixture HTTP server.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const http = require('node:http');
@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { pathToFileURL } = require('node:url');
 const { sourceFixtures, publicAssetPath } = require('./ui_source_fixtures.cjs');
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -23,12 +24,51 @@ async function until(check, label, timeout = 12000) {
 
 async function main() {
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-public-ui-'));
-    let fixtures, server, chrome, socket;
+    let fixtures, server, manager, chrome, socket;
     try {
-        fixtures = await sourceFixtures();
         const html = {};
-        for (const name of ['login', 'setup', 'wrong-password', 'error404', 'error500']) {
-            html[name] = await fs.readFile(path.join(fixtures.directory, `${name}.html`), 'utf8');
+        const release = !!process.argv[2];
+        const pages = ['login', 'setup', 'wrong-password', 'error404', release ? 'error400' : 'error500'];
+        if (release) {
+            manager = spawn(path.resolve(process.argv[2]), ['--root', path.join(temporary, 'data'), '--host', '127.0.0.1', '--port', '0'], { cwd: temporary, stdio: 'pipe' });
+            let logs = ''; manager.stdout.on('data', chunk => { logs += chunk; }); manager.stderr.on('data', chunk => { logs += chunk; });
+            await until(() => /listening on (https?:\/\/[^\s]+)/.test(logs), 'release server');
+            const base = logs.match(/listening on (https?:\/\/[^\s]+)/)[1];
+            const setup = await fetch(base + '/login'); assert.equal(setup.status, 200); html.setup = await setup.text();
+            const auth = await fetch(base + '/login', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ password: 'temporary-public-ui', confirm_password: 'temporary-public-ui' }) });
+            assert.ok([302, 303].includes(auth.status), 'temporary first-run password setup succeeds');
+            const cookie = auth.headers.get('set-cookie').split(';')[0];
+            html.login = await (await fetch(base + '/login')).text();
+            html['wrong-password'] = await (await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password: 'wrong-password' }) })).text();
+            const missing = await fetch(base + '/__public_ui_missing', { headers: { cookie } }); assert.equal(missing.status, 404); html.error404 = await missing.text();
+            const invalid = await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password: 'x'.repeat(4097) }) }); assert.equal(invalid.status, 400); html.error400 = await invalid.text();
+            const assets = new Map();
+            async function asset(url) {
+                if (!assets.has(url)) { const response = await fetch(base + url); assert.equal(response.status, 200, url); assets.set(url, Buffer.from(await response.arrayBuffer())); }
+                return assets.get(url);
+            }
+            const decode = value => value.replace(/&#(x[0-9a-f]+|[0-9]+);/gi, (_, code) => String.fromCodePoint(code[0].toLowerCase() === 'x' ? parseInt(code.slice(1), 16) : Number(code))).replace(/&amp;/g, '&');
+            for (const name of pages) {
+                let page = html[name]; const deferred = [];
+                for (const match of [...page.matchAll(/<script\b([^>]*?)\bsrc="([^"]+)"[^>]*><\/script>/g)]) {
+                    const script = '<script>' + (await asset(decode(match[2]))).toString().replace(/<\/script/gi, '<\\/script') + '</script>';
+                    if (/\bdefer\b/.test(match[1])) { deferred.push(script); page = page.replace(match[0], ''); }
+                    else page = page.replace(match[0], () => script);
+                }
+                for (const match of [...page.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"[^>]*>/g)]) {
+                    const url = decode(match[1]); let css = (await asset(url)).toString();
+                    for (const font of [...css.matchAll(/url\((['"]?)([^)'"\s]+)\1\)/g)]) {
+                        if (!font[2].startsWith('data:')) css = css.replace(font[0], 'url(data:font/woff2;base64,' + (await asset(new URL(font[2], base + url).pathname)).toString('base64') + ')');
+                    }
+                    page = page.replace(match[0], () => '<style>' + css + '</style>');
+                }
+                await fs.writeFile(path.join(temporary, name + '.html'), page.replace('</body>', deferred.join('\n') + '</body>'));
+            }
+        } else {
+            fixtures = await sourceFixtures();
+            for (const name of pages) html[name] = await fs.readFile(path.join(fixtures.directory, `${name}.html`), 'utf8');
+        }
+        for (const name of pages) {
             assert.doesNotMatch(html[name], /{%|{{/, `rendered ${name} has no unresolved template directives`);
         }
         server = http.createServer(async (request, response) => {
@@ -81,9 +121,24 @@ async function main() {
         }
         const base = `http://127.0.0.1:${server.address().port}`;
         async function navigate(name) {
-            await call('Page.navigate', { url: `${base}/${name}` });
-            await until(() => evaluate(`location.pathname===${JSON.stringify('/' + name)} && document.readyState==='complete' && !!window.WinMNGSettings && !!document.querySelector('.public-panel,.login-box')`), name);
+            // One file path keeps the browser's real storage shared between
+            // fixtures, matching navigation between routes on one HTTP origin.
+            if (release) await fs.copyFile(path.join(temporary, name + '.html'), path.join(temporary, 'page.html'));
+            const url = release ? pathToFileURL(path.join(temporary, 'page.html')).href + '?page=' + name : `${base}/${name}`;
+            await call('Page.navigate', { url });
+            await until(() => evaluate(`location.href===${JSON.stringify(url)} && document.readyState==='complete' && !!window.WinMNGSettings && !!document.querySelector('.public-panel,.login-box')`), name);
             await evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        }
+        async function clickTheme(touch = false) {
+            const point = await evaluate(`(()=>{const e=document.getElementById('public-theme'),r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,reachable:e.contains(document.elementFromPoint(x,y))};})()`);
+            assert.ok(point.reachable, 'theme button receives actual pointer input');
+            if (touch) {
+                await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: point.x, y: point.y }] });
+                await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            } else {
+                await call('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+                await call('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
+            }
         }
         async function layoutFits(width) {
             const box = await evaluate(`(() => { const r=document.querySelector('.public-main,.login-box').getBoundingClientRect();return {left:r.left,right:r.right,width:document.documentElement.scrollWidth,client:innerWidth};})()`);
@@ -100,20 +155,22 @@ async function main() {
         await navigate('login'); await layoutFits(1365);
         assert.equal(await evaluate('document.getElementById("password").autocomplete'), 'current-password');
         assert.equal(await evaluate('document.querySelectorAll("#confirm-password").length'), 0);
-        assert.equal(await evaluate('document.querySelectorAll(".public-hero,.public-panel,[data-password-toggle],#public-theme,.brand-mark").length'), 0, 'login keeps the original simple form');
+        assert.equal(await evaluate('document.querySelectorAll(".public-hero,.public-panel,[data-password-toggle],.brand-mark").length'), 0, 'login keeps the original simple form');
         const formBox = await evaluate(`(() => {const r=document.querySelector('.login-box').getBoundingClientRect();return {width:r.width,x:r.x+r.width/2,y:r.y+r.height/2,background:getComputedStyle(document.body).backgroundColor,button:getComputedStyle(document.getElementById('login-submit')).backgroundColor};})()`);
         assert.equal(formBox.width, 350, 'original form retains its width and padding');
         assert.ok(Math.abs(formBox.x-1365/2)<1 && Math.abs(formBox.y-900/2)<1, 'original form remains centered');
         assert.equal(formBox.background, 'rgb(243, 244, 246)');
         assert.equal(formBox.button, 'rgb(75, 85, 99)');
         assert.equal(await evaluate('document.getElementById("password").placeholder'), 'Password...');
-        assert.equal(await evaluate('document.getElementById("public-language").getBoundingClientRect().bottom < document.querySelector(".login-box").getBoundingClientRect().top'), true, 'language selector is above the form');
+        assert.equal(await evaluate('document.querySelector(".login-preferences").getBoundingClientRect().top > document.querySelector(".login-box").getBoundingClientRect().bottom'), true, 'preferences are below the form');
         await screenshot('login-desktop');
-        await evaluate('WinMNGSettings.setTheme("dark");true');
+        await clickTheme();
         assert.equal(await evaluate('document.documentElement.classList.contains("dark-theme")'), true);
+        assert.equal(await evaluate('document.getElementById("public-theme").getAttribute("aria-pressed")'), 'true');
         await evaluate('new Promise(resolve=>setTimeout(resolve,350))');
         await screenshot('login-desktop-dark');
         await navigate('setup'); await layoutFits(1365);
+        assert.equal(await evaluate('WinMNGSettings.getTheme()'), 'dark', 'theme survives navigation');
         assert.equal(await evaluate('document.getElementById("password").autocomplete'), 'new-password');
         assert.equal(await evaluate('document.getElementById("confirm-password").required'), true);
         assert.equal(await evaluate('document.getElementById("password").minLength'), 8);
@@ -132,7 +189,7 @@ async function main() {
         assert.equal(await evaluate('document.getElementById("login-submit").disabled && document.getElementById("login-form").getAttribute("aria-busy")==="true" && !document.getElementById("login-progress").hidden && __duplicateCancelled'), true, 'submit reports progress and suppresses duplicates');
         await evaluate('dispatchEvent(new PageTransitionEvent("pageshow"));true');
         assert.equal(await evaluate('document.getElementById("login-submit").disabled || !document.getElementById("login-progress").hidden'), false, 'back navigation restores form');
-        for (const [name, status] of [['error404', '404'], ['error500', '500']]) {
+        for (const [name, status] of [['error404', '404'], release ? ['error400', '400'] : ['error500', '500']]) {
             await navigate(name); await layoutFits(390);
             assert.equal(await evaluate('document.querySelector(".public-error-code").textContent.trim()'), status);
             assert.equal(await evaluate('document.querySelectorAll(".public-panel .public-primary-button[href]").length'), 1);
@@ -143,8 +200,31 @@ async function main() {
         await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 568, deviceScaleFactor: 1, mobile: true });
         await navigate('setup'); await layoutFits(320);
         await screenshot('login-mobile-setup');
+        let layouts = 0;
+        for (const name of ['login', 'setup', 'wrong-password']) {
+            await navigate(name);
+            for (const [width, height] of [[1365, 900], [390, 844], [320, 568], [844, 390], [568, 240], [320, 240]]) {
+                const mobile = width < 1000;
+                await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+                await call('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: 5 });
+                for (const language of ['en', 'vi']) for (const theme of ['light', 'dark']) {
+                    await evaluate('WinMNGSettings.set({language:' + JSON.stringify(language) + '});WinMNGSettings.setTheme(' + JSON.stringify(theme) + ');window.scrollTo(0,document.documentElement.scrollHeight);true');
+                    const geometry = await evaluate(`(()=>{const f=document.querySelector('.login-box').getBoundingClientRect(),p=document.querySelector('.login-preferences').getBoundingClientRect();return {left:p.left,right:p.right,bottom:p.bottom,top:p.top,formBottom:f.bottom,formTop:f.top,formLeft:f.left,formRight:f.right,scroll:document.documentElement.scrollWidth,controls:[...document.querySelectorAll('.login-preferences button,.login-preferences select')].map(e=>{const r=e.getBoundingClientRect();return {w:r.width,h:r.height,reachable:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};})};})()`);
+                    const label = name + ' ' + width + 'x' + height + ' ' + language + ' ' + theme;
+                    assert.ok(geometry.left >= 0 && geometry.right <= width - 15 && geometry.right >= width - 17 && geometry.bottom <= height - 15 && geometry.bottom >= height - 17, label + ' bottom/right ' + JSON.stringify(geometry));
+                    assert.ok(geometry.top >= geometry.formBottom + 15 && geometry.scroll <= width && geometry.formLeft >= 0 && geometry.formRight <= width, label + ' no overlap/overflow');
+                    assert.ok(geometry.controls.every(e => e.w >= 44 && e.h >= 44 && e.reachable), label + ' reachable controls');
+                    await evaluate('document.getElementById("password").value="giữ mật khẩu🔒";true');
+                    await clickTheme(mobile);
+                    assert.equal(await evaluate('WinMNGSettings.getTheme()'), theme === 'dark' ? 'light' : 'dark', label + ' actual theme toggle');
+                    assert.equal(await evaluate('document.getElementById("password").value'), 'giữ mật khẩu🔒', label + ' password retained');
+                    assert.equal(await evaluate('document.getElementById("login-submit").disabled'), false, label + ' theme does not submit');
+                    layouts++;
+                }
+            }
+        }
         assert.deepEqual(errors, [], errors.join('\n'));
-        console.log('Public UI source Chromium smoke passed: original centered login form with top language selector, setup/errors, submit recovery, Vietnamese, light/dark, 1365/390/320px layouts. No winmng executable started.');
+        console.log('Public UI Chromium smoke passed (' + (release ? 'release embedded pages/assets in file fixtures' : 'source HTTP fixtures') + '): ' + layouts + ' login/setup/error layouts, bottom-right language/theme controls, actual mouse/touch toggles, persistence, no form overlap, setup/errors and submit recovery. No physical Android keyboard tested.');
     } finally {
         socket?.close();
         if (chrome && chrome.exitCode === null && chrome.signalCode === null) {
@@ -152,6 +232,7 @@ async function main() {
             if (chrome.exitCode === null && chrome.signalCode === null) { chrome.kill('SIGKILL'); await once(chrome, 'exit'); }
         }
         if (server) await new Promise(resolve => server.close(resolve));
+        if (manager && manager.exitCode === null && manager.signalCode === null) { manager.kill('SIGTERM'); await once(manager, 'exit'); }
         await fixtures?.cleanup();
         await fs.rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
