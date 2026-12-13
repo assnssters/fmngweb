@@ -1,5 +1,31 @@
 # Nhật ký cập nhật
 
+## Review độc lập: theme/ngôn ngữ trang login — 2026-12-13
+
+- Chỉ review dòng dash đầu UTODO về theme sáng/tối và vị trí ngôn ngữ
+  dưới phải; đọc diff 2a3b224..db597f5, chia agent audit production và
+  chạy Rust. Không thấy blocker production, không nhận tác vụ kế tiếp.
+- Đã kiểm cục bộ: fmt, Clippy -D warnings, 155 test Rust tuần tự,
+  251 test Node không skip; build release GNU/x64 musl, standalone và
+  Chromium public UI 72 tổ hợp trên cả hai binary đều đạt. Đã xem ảnh
+  login desktop tối và setup tiếng Việt mobile; musl stripped static
+  PIE không có INTERP. Không sửa client hay dữ liệu người dùng.
+- General HTTP browser smoke GNU đạt toàn bộ, gồm login/cookie, asset
+  nhúng, process windows, tên file Unicode và PTY. Musl thử cùng suite
+  timeout CDP Page.navigate trước login; không ghi nhận suite đó đạt.
+  Môi trường Chromium vẫn có lỗi navigation không ổn định; phân biệt
+  với kiểm file fixture và HTTP/API thành công.
+- Kiểm HTTP GNU riêng bằng script tạm đạt setup/login/logout, cookie
+  200/401, theme/ngôn ngữ qua reload/settings, nhấn chuột/cảm ứng/bàn
+  phím, giữ password/confirm và vị trí nút trên viewport hẹp. Các lượt
+  Chromium sau đó có lúc đứng ở about:blank trước assertion; không
+  thêm suite mới không ổn định vào repository. Không cần sửa production.
+- Restart preview bằng đúng release musl được review tại
+  http://127.0.0.1:8767, PID 2582279, cùng root tạm
+  /tmp/fmngweb-build-preview-g6Py8I/data. Login/CSS/public.js/settings.js
+  HTTP200, nội dung asset khớp source, SHA process/release/./winmng trùng
+  nhau; config/password/ID tạm không đổi. Không dùng dữ liệu thật.
+
 ## Login: nút sáng/tối và ngôn ngữ ở góc dưới phải — 2026-12-13
 
 - Worker chỉ nhận dòng dash đầu UTODO về theme/ngôn ngữ trang login;

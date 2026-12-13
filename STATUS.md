@@ -1,40 +1,50 @@
 # REVIEWER status — 2026-12-13
 
-IN PROGRESS: reviewing only the first line starting with "- " in UTODO.md:
-"thêm sửa theme sáng tối ở trang login, sửa ngôn ngữ và theme sáng tối
-nằm dưới cùng gốc phải thay vì trên". UTODO.md remains unchanged.
-No next task taken.
+DONE: thêm sửa theme sáng tối ở trang login, sửa ngôn ngữ và theme sáng tối nằm dưới cùng gốc phải thay vì trên
 
-Reviewed worker commits 2a3b224..db597f5, including production, tests,
-README and UPDATE. Separate read-only agent found no production blocker.
-Login preserves the existing form, adds shared persistent theme and
-language controls at bottom right, and scrolls short layouts safely.
+Reviewed only the first "- " task in UTODO.md. Removed that exact line
+once complete; all other UTODO bytes and task order preserved.
+No next task taken. Review checkpoint: 5d3b940.
 
-Actually passed in this independent review:
+Reviewed worker diff 2a3b224..db597f5 and relevant source/tests/docs.
+Separate read-only audit found no production blocker; no client/backend
+fix required. Existing centered form, password/confirm and auth preserved.
+Theme/language controls work at bottom right, persist using shared
+settings, translate labels, synchronize aria-pressed and scroll safely
+on short screens. Full review evidence appended to UPDATE.md.
+
+Actually passed locally in this independent review:
 - cargo fmt --all -- --check
 - cargo clippy --all-targets --locked -- -D warnings
 - cargo test --locked -- --test-threads=1 (155 passed, none ignored)
 - node --test tests/*.test.cjs (251 passed, zero skips)
 - cargo build --release --locked
+- cargo build --release --locked --target x86_64-unknown-linux-musl
 - node tests/standalone_smoke.cjs ./target/release/winmng
+- node tests/public_ui_browser_smoke.cjs ./target/release/winmng
+- Preceding two smoke commands also passed x86_64 musl release.
 - CHROMIUM=/usr/bin/google-chrome node tests/browser_smoke.cjs
-  ./target/release/winmng (actual HTTP login/assets and full suite passed)
-- git diff --check
+  ./target/release/winmng (full actual HTTP suite passed).
+- Focused temporary HTTP GNU script: setup/login/logout, cookie200/401,
+  native assets, mouse/touch theme, keyboard language, reload/settings
+  persistence, password/confirm preservation, desktop/mobile geometry.
+- Inspected desktop dark, Vietnamese mobile setup and HTTP screenshots.
+- Musl stripped static PIE; readelf -l shows no INTERP.
+- git diff --check; exact UTODO line-removal comparison.
 
-Remaining before completion:
-- Finish release Chromium public UI smoke and inspect screenshots.
-- Finish focused actual HTTP preference/auth browser validation.
-- Confirm release preview is running and HTTP serves embedded login assets.
-- Record final evidence in UPDATE, remove only the exact reviewed UTODO
-  line when fully ready, write DONE here and commit.
+Running reviewed musl: http://127.0.0.1:8767 PID 2582279.
+Restarted same temporary root /tmp/fmngweb-build-preview-g6Py8I/data.
+Login/login.css/public.js/settings.js HTTP200; source/assets and
+process/release/ignored ./winmng hashes match. Temporary config/password/
+ID unchanged byte-for-byte; real user data untouched. No binary or
+other generated artifacts committed.
 
-Worker implementation evidence retained in UPDATE.md and Git:
-- 20b1669 production; adf5429 regression/layout tests; db597f5 final checks.
-- Worker passed release GNU/x64 musl standalone and 72-layout Chromium
-  file-fixture checks; musl stripped static PIE without INTERP.
-- Existing preview: http://127.0.0.1:8767 PID 2460764, root
-  /tmp/fmngweb-build-preview-g6Py8I/data. No real user data used.
-- Windows/ARM runtime, hosted CI and physical Android keyboard untested.
+Incomplete task work: none. Limits: general HTTP browser smoke musl
+hit intermittent CDP Page.navigate timeout before login. Additional HTTP
+Chromium starts sometimes stayed about:blank before assertions; the new
+exploratory script was kept outside repository, not published as a stable
+test. Both release layout suites use captured file fixtures; physical
+Android keyboard, Windows/ARM runtime and hosted CI untested.
 
-Previous reviewed mobile navbar, Remote and Module Store/drawer/QEMU work
+Previous reviewed mobile navbar, Remote, Module Store/drawer/QEMU work
 is retained in UPDATE.md and Git. This review changes no other task.

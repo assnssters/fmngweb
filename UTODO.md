@@ -11,7 +11,6 @@ chọn cpu ( full  cpu gì cx đc, host lên đầu file và default ), ảo hó
 cho phép chạy, view qua spice on web hay vnc trên web ( tự detext port mở ko đc và mở port khác khả dụng) , hỗ trợ  di  chuột như remote desktop, bàn phím và thanh bên giống nhưng loại bỏ đa số tính năng, không input tiếng việt, ghi há  làm gì ra has lamf gif là được ! cho phép hiển wua khung nhỏ hoặc nút ấn để focus, to đó lên để remote thẳng
 
 
-- thêm sửa theme sáng tối ở trang login, sửa ngôn ngữ và theme sáng tối nằm dưới cùng gốc phải thay vì trên
 - thêm nhật kí, log, xem tại phần setting có nút , ấn vào ra dialog nhật kí, chia theo ngày qua giao diện, chọn ngày xem
 - làm hoàn thiên phần relay, relay có giao diện , search theo ip/ tên  máy (hostname), id máy
 id máy lấy từ trong máy ra, mỗi máy có ip khác nhau, ko phụ thuộc vào ip, tạo mới, kiểu 1 máy có duy nhất 1 id tạo ra , không phải ngẫu nhiên nếu tạo lại id lần nữa thì là chính id đó
