@@ -95,6 +95,12 @@ async function main() {
             if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
             return result.result.value;
         };
+        const tap = async selector => {
+            const point = await evaluate('(()=>{const e=document.querySelector(' + JSON.stringify(selector) + '),r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;return {x,y,reachable:e.contains(document.elementFromPoint(x,y))};})()');
+            assert.ok(point.reachable, selector + ' must be reachable by pointer');
+            await call('Input.dispatchTouchEvent', { type:'touchStart', touchPoints:[{ x:point.x, y:point.y, radiusX:1, radiusY:1, force:1 }] });
+            await call('Input.dispatchTouchEvent', { type:'touchEnd', touchPoints:[] });
+        };
         await call('Runtime.enable'); await call('Page.enable');
         const check = (condition, message, label, geometry) => { if (!condition) failures.push(label + ': ' + message + ' ' + JSON.stringify(geometry)); };
         for (const [name] of pages) {
@@ -102,6 +108,14 @@ async function main() {
             await call('Page.navigate', { url });
             await until(() => evaluate('location.href===' + JSON.stringify(url) + ' && document.readyState==="complete" && !!document.getElementById("topNav")'), name + ' fixture');
             await evaluate('document.fonts.ready');
+            if (name === 'files') {
+                // The intentionally unavailable API raises a real file error
+                // dialog; dismiss it before testing navigation hit targets.
+                await until(() => evaluate('document.getElementById("messageModal").getAttribute("aria-hidden")==="false"'), 'expected file fixture error');
+                await call('Input.dispatchKeyEvent', { type:'keyDown', key:'Escape' });
+                await call('Input.dispatchKeyEvent', { type:'keyUp', key:'Escape' });
+                assert.equal(await evaluate('document.getElementById("messageModal").getAttribute("aria-hidden")'), 'true');
+            }
             for (const [width, height] of [[320, 640], [390, 844], [480, 720], [768, 1024], [844, 390], [1280, 800]]) {
                 const mobile = width < 1000;
                 await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
@@ -118,29 +132,87 @@ async function main() {
                         check(geometry.main.top >= geometry.nav.bottom - 1, 'main must remain below navbar', label, geometry);
                         check(geometry.controls.every(rect => rect.left >= geometry.nav.left - 1 && rect.right <= geometry.nav.right + 1 && rect.top >= geometry.nav.top - 1 && rect.bottom <= geometry.nav.bottom + 1), 'navbar controls must fit', label, geometry);
                         if (language === 'vi' && theme === 'dark' && [320, 844].includes(width)) {
-                            await evaluate('document.getElementById("drawer-toggle").click();true');
+                            await tap('#drawer-toggle');
                             await pause(350);
                             const drawer = await evaluate('(()=>{const e=document.getElementById("side-drawer"),r=e.getBoundingClientRect(),c=e.querySelector(".close-btn").getBoundingClientRect();return {open:e.classList.contains("open"),inert:e.inert,hidden:e.getAttribute("aria-hidden"),left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height,closeTop:c.top,closeRight:c.right,closeBottom:c.bottom,scroll:e.scrollWidth,client:e.clientWidth};})()');
                             check(drawer.open && !drawer.inert && drawer.hidden === 'false', 'drawer must open', label, drawer);
                             check(drawer.left >= -1 && drawer.right <= width + 1 && drawer.top >= -1 && drawer.bottom <= height + 1 && drawer.scroll <= drawer.client + 1, 'drawer must fit visible viewport', label, drawer);
                             check(drawer.closeTop >= 0 && drawer.closeRight <= width && drawer.closeBottom <= height, 'drawer close control must be reachable', label, drawer);
-                            await evaluate('document.querySelector("#side-drawer .close-btn").click();true');
+                            await tap('#side-drawer .close-btn');
                             check(await evaluate('!document.getElementById("side-drawer").classList.contains("open") && document.getElementById("side-drawer").inert && document.getElementById("drawer-toggle").getAttribute("aria-expanded")==="false"'), 'drawer must close', label, drawer);
-                            await evaluate('document.querySelector(".nav-settings button").click();true');
+                            await pause(350);
+                            await tap('.nav-settings button');
                             const dialog = await evaluate('(()=>{const e=document.getElementById("settings-modal"),d=e.querySelector(".appearance-dialog"),r=d.getBoundingClientRect(),c=d.querySelector(".close-btn").getBoundingClientRect();return {visible:getComputedStyle(e).display!=="none",hidden:e.getAttribute("aria-hidden"),left:r.left,top:r.top,right:r.right,bottom:r.bottom,closeTop:c.top,closeRight:c.right,closeBottom:c.bottom,scroll:d.scrollWidth,client:d.clientWidth};})()');
                             check(dialog.visible && dialog.hidden === 'false', 'appearance dialog must open', label, dialog);
                             check(dialog.left >= -1 && dialog.right <= width + 1 && dialog.top >= -1 && dialog.bottom <= height + 1 && dialog.scroll <= dialog.client + 1, 'appearance dialog must fit visible viewport', label, dialog);
                             check(dialog.closeTop >= 0 && dialog.closeRight <= width && dialog.closeBottom <= height, 'appearance close control must be reachable', label, dialog);
-                            await evaluate('document.querySelector("#settings-modal .close-btn").click();true');
+                            await tap('#settings-modal .close-btn');
                             check(await evaluate('getComputedStyle(document.getElementById("settings-modal")).display==="none" && document.getElementById("settings-modal").getAttribute("aria-hidden")==="true"'), 'appearance dialog must close', label, dialog);
                         }
                     }
                 }
             }
+            if (name === 'shell') {
+                // Exercise the rendered shell and xterm while an overlay IME
+                // changes the visible rectangle. This is synthetic geometry,
+                // not a claim that headless Chromium shows an Android keyboard.
+                await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+                await call('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+                await evaluate(`(() => {
+                    window.__layoutViewport = { width:390, height:844, offsetTop:0, offsetLeft:0, scale:1 };
+                    for (const key of Object.keys(__layoutViewport)) Object.defineProperty(visualViewport, key, { configurable:true, get:()=>__layoutViewport[key] });
+                    attachTab('layout-fixture', 'user', 'Layout');
+                    const tab=activeTerminal();
+                    tab.controlled=true; tab.mobileInputMode=true; tab.inputBridge.input.readOnly=false;
+                    updateTerminalControl(); refreshMobileViewport();
+                    tab.inputBridge.focus();
+                    return new Promise(resolve=>tab.term.write('Visible terminal layout fixture' + String.fromCharCode(13,10),resolve));
+                })()`);
+                const shellGeometry = async values => {
+                    await evaluate('Object.assign(__layoutViewport,' + JSON.stringify(values) + ');visualViewport.dispatchEvent(new Event("resize"));visualViewport.dispatchEvent(new Event("scroll"));true');
+                    await pause(100);
+                    return evaluate(`(() => {
+                        const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};};
+                        const tab=activeTerminal();
+                        return { nav:rect(document.getElementById('topNav')), main:rect(document.getElementById('page-content')),
+                            wrapper:rect(document.getElementById('terminals-wrapper')), screen:rect(tab.container.querySelector('.xterm-screen')),
+                            bar:rect(document.getElementById('mobileTerminalBar')), cols:tab.term.cols, rows:tab.term.rows,
+                            focused:document.activeElement===tab.inputBridge.input };
+                    })()`);
+                };
+                const visibleShell = (geometry, viewport, label) => {
+                    check(Math.abs(geometry.nav.top - viewport.offsetTop) <= 1, 'shell navbar follows visible top', label, geometry);
+                    check(Math.abs(geometry.main.top - geometry.nav.bottom) <= 1, 'shell content starts directly below navbar', label, geometry);
+                    check(Math.abs(geometry.bar.left - viewport.offsetLeft) <= 1 && Math.abs(geometry.bar.width - viewport.width) <= 1
+                        && Math.abs(geometry.bar.bottom - viewport.offsetTop - viewport.height) <= 1, 'shortcuts span visible viewport above keyboard', label, geometry);
+                    check(geometry.bar.height > 0 && geometry.screen.height > 50 && geometry.screen.bottom <= geometry.bar.top + 1
+                        && geometry.wrapper.bottom <= geometry.bar.top + 1, 'terminal output remains above shortcuts', label, geometry);
+                    check(geometry.focused, 'viewport changes preserve IME input focus', label, geometry);
+                };
+                visibleShell(await shellGeometry({}), { offsetTop:0, offsetLeft:0, width:390, height:844 }, 'shell portrait');
+                const keyboard = await shellGeometry({ height:480, offsetTop:24 });
+                visibleShell(keyboard, { offsetTop:24, offsetLeft:0, width:390, height:480 }, 'shell overlay keyboard');
+                const zoom = await shellGeometry({ scale:2, width:195, height:240, offsetTop:80, offsetLeft:30 });
+                check(zoom.cols === keyboard.cols && zoom.rows === keyboard.rows
+                    && Math.abs(zoom.main.top - keyboard.main.top) <= 1 && Math.abs(zoom.main.height - keyboard.main.height) <= 1,
+                    'pinch zoom preserves terminal grid and navbar layout', 'shell pinch zoom', zoom);
+                check(Math.abs(zoom.bar.left - 30) <= 1 && Math.abs(zoom.bar.width - 195) <= 1 && Math.abs(zoom.bar.bottom - 320) <= 1
+                    && zoom.focused, 'shortcuts follow zoomed viewport while preserving IME focus', 'shell pinch zoom', zoom);
+                const pan = await shellGeometry({ offsetTop:110, offsetLeft:60 });
+                check(pan.cols === keyboard.cols && pan.rows === keyboard.rows && Math.abs(pan.main.top - keyboard.main.top) <= 1
+                    && Math.abs(pan.bar.left - 60) <= 1 && Math.abs(pan.bar.bottom - 350) <= 1 && pan.focused,
+                    'viewport pan moves shortcuts without reflow or focus loss', 'shell zoom pan', pan);
+                visibleShell(await shellGeometry({ scale:1, width:390, height:480, offsetTop:24, offsetLeft:0 }),
+                    { offsetTop:24, offsetLeft:0, width:390, height:480 }, 'shell zoom reset');
+                await call('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 1, mobile: true });
+                visibleShell(await shellGeometry({ width:844, height:390, offsetTop:0 }),
+                    { offsetTop:0, offsetLeft:0, width:844, height:390 }, 'shell rotation');
+                await evaluate('for(const key of Object.keys(__layoutViewport))delete visualViewport[key];delete window.__layoutViewport;visualViewport.dispatchEvent(new Event("resize"));true');
+            }
         }
         assert.deepEqual(errors, [], 'actual page scripts have no Chromium exceptions');
         assert.deepEqual(failures, [], 'mobile layout regressions');
-        console.log('Mobile layout Chromium passed: six authenticated release pages, actual embedded CSS/fonts/page scripts, 320/390/480/768/844/1280 widths, portrait/landscape, English/Vietnamese and light/dark; flush navbar, fitting controls, no overlap or horizontal page overflow, drawer/appearance open/close and fit. API/WS layout fixture does not test device keyboard or runtime protocols.');
+        console.log('Mobile layout Chromium passed: six authenticated release pages, actual embedded CSS/fonts/page scripts, 320/390/480/768/844/1280 widths, portrait/landscape, English/Vietnamese and light/dark; flush navbar, fitting controls, no overlap or horizontal page overflow, drawer/appearance open/close and fit; rendered xterm/shortcuts fit synthetic keyboard, zoom/pan/reset and rotation with preserved focus. API/WS layout fixture does not test device keyboard or runtime protocols.');
     } finally {
         if (socket) socket.close();
         await stop(chrome); await stop(server);
