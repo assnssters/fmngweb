@@ -185,6 +185,7 @@
         refreshButton?.addEventListener('click', refreshModules);
         window.addEventListener?.('winmng:modules-changed', refreshModules);
         window.addEventListener?.('pagehide', () => { closed = true; controller?.abort(); for (const mutation of mutations) mutation.abort(); });
+        window.addEventListener?.('pageshow', event => { if (event.persisted) { closed = false; refreshModules(); } });
         window.WinMNGNavigation = {refreshModules}; refreshModules();
     }
     document.addEventListener('keydown', event => {

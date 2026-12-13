@@ -57,6 +57,13 @@ function environment(filename,fetcher) {
 const manifest={id:'test-module',name:'Module tiếng Việt',version:'1.0',html:'<p>GUI</p>',ui:{fields:[{key:'message',type:'text'}],actions:[{id:'run',label:'Run'}]}};
 const detail=()=>({manifest,config:{message:'đã lưu'},running:false,platform:{os:'linux',arch:'x64'}});
 
+test('module iframe permits the installed GUI to enter fullscreen',()=>{
+    const html=fs.readFileSync(sourcePath('app_module_detail.html'),'utf8');
+    const iframe=html.match(/<iframe\b[^>]*\bid="module-gui"[^>]*>/)?.[0];
+    assert.ok(iframe,'module GUI iframe exists');
+    assert.match(iframe,/\ballow="fullscreen"/);assert.match(iframe,/\ballowfullscreen(?:\s|>)/);
+});
+
 test('module list filters status and hostile Unicode labels using text nodes',async()=>{
     const hostile=`Mô-đun ' "><img src=x onerror=alert(1)>`;
     const env=environment('app_modules.html',async()=>response({modules:[{id:'first',name:hostile,version:'1',running:true},{id:'second',name:'Khác',running:false}]}));

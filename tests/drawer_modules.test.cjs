@@ -93,6 +93,14 @@ test('module label and version refresh keeps saved ID order, including Unicode r
     f.list.children[1].children[0].emit('keydown',{key:'Home'});renamed=true;await f.window.WinMNGNavigation.refreshModules();
     assert.deepEqual(f.list.children.map(row=>row.dataset.moduleId),['two','one']);assert.match(f.list.children[1].textContent,/Đổi tên 😀2/);
 });
+test('browser history restoration refreshes drawer modules and enables later refreshes',async()=>{
+    let version='1.0';
+    const f=fixture(async()=>response({modules:[{id:'qemu',name:'QEMU',version}]}));await tick();
+    assert.match(f.list.textContent,/1\.0/);f.events.get('pagehide')();version='2.0';
+    f.events.get('pageshow')({persisted:true});await tick();
+    assert.match(f.list.textContent,/2\.0/);assert.equal(f.nodes.get('drawer-module-refresh').disabled,false);
+    version='3.0';await f.window.WinMNGNavigation.refreshModules();assert.match(f.list.textContent,/3\.0/);
+});
 test('leaving the page aborts an uninstall request and cannot trigger navigation after it completes',async()=>{
     const mutation=deferred();
     const f=fixture(async url=>url.endsWith('/delete')?mutation.promise:response({modules:[{id:'qemu',name:'QEMU'}]}),{current:'/app_modules/qemu'});await tick();
