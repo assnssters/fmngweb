@@ -107,34 +107,34 @@ async function main() {
                 await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
                 await call('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: 5 });
                 for (const language of ['en', 'vi']) {
-                for (const theme of ['light', 'dark']) {
-                    await evaluate('window.WinMNGSettings.set({language:' + JSON.stringify(language) + '});window.WinMNGSettings.setTheme(' + JSON.stringify(theme) + ');window.scrollTo(0,0);typeof refreshMobileViewport==="function"&&refreshMobileViewport();typeof updateRemoteLayout==="function"&&updateRemoteLayout();true');
-                    await pause(70);
-                    const geometry = await evaluate('(()=>{const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};},nav=document.getElementById("topNav"),main=document.getElementById("page-content");return {nav:rect(nav),main:rect(main),controls:[...nav.querySelectorAll("button,a")].map(rect),width:innerWidth,page:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,fonts:document.fonts.status};})()');
-                    const label = name + ' ' + width + 'x' + height + ' ' + language + ' ' + theme;
-                    check(Math.abs(geometry.nav.top) <= 1, 'navbar must touch viewport top', label, geometry);
-                    if (mobile) check(Math.abs(geometry.nav.left) <= 1 && Math.abs(geometry.nav.right - width) <= 1, 'navbar must span mobile viewport', label, geometry);
-                    check(geometry.page <= width + 1 && geometry.width <= width + 1, 'page must not overflow horizontally', label, geometry);
-                    check(geometry.main.top >= geometry.nav.bottom - 1, 'main must remain below navbar', label, geometry);
-                    check(geometry.controls.every(rect => rect.left >= geometry.nav.left - 1 && rect.right <= geometry.nav.right + 1 && rect.top >= geometry.nav.top - 1 && rect.bottom <= geometry.nav.bottom + 1), 'navbar controls must fit', label, geometry);
-                    if (language === 'vi' && theme === 'dark' && [320, 844].includes(width)) {
-                        await evaluate('document.getElementById("drawer-toggle").click();true');
-                        await pause(350);
-                        const drawer = await evaluate('(()=>{const e=document.getElementById("side-drawer"),r=e.getBoundingClientRect(),c=e.querySelector(".close-btn").getBoundingClientRect();return {open:e.classList.contains("open"),inert:e.inert,hidden:e.getAttribute("aria-hidden"),left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height,closeTop:c.top,closeRight:c.right,closeBottom:c.bottom,scroll:e.scrollWidth,client:e.clientWidth};})()');
-                        check(drawer.open && !drawer.inert && drawer.hidden === 'false', 'drawer must open', label, drawer);
-                        check(drawer.left >= -1 && drawer.right <= width + 1 && drawer.top >= -1 && drawer.bottom <= height + 1 && drawer.scroll <= drawer.client + 1, 'drawer must fit visible viewport', label, drawer);
-                        check(drawer.closeTop >= 0 && drawer.closeRight <= width && drawer.closeBottom <= height, 'drawer close control must be reachable', label, drawer);
-                        await evaluate('document.querySelector("#side-drawer .close-btn").click();true');
-                        check(await evaluate('!document.getElementById("side-drawer").classList.contains("open") && document.getElementById("side-drawer").inert && document.getElementById("drawer-toggle").getAttribute("aria-expanded")==="false"'), 'drawer must close', label, drawer);
-                        await evaluate('document.querySelector(".nav-settings button").click();true');
-                        const dialog = await evaluate('(()=>{const e=document.getElementById("settings-modal"),d=e.querySelector(".appearance-dialog"),r=d.getBoundingClientRect(),c=d.querySelector(".close-btn").getBoundingClientRect();return {visible:getComputedStyle(e).display!=="none",hidden:e.getAttribute("aria-hidden"),left:r.left,top:r.top,right:r.right,bottom:r.bottom,closeTop:c.top,closeRight:c.right,closeBottom:c.bottom,scroll:d.scrollWidth,client:d.clientWidth};})()');
-                        check(dialog.visible && dialog.hidden === 'false', 'appearance dialog must open', label, dialog);
-                        check(dialog.left >= -1 && dialog.right <= width + 1 && dialog.top >= -1 && dialog.bottom <= height + 1 && dialog.scroll <= dialog.client + 1, 'appearance dialog must fit visible viewport', label, dialog);
-                        check(dialog.closeTop >= 0 && dialog.closeRight <= width && dialog.closeBottom <= height, 'appearance close control must be reachable', label, dialog);
-                        await evaluate('document.querySelector("#settings-modal .close-btn").click();true');
-                        check(await evaluate('getComputedStyle(document.getElementById("settings-modal")).display==="none" && document.getElementById("settings-modal").getAttribute("aria-hidden")==="true"'), 'appearance dialog must close', label, dialog);
+                    for (const theme of ['light', 'dark']) {
+                        await evaluate('window.WinMNGSettings.set({language:' + JSON.stringify(language) + '});window.WinMNGSettings.setTheme(' + JSON.stringify(theme) + ');window.scrollTo(0,0);typeof refreshMobileViewport==="function"&&refreshMobileViewport();typeof updateRemoteLayout==="function"&&updateRemoteLayout();true');
+                        await pause(70);
+                        const geometry = await evaluate('(()=>{const rect=e=>{const r=e.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};},nav=document.getElementById("topNav"),main=document.getElementById("page-content");return {nav:rect(nav),main:rect(main),controls:[...nav.querySelectorAll("button,a")].map(rect),width:innerWidth,page:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,fonts:document.fonts.status};})()');
+                        const label = name + ' ' + width + 'x' + height + ' ' + language + ' ' + theme;
+                        check(Math.abs(geometry.nav.top) <= 1, 'navbar must touch viewport top', label, geometry);
+                        if (mobile) check(Math.abs(geometry.nav.left) <= 1 && Math.abs(geometry.nav.right - width) <= 1, 'navbar must span mobile viewport', label, geometry);
+                        check(geometry.page <= width + 1 && geometry.width <= width + 1, 'page must not overflow horizontally', label, geometry);
+                        check(geometry.main.top >= geometry.nav.bottom - 1, 'main must remain below navbar', label, geometry);
+                        check(geometry.controls.every(rect => rect.left >= geometry.nav.left - 1 && rect.right <= geometry.nav.right + 1 && rect.top >= geometry.nav.top - 1 && rect.bottom <= geometry.nav.bottom + 1), 'navbar controls must fit', label, geometry);
+                        if (language === 'vi' && theme === 'dark' && [320, 844].includes(width)) {
+                            await evaluate('document.getElementById("drawer-toggle").click();true');
+                            await pause(350);
+                            const drawer = await evaluate('(()=>{const e=document.getElementById("side-drawer"),r=e.getBoundingClientRect(),c=e.querySelector(".close-btn").getBoundingClientRect();return {open:e.classList.contains("open"),inert:e.inert,hidden:e.getAttribute("aria-hidden"),left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height,closeTop:c.top,closeRight:c.right,closeBottom:c.bottom,scroll:e.scrollWidth,client:e.clientWidth};})()');
+                            check(drawer.open && !drawer.inert && drawer.hidden === 'false', 'drawer must open', label, drawer);
+                            check(drawer.left >= -1 && drawer.right <= width + 1 && drawer.top >= -1 && drawer.bottom <= height + 1 && drawer.scroll <= drawer.client + 1, 'drawer must fit visible viewport', label, drawer);
+                            check(drawer.closeTop >= 0 && drawer.closeRight <= width && drawer.closeBottom <= height, 'drawer close control must be reachable', label, drawer);
+                            await evaluate('document.querySelector("#side-drawer .close-btn").click();true');
+                            check(await evaluate('!document.getElementById("side-drawer").classList.contains("open") && document.getElementById("side-drawer").inert && document.getElementById("drawer-toggle").getAttribute("aria-expanded")==="false"'), 'drawer must close', label, drawer);
+                            await evaluate('document.querySelector(".nav-settings button").click();true');
+                            const dialog = await evaluate('(()=>{const e=document.getElementById("settings-modal"),d=e.querySelector(".appearance-dialog"),r=d.getBoundingClientRect(),c=d.querySelector(".close-btn").getBoundingClientRect();return {visible:getComputedStyle(e).display!=="none",hidden:e.getAttribute("aria-hidden"),left:r.left,top:r.top,right:r.right,bottom:r.bottom,closeTop:c.top,closeRight:c.right,closeBottom:c.bottom,scroll:d.scrollWidth,client:d.clientWidth};})()');
+                            check(dialog.visible && dialog.hidden === 'false', 'appearance dialog must open', label, dialog);
+                            check(dialog.left >= -1 && dialog.right <= width + 1 && dialog.top >= -1 && dialog.bottom <= height + 1 && dialog.scroll <= dialog.client + 1, 'appearance dialog must fit visible viewport', label, dialog);
+                            check(dialog.closeTop >= 0 && dialog.closeRight <= width && dialog.closeBottom <= height, 'appearance close control must be reachable', label, dialog);
+                            await evaluate('document.querySelector("#settings-modal .close-btn").click();true');
+                            check(await evaluate('getComputedStyle(document.getElementById("settings-modal")).display==="none" && document.getElementById("settings-modal").getAttribute("aria-hidden")==="true"'), 'appearance dialog must close', label, dialog);
+                        }
                     }
-                }
                 }
             }
         }

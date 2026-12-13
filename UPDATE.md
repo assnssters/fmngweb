@@ -1,5 +1,33 @@
 # Nhật ký cập nhật
 
+## Mobile: bỏ khe trên navbar và dọn output cũ — 2026-12-13
+
+- Worker chỉ xử lý dòng `- ` đầu UTODO về dọn phần/file thừa và bố cục
+  mobile; giữ nguyên UTODO cho reviewer, không lấy tác vụ tiếp theo.
+- `static/style.css`: bỏ margin trên navbar chung (6px ở điện thoại,
+  10px ở màn hình rộng), góc trên vuông và mobile không bo góc; giữ
+  nguyên shell viewport/IME và cấu trúc client. Xoá CSS `.close` và
+  `.terminal-wrapper` không còn consumer. Xoá root `z` là ZIP 9,1 MiB
+  chỉ chứa binary Windows cũ, thêm `/z` vào ignore; dọn core dump
+  được sinh ra. Không xoá client, module hoặc dữ liệu người dùng.
+- `tests/mobile_layout_browser_smoke.cjs`: lấy sáu trang và toàn bộ
+  CSS/font/script nhúng từ release có xác thực, chạy Chromium qua
+  fixture file bảo mật. Tái hiện bản cũ top=6/10px; bản GNU và musl
+  mới đạt 144 tổ hợp màn hình/ngôn ngữ/theme, không tràn ngang hoặc
+  chồng navbar, nút vừa khung; drawer/dialog mở đóng và vừa viewport.
+  README thêm lệnh chạy. Fixture tắt API/WS, không coi là test các
+  giao thức hoặc bàn phím Android thật.
+- Kiểm chứng cục bộ: fmt, Clippy -D warnings, 155 test Rust tuần tự,
+  247 test Node không skip; release GNU và x64 musl, standalone và
+  Chromium nói trên cả hai binary; GNU HTTPS/WSS và relay đều đạt.
+  Musl stripped static PIE không interpreter/NEEDED. Chưa test
+  Android vật lý, Windows/ARM runtime hoặc CI trong lượt này.
+- Chép musl mới ra `./winmng` ngoài Git và restart preview cùng root
+  tạm tại `http://127.0.0.1:8767`, PID 2098090; login/CSS/settings/
+  navigation HTTP200, hash process/release/copy trùng nhau, cấu hình/
+  mật khẩu/ID tạm giữ nguyên. STATUS dưới 100 dòng ghi lệnh kiểm tra.
+  Checkpoint: `62b254a`, `530f51d`.
+
 ## Remote: View only và con trỏ chỉ xem — 2026-12-13
 
 - Worker chỉ xử lý dòng `- ` đầu UTODO: đổi nút cho phép điều khiển trong
