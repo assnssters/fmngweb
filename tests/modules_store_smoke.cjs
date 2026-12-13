@@ -72,7 +72,11 @@ async function main() {
             fs.writeFile(path.join(repository, 'two.zip'), second),
             fs.writeFile(path.join(repository, 'alien.zip'), zip({ 'manifest.json': JSON.stringify(manifest('3.0.0', 'alien')) })),
             fs.writeFile(path.join(repository, 'escape.zip'), zip({ 'manifest.json': JSON.stringify(manifest('6.0.0')), '../escape.txt': 'outside' })),
-            fs.writeFile(path.join(repository, 'manifest.json'), JSON.stringify(manifest('1.0.0', 'direct_module'))),
+            fs.writeFile(path.join(repository, 'manifest.json'), JSON.stringify({
+                ...manifest('1.0.0', 'direct_module'),
+                versions: ['application-owned-version'], url: 'file:///application-url',
+                package: { application: 'value' }, sha256: 'application-owned-field'
+            })),
             fs.writeFile(path.join(repository, 'broken.json'), '{broken'),
             fs.writeFile(path.join(repository, 'oversized.json'), ' '.repeat(2 * 1024 * 1024 + 1))
         ]);
@@ -183,7 +187,10 @@ async function main() {
         const direct = await browse(repo + 'manifest.json');
         assert.equal(direct.modules[0].id, 'direct_module');
         await api('/api/modules/store/install', { url: repo + 'manifest.json', id: 'direct_module', version: '1.0.0', expected_version: null });
-        assert.equal((await api('/api/modules/detail?id=direct_module')).manifest.version, '1.0.0');
+        const directDetail = await api('/api/modules/detail?id=direct_module');
+        assert.equal(directDetail.manifest.version, '1.0.0');
+        assert.deepEqual(directDetail.manifest.versions, ['application-owned-version']);
+        assert.equal(directDetail.manifest.url, 'file:///application-url');
         await api('/api/modules/delete', { id });
         assert.deepEqual((await api('/api/modules/list')).modules.map(module => module.id), ['direct_module']);
         await assert.rejects(fs.stat(directory), { code: 'ENOENT' });

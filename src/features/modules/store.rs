@@ -157,7 +157,9 @@ fn parse_catalog(source: reqwest::Url, value: Value) -> Result<Catalog> {
         }
         let name = field_text(&item, "name", &id, 256)?;
         let description = field_text(&item, "description", "", 4096)?;
-        let mut versions = if let Some(values) = item.get("versions") {
+        let mut versions = if direct {
+            vec![release(&item, &source, Some(&item))?]
+        } else if let Some(values) = item.get("versions") {
             let values = values
                 .as_array()
                 .ok_or_else(|| bad("versions must be an array"))?;
@@ -169,7 +171,7 @@ fn parse_catalog(source: reqwest::Url, value: Value) -> Result<Catalog> {
                 .map(|v| release(v, &source, None))
                 .collect::<Result<Vec<_>>>()?
         } else {
-            vec![release(&item, &source, direct.then_some(&item))?]
+            vec![release(&item, &source, None)?]
         };
         let mut labels = HashSet::new();
         if versions.iter().any(|v| !labels.insert(v.version.clone())) {
@@ -592,7 +594,7 @@ mod tests {
     }
     #[test]
     fn direct_manifest_application_fields_cannot_redirect_or_hash_the_package() {
-        let manifest = json!({"id":"direct","version":"2.0","url":"file:///application-url","package":{"application":"value"},"sha256":"application-owned-field","html":"<p>Hello</p>"});
+        let manifest = json!({"id":"direct","version":"2.0","url":"file:///application-url","package":{"application":"value"},"sha256":"application-owned-field","versions":["application-owned-version"],"html":"<p>Hello</p>"});
         let source = http_url("https://example.test/manifest.json").unwrap();
         let catalog = parse_catalog(source.clone(), manifest.clone()).unwrap();
         let release = &catalog.modules[0].versions[0];
