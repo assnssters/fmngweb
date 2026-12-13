@@ -287,6 +287,8 @@ cargo build --release --locked
 node tests/standalone_smoke.cjs ./target/release/winmng
 # Cần Chromium; đặt CHROMIUM nếu tên executable khác mặc định:
 node tests/browser_smoke.cjs ./target/release/winmng
+# Bố cục mobile trên Chromium, dùng trang/asset nhúng và fixture file:
+node tests/mobile_layout_browser_smoke.cjs ./target/release/winmng
 # HTTPS cần openssl; các smoke dùng dữ liệu tạm:
 node tests/https_smoke.cjs ./target/release/winmng
 node tests/relay_smoke.cjs ./target/release/winmng
