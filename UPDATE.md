@@ -1,5 +1,33 @@
 # Nhật ký cập nhật
 
+## Review độc lập: dọn file thừa và khe navbar mobile — 2026-12-13
+
+- Chỉ review dòng dash đầu UTODO về dọn phần/file thừa và bố cục mobile;
+  đọc diff worker 3c0be18..fd71d5c, chia agent audit CSS và shell viewport.
+  Không thấy blocker: CSS bị bỏ không có consumer, archive z chỉ chứa
+  binary Windows cũ; giữ client, module và dữ liệu người dùng.
+- Commit bd81745 tăng độ tin cậy tests/mobile_layout_browser_smoke.cjs:
+  dismiss dialog lỗi API của fixture trước khi thử, kiểm hit target và
+  chạm CDP thật để mở/đóng drawer/appearance. Xterm thực với visualViewport
+  giả lập bàn phím/zoom/pan/reset/xoay giữ nội dung trên thanh phím, thanh
+  phím bám vùng nhìn thấy và focus IME không mất. Không cần sửa client thêm.
+- GNU/musl đều đạt 144 tổ hợp sáu trang, kích thước/ngôn ngữ/theme và kiểm
+  shell bổ sung. Control dùng CSS trước sửa thất bại 120 assertion navbar
+  với top=6/10px, xác nhận regression bắt đúng khoảng hở. Đã xem ảnh render.
+- Reviewer chạy fmt, Clippy -D warnings, 155 test Rust tuần tự, 247 test
+  Node không skip; build release GNU/x64 musl, standalone cả hai binary,
+  HTTPS/WSS và relay GNU đều đạt. Musl stripped static PIE, không có
+  interpreter/NEEDED. General HTTP browser smoke thử lại vẫn timeout CDP
+  Page.navigate trước login; không ghi nhận suite này đạt. Fixture bố cục
+  dùng client nhúng thật, tắt API/WS; chưa kiểm Android vật lý, Windows/
+  ARM runtime hoặc hosted CI trong review này.
+- Restart preview bằng musl đã review tại http://127.0.0.1:8767, PID
+  2213467, cùng root tạm /tmp/fmngweb-build-preview-g6Py8I/data;
+  login/CSS/settings/navigation HTTP200, SHA process/release/./winmng khớp.
+  Config tạm giữ nguyên từng byte; password/ID vốn vắng vẫn vắng. Không
+  dùng dữ liệu thật. STATUS dưới 100 dòng ghi DONE; chỉ bỏ đúng dòng đã
+  hoàn tất khỏi UTODO, không sửa/reorder nội dung khác hoặc lấy việc sau.
+
 ## Mobile: bỏ khe trên navbar và dọn output cũ — 2026-12-13
 
 - Worker chỉ xử lý dòng `- ` đầu UTODO về dọn phần/file thừa và bố cục
