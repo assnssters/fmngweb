@@ -1,4 +1,4 @@
-# WORKER status — 2026-12-13
+# REVIEWER status — 2026-12-13
 
 Only first dash task in UTODO.md: Module Store, dynamic drawer tabs,
 repository/version support and external QEMU module. UTODO unchanged.
@@ -40,7 +40,14 @@ Actually passed locally so far:
 - Chromium actual shipped store/drawer direct+relay; external QEMU GUI Run,
   deterministic guest key/frame response, pointer/mobile ASCII, Power off.
 
-In progress / incomplete before final handoff:
+Independent review checkpoint:
+- Reviewed latest diff with three independent agents; committed direct manifest
+  versions, history-restored drawer, fullscreen permission, CPU model parsing.
+- Published external QEMU package/docs and GUI streaming/reconnect/IME/picker
+  fixes. 155 Rust and 247 Node tests passed; final release rebuilding.
+- UTODO first task remains pending final fresh-binary integration/runtime checks.
+
+Prior worker handoff (superseded as final checks complete):
 - QEMU GUI cleanup fixes/tests and publishing documentation/script; iframe
   fullscreen permission. Final rebuild/retest/restart after these changes.
 - x86_64-unknown-linux-musl release build running; no result claimed yet.
