@@ -74,9 +74,15 @@
         language.addEventListener('change', () => settings.set({ language: language.value }));
         settings.subscribe(value => { language.value = value.language; });
     }
-    document.getElementById('public-theme')?.addEventListener('click', () => {
-        settings?.setTheme(settings.getTheme() === 'dark' ? 'light' : 'dark');
-    });
+    const theme = document.getElementById('public-theme');
+    if (theme && settings) {
+        const syncTheme = () => theme.setAttribute('aria-pressed', String(settings.getTheme() === 'dark'));
+        theme.addEventListener('click', () => {
+            settings.setTheme(settings.getTheme() === 'dark' ? 'light' : 'dark');
+        });
+        window.addEventListener('winmng:theme', syncTheme);
+        syncTheme();
+    }
     document.querySelectorAll('[data-password-toggle]').forEach(button => {
         const input = document.getElementById(button.getAttribute('aria-controls'));
         if (!input) return;

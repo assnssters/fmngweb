@@ -7,9 +7,6 @@
 {% endblock %}
 {% block body_class %}login-body{% endblock %}
 {% block body %}
-<div class="login-language">
-    <select id="public-language" aria-label="Language" data-i18n-aria-label="public.language"><option value="en">English</option><option value="vi">Tiếng Việt</option></select>
-</div>
 <div class="login-box">
     <h2 id="login-title" data-i18n="{% if setup_required %}Set up administrator password{% else %}Sign in{% endif %}">{% if setup_required %}Set up administrator password{% else %}Sign in{% endif %}</h2>
     {% if setup_required %}
@@ -27,5 +24,9 @@
         <button type="submit" id="login-submit" data-i18n="{% if setup_required %}Set password{% else %}Sign in{% endif %}">{% if setup_required %}Set password{% else %}Sign in{% endif %}</button>
         <span id="login-progress" class="login-sr-only" role="status" hidden data-i18n="public.signingIn">Please wait…</span>
     </form>
+</div>
+<div class="login-preferences">
+    <button type="button" id="public-theme" aria-pressed="false" aria-label="Switch light or dark theme" data-i18n-aria-label="public.theme" title="Switch light or dark theme" data-i18n-title="public.theme"><i class="fas fa-adjust" aria-hidden="true"></i></button>
+    <select id="public-language" aria-label="Language" data-i18n-aria-label="public.language"><option value="en">English</option><option value="vi">Tiếng Việt</option></select>
 </div>
 {% endblock %}
