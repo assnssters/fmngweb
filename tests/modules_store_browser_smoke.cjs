@@ -161,6 +161,10 @@ async function main() {
         await evaluate('window.dispatchEvent(new Event("winmng:modules-changed"));true');
         await settled('!document.getElementById("drawer-module-refresh").disabled', 'drawer refresh after reorder');
         assert.deepEqual(await evaluate('Array.from(document.getElementById("drawer-module-links").children,node=>node.dataset.moduleId)'), initialOrder.slice().reverse(), 'module order persists through refresh');
+        const listFetches = await evaluate('__fetchLog.filter(item=>item.url.includes("/api/modules/list")).length');
+        await evaluate('window.dispatchEvent(new PageTransitionEvent("pagehide",{persisted:true}));window.dispatchEvent(new PageTransitionEvent("pageshow",{persisted:true}));true');
+        await settled('__fetchLog.filter(item=>item.url.includes("/api/modules/list")).length>=' + (listFetches + 2) + ' && !document.getElementById("drawer-module-refresh").disabled', 'history restoration refreshes both drawer and store');
+        assert.deepEqual(await evaluate('Array.from(document.getElementById("drawer-module-links").children,node=>node.dataset.moduleId)'), initialOrder.slice().reverse(), 'history restoration retains saved module order');
         const handle = await evaluate('(()=>{const r=document.getElementById("drawer-resize").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()');
         await call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...handle });
         await call('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: 520, y: handle.y });
