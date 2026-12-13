@@ -46,12 +46,12 @@ h1, h2, h3 { color: var(--text-color); }
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
     padding: 12px 20px;
-    border-radius: 4px;
+    border-radius: 0 0 4px 4px;
     box-shadow: 0 2px 8px rgba(15,35,60,0.04);
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin: 10px auto;
+    margin: 0 auto;
     max-width: 900px;
     position: relative;
     transition: background-color 0.3s;
@@ -212,8 +212,11 @@ button:disabled { cursor: default; opacity: .6; }
 .appearance-dialog > .close-btn { float: right; margin: -6px -8px 0 0; }
 .appearance-dialog h2 { margin: 0; font-size: 22px; font-weight: 600; }
 .appearance-dialog .theme-btn { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 38px; }
+@media (max-width: 768px) {
+    .navbar { border-radius: 0; }
+}
 @media (max-width: 480px) {
-    .navbar { padding: 10px 10px; margin: 6px auto; }
+    .navbar { padding: 10px; }
     .nav-left { gap: 6px; }
     .nav-brand { font-size: 15px; gap: 7px; }
     .nav-settings a, .nav-settings button { width: 32px; height: 34px; }
@@ -231,8 +234,6 @@ button:disabled { cursor: default; opacity: .6; }
     width: 300px;
     box-shadow: 0 10px 25px rgba(0,0,0,0.2);
 }
-.close { color: #888; float: right; font-size: 24px; font-weight: bold; cursor: pointer; }
-.close:hover { color: var(--text-color); }
 .setting-item { margin: 15px 0; font-size: 14px; }
 .theme-btn { width: 100%; padding: 8px 12px; background: var(--primary); color: #fff; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; font-weight: 500;}
 .theme-btn:hover { background: var(--primary-hover); }
@@ -248,21 +249,6 @@ button:disabled { cursor: default; opacity: .6; }
 .stat-card { background: var(--card-bg); padding: 15px; border-radius: 6px; border: 1px solid var(--card-border); transition: background-color 0.3s, border-color 0.3s; font-size: 14px;}
 .progress-bar { width: 100%; background-color: #e9ecef; border-radius: 4px; height: 10px; margin: 8px 0; overflow: hidden; }
 .progress { height: 100%; background-color: var(--primary); transition: width 0.5s ease; }
-
-/* Shell Terminal specific UI */
-.terminal-wrapper {
-    background: #000;
-    color: #00ff00;
-    padding: 20px;
-    flex: 1;
-    font-family: 'Consolas', 'Courier New', Courier, monospace;
-    border-radius: 4px;
-    box-shadow: inset 0 0 15px rgba(0,0,0,0.8);
-    overflow-y: auto;
-    font-size: 16px;
-    cursor: text;
-}
-.terminal-wrapper pre { margin: 5px 0; white-space: pre-wrap; word-break: break-all; }
 
 /* Login Page fallback specifics */
 body.login-body { display: flex; justify-content: center; align-items: center; height: 100vh; }

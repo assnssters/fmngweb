@@ -3,6 +3,7 @@
 /winmg
 /winmnt
 /winmng.exe
+/z
 /artifacts/
 *.log
 *.tmp
