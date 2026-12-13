@@ -1,5 +1,43 @@
 # Nhật ký cập nhật
 
+## Login: nút sáng/tối và ngôn ngữ ở góc dưới phải — 2026-12-13
+
+- Worker chỉ nhận dòng dash đầu UTODO về theme/ngôn ngữ trang login;
+  giữ nguyên toàn bộ UTODO cho reviewer, không lấy tác vụ tiếp theo.
+  Checkpoint triển khai 20b1669, kiểm thử ban đầu adf5429.
+- src/ui/login.html, login.css: thêm nút sáng/tối cạnh select ngôn
+  ngữ ở dưới phải; giữ form cũ rộng 350px và ở giữa trên màn hình đủ cao.
+  Grid dành chỗ cho cụm nút 44px, chừa safe-area; viewport thấp cuộn được
+  và không chồng lên form. Form nhỏ vừa màn hình 320px. Nút có type, nhãn
+  dịch và aria-pressed; nằm sau form trong thứ tự Tab. Không đổi API/auth.
+- src/ui/public.js: dùng WinMNGSettings/localStorage hiện có; đồng bộ
+  trạng thái nút khi tải, đổi theme qua API hoặc tab khác. Giữ mật khẩu/
+  confirm đang nhập, không gửi form khi đổi lựa chọn. README ghi cách dùng.
+- Agent độc lập audit production và browser test, không thấy blocker.
+  tests/login_preferences.test.cjs: bốn test cho khôi phục/lưu theme,
+  cross-tab/clear storage, bản dịch, storage bị chặn và giữ input; cả bốn
+  thất bại khi dùng public.js trước sửa, đạt trên bản mới.
+- tests/public_ui_browser_smoke.cjs: thêm chế độ nhận release binary,
+  lấy trang setup/login/wrong-password/error và mọi asset nhúng qua HTTP
+  thật từ root tạm; chạy giao diện trong fixture file cùng đường dẫn để
+  lưu lựa chọn đúng. Đạt 72 tổ hợp ba form, sáu viewport (kể cả 320×240),
+  hai ngôn ngữ/hai theme: vị trí dưới/phải, không chồng/tràn, hit test,
+  bấm chuột/cảm ứng thật và bàn phím, persistence, giữ input, submit recovery.
+  Đã xem ảnh desktop dark và setup mobile. Binary trước sửa thất bại do
+  thiếu cụm nút, xác nhận regression nhận ra giao diện cũ.
+- Đã chạy cục bộ: fmt, Clippy -D warnings, 155 test Rust tuần tự, 251
+  test Node không skip; build release GNU và x64 musl; standalone và
+  Chromium public UI nói trên đạt trên cả hai binary. Musl stripped static
+  PIE không có interpreter. General HTTP browser smoke thử lại dừng mã 143
+  trước assertion login; không ghi nhận suite đó đạt. Fixture file không
+  kiểm browser HTTP auth/navigation hoặc bàn phím Android vật lý; chưa
+  kiểm Windows/ARM runtime hay hosted CI trong lượt này.
+- Chép musl mới ra ./winmng ngoài Git, restart preview cùng root tạm
+  /tmp/fmngweb-build-preview-g6Py8I/data tại http://127.0.0.1:8767,
+  PID 2460764. Login/CSS/public.js/settings.js HTTP200, hash process khớp
+  release/copy; config/password/ID tạm không đổi. Không dùng dữ liệu thật.
+  STATUS gộp dưới 100 dòng ghi DONE, giới hạn và lệnh kiểm chứng.
+
 ## Review độc lập: dọn file thừa và khe navbar mobile — 2026-12-13
 
 - Chỉ review dòng dash đầu UTODO về dọn phần/file thừa và bố cục mobile;

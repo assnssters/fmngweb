@@ -32,6 +32,10 @@ thiết lập tại `/login`. Có thể đọc mật khẩu từ dòng đầu c�
 `--reg-pass-once-file PATH`; lệnh này không tự xóa file. Các lệnh đặt mật khẩu
 cập nhật hash rồi thoát; khởi động lại server để áp dụng mật khẩu mới.
 
+Trang đăng nhập/thiết lập có nút sáng/tối và chọn ngôn ngữ ở góc dưới bên
+phải. Lựa chọn được lưu trong trình duyệt và dùng chung với các trang quản
+lý; màn hình thấp có thể cuộn xuống để dùng các nút mà không che form.
+
 ### Cài bằng installer
 
 Chạy riêng [Build installers](.github/workflows/installers.yml) trong Actions,
@@ -287,6 +291,8 @@ cargo build --release --locked
 node tests/standalone_smoke.cjs ./target/release/winmng
 # Cần Chromium; đặt CHROMIUM nếu tên executable khác mặc định:
 node tests/browser_smoke.cjs ./target/release/winmng
+# Login/setup: trang và asset nhúng qua fixture file, 72 bố cục và nút thật:
+node tests/public_ui_browser_smoke.cjs ./target/release/winmng
 # Bố cục mobile trên Chromium, dùng trang/asset nhúng và fixture file:
 node tests/mobile_layout_browser_smoke.cjs ./target/release/winmng
 # HTTPS cần openssl; các smoke dùng dữ liệu tạm:

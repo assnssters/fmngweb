@@ -1,47 +1,50 @@
-# REVIEWER status — 2026-12-13
+# WORKER status — 2026-12-13
 
-DONE: obsolete-file cleanup and mobile layout/top navigation gap (only the
-first dash task in UTODO.md). Reviewed worker diff 3c0be18..fd71d5c with an
-independent CSS/viewport audit; no remaining blocker. Removed exactly that
-task line after validation; every other UTODO byte preserved. No next task.
+DONE: first line starting with "- " in UTODO.md only:
+"thêm sửa theme sáng tối ở trang login, sửa ngôn ngữ và theme sáng tối
+nằm dưới cùng gốc phải thay vì trên". UTODO.md unchanged byte-for-byte;
+reviewer must remove the task. No next task taken.
 
-Review findings and changes:
-- Shared navbar is flush at the viewport top, controls fit, no horizontal
-  page overflow or content overlap in 144 Chromium layout combinations.
-- Deleted .close/.terminal-wrapper CSS has no source/module consumers.
-  Deleted root z ZIP contained only the obsolete winmng.exe. Client and
-  user module/data files remain; no obsolete Python/build archive tracked.
-- bd81745 strengthens mobile smoke: real CDP touch and hit testing for
-  drawer/appearance buttons, dismisses expected file fixture error first,
-  actual xterm layout during synthetic overlay keyboard, pinch/pan/reset
-  and rotation; output stays above shortcuts and IME focus is preserved.
-- Negative control with pre-fix CSS fails 120 navbar gap assertions
-  (6px phone / 10px larger screens); current GNU and musl both pass.
-- Early reviewer checkpoint: 0014af2. Production CSS needed no extra fix.
+Implemented:
+- src/ui/login.html/login.css: light/dark button beside language select
+  at bottom right; centered original 350px form, safe-area spacing, 44px
+  controls; small/short screens scroll without controls covering form.
+- src/ui/public.js: shared saved theme/language, translated labels and
+  aria-pressed synchronized on initial load/API/cross-tab changes.
+- tests/login_preferences.test.cjs: 4 regressions, old JS fails all 4.
+- tests/public_ui_browser_smoke.cjs: optional release argument captures
+  actual embedded assets in secure file fixtures; 72 layout combinations,
+  real mouse/touch + keyboard controls, persistence/input preservation,
+  no form overlap/overflow. Old binary fails missing preferences.
+- README.md usage/check command; full details in UPDATE.md. Two agents
+  independently reviewed production/layout/tests; no blocker found.
+- Early commits: 20b1669 production, adf5429 tests. Final commit follows.
 
-Actually passed locally in this review:
+Actually passed locally:
 - cargo fmt --all -- --check
 - cargo clippy --all-targets --locked -- -D warnings
 - cargo test --locked -- --test-threads=1 (155 passed)
-- node --test tests/*.test.cjs (247 passed, zero skips)
+- node --test tests/*.test.cjs (251 passed, zero skips)
 - cargo build --release --locked
 - cargo build --release --locked --target x86_64-unknown-linux-musl
-- Standalone smoke on both GNU and musl releases.
-- Final mobile layout Chromium smoke on both GNU and musl releases.
-- HTTPS/WSS and relay smoke on GNU release.
-- Musl stripped static PIE, no interpreter/NEEDED shared libraries.
+- node tests/public_ui_browser_smoke.cjs ./target/release/winmng
+- node tests/standalone_smoke.cjs ./target/release/winmng
+- Repeat preceding 2 smoke commands with
+  ./target/x86_64-unknown-linux-musl/release/winmng (both passed).
+- Musl stripped static PIE; readelf -l shows no INTERP.
+- git diff --check; git diff --exit-code 2a3b224 -- UTODO.md
 
-Running reviewed musl: http://127.0.0.1:8767 PID 2213467.
+Running new musl: http://127.0.0.1:8767 PID 2460764.
 Same temporary root: /tmp/fmngweb-build-preview-g6Py8I/data.
-Login/CSS/settings/navigation HTTP200; process/release/ignored ./winmng SHA
-match. Temporary config bytes and absent password/ID files stay unchanged.
-Real user data untouched. No binary/generated file committed.
+Login/login.css/public.js/settings.js HTTP200; process/release/ignored
+./winmng SHA match. Temporary config/password/ID unchanged. Real user data
+untouched. No binary or generated artifacts committed.
 
-Verification limits: general HTTP browser smoke retried but CDP Page.navigate
-timed out before login assertions. Mobile smoke uses release templates,
-CSS/fonts/scripts in secure file fixtures with API/WS disabled; it tests
-layout/touch and synthetic viewport only. No physical Android keyboard,
-Windows/ARM runtime or hosted CI claimed. Details remain in UPDATE.md.
+Incomplete task work: none. Verification limits: Chromium release mode
+uses captured file fixtures, not browser HTTP auth/navigation; 240px layout
+viewport is not physical Android IME. General HTTP browser smoke retried
+but exited 143 before login assertions; no passing claim. Windows/ARM
+runtime and hosted CI not tested.
 
-Previous completed review: Module Store/drawer/versioned HTTP repos/QEMU;
-validation retained in UPDATE.md/git. External QEMU is not auto-installed.
+Previous reviewed work: mobile navbar cleanup, Module Store/drawer/
+versioned repositories/QEMU; validation retained in UPDATE.md and Git.

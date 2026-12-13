@@ -41,7 +41,7 @@ async function main() {
             html.login = await (await fetch(base + '/login')).text();
             html['wrong-password'] = await (await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password: 'wrong-password' }) })).text();
             const missing = await fetch(base + '/__public_ui_missing', { headers: { cookie } }); assert.equal(missing.status, 404); html.error404 = await missing.text();
-            const invalid = await fetch(base + '/login', { method: 'POST', body: new URLSearchParams({ password: 'x'.repeat(4097) }) }); assert.equal(invalid.status, 400); html.error400 = await invalid.text();
+            const invalid = await fetch(base + '/login', { method: 'POST', headers: { accept: 'text/html' }, body: new URLSearchParams({ password: 'x'.repeat(4097) }) }); assert.equal(invalid.status, 400); html.error400 = await invalid.text();
             const assets = new Map();
             async function asset(url) {
                 if (!assets.has(url)) { const response = await fetch(base + url); assert.equal(response.status, 200, url); assets.set(url, Buffer.from(await response.arrayBuffer())); }
@@ -155,6 +155,7 @@ async function main() {
         await navigate('login'); await layoutFits(1365);
         assert.equal(await evaluate('document.getElementById("password").autocomplete'), 'current-password');
         assert.equal(await evaluate('document.querySelectorAll("#confirm-password").length'), 0);
+        assert.equal(await evaluate('document.querySelectorAll(".login-preferences #public-theme[type=button]").length'), 1, 'login exposes a separate theme control');
         assert.equal(await evaluate('document.querySelectorAll(".public-hero,.public-panel,[data-password-toggle],.brand-mark").length'), 0, 'login keeps the original simple form');
         const formBox = await evaluate(`(() => {const r=document.querySelector('.login-box').getBoundingClientRect();return {width:r.width,x:r.x+r.width/2,y:r.y+r.height/2,background:getComputedStyle(document.body).backgroundColor,button:getComputedStyle(document.getElementById('login-submit')).backgroundColor};})()`);
         assert.equal(formBox.width, 350, 'original form retains its width and padding');
@@ -167,6 +168,11 @@ async function main() {
         await clickTheme();
         assert.equal(await evaluate('document.documentElement.classList.contains("dark-theme")'), true);
         assert.equal(await evaluate('document.getElementById("public-theme").getAttribute("aria-pressed")'), 'true');
+        await evaluate('document.getElementById("public-theme").focus();true');
+        await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' });
+        await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+        assert.equal(await evaluate('WinMNGSettings.getTheme()'), 'light', 'keyboard activation toggles theme');
+        await clickTheme();
         await evaluate('new Promise(resolve=>setTimeout(resolve,350))');
         await screenshot('login-desktop-dark');
         await navigate('setup'); await layoutFits(1365);
@@ -180,11 +186,17 @@ async function main() {
         assert.equal(await evaluate('document.getElementById("login-errors").getAttribute("role")'), 'alert');
         assert.equal(await evaluate('document.getElementById("password").getAttribute("aria-invalid")'), 'true');
         assert.equal(await evaluate('document.getElementById("password").value'), '', 'wrong password is never echoed into the form');
-        await evaluate(`document.getElementById('public-language').value='vi';document.getElementById('public-language').dispatchEvent(new Event('change'));true`);
+        await evaluate('document.getElementById("public-language").focus();true');
+        await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+        await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
+        await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+        await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+        assert.equal(await evaluate('WinMNGSettings.get().language'), 'vi', 'keyboard selection changes language');
         assert.match(await evaluate('document.getElementById("login-errors").textContent'), /Mật khẩu không đúng/);
         assert.equal(await evaluate('document.getElementById("password").placeholder'), 'Nhập mật khẩu...');
         await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
         await navigate('wrong-password'); await layoutFits(390); await screenshot('login-mobile-wrong-password');
+        assert.equal(await evaluate('document.getElementById("public-language").value'), 'vi', 'language survives navigation');
         await evaluate(`document.getElementById('password').value='test-password';const form=document.getElementById('login-form');const first=new Event('submit',{bubbles:true,cancelable:true});form.dispatchEvent(first);const second=new Event('submit',{bubbles:true,cancelable:true});form.dispatchEvent(second);window.__duplicateCancelled=second.defaultPrevented;true`);
         assert.equal(await evaluate('document.getElementById("login-submit").disabled && document.getElementById("login-form").getAttribute("aria-busy")==="true" && !document.getElementById("login-progress").hidden && __duplicateCancelled'), true, 'submit reports progress and suppresses duplicates');
         await evaluate('dispatchEvent(new PageTransitionEvent("pageshow"));true');
@@ -232,7 +244,10 @@ async function main() {
             if (chrome.exitCode === null && chrome.signalCode === null) { chrome.kill('SIGKILL'); await once(chrome, 'exit'); }
         }
         if (server) await new Promise(resolve => server.close(resolve));
-        if (manager && manager.exitCode === null && manager.signalCode === null) { manager.kill('SIGTERM'); await once(manager, 'exit'); }
+        if (manager && manager.exitCode === null && manager.signalCode === null) {
+            manager.kill('SIGTERM'); await Promise.race([once(manager, 'exit'), pause(2000)]);
+            if (manager.exitCode === null && manager.signalCode === null) { manager.kill('SIGKILL'); await once(manager, 'exit'); }
+        }
         await fixtures?.cleanup();
         await fs.rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
