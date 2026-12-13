@@ -1,7 +1,6 @@
 
 installẻ là build ở cái riêng tab action 
  nếu folder thì vào folder đó, select , sau đó âns nút select như file
-- xóa app module, thêm store module, cho phép tải module  dạng tab vào winmng, có nút tải và uninstall, làm phân drawer đủ rộng để chứa tab, chia thành 2 phần là tab mặc định ( ko thể xóa ) như terminal, remote, taskmgr và dưới là  phần động á xóa đc . cho phép thêm / fetch url  đa dạng , cho phép cho url repo thẳng vào thanh search của  phần store 
 store chia như flak hub, microsoft store á tải xong  xuất hiện tại thanh drawer kia, code thanh drawer cho phép  kéo đc
 repo  cho phép là cloudflared worker, static page,..., bạn cos gì test bằng python -m http.server giúp
 cho phép  chia theo phiên bản, chống xung đột bản cũ / mới 

@@ -1247,8 +1247,46 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   hạn, chọn port VNC loopback khả dụng, WebSocket có xác thực/hai viewer.
   GUI riêng raw RFB, chuột/phím ASCII/mobile/fullscreen; cấu hình CPU feature,
   RAM, disk/cache, kernel/initrd, mạng/audio/USB/virtio/VGA/EGL VirGL.
-- Kiểm chứng đang hoàn tất: GNU release đã build/chạy; Rust155, Node232,
+- Kiểm chứng ở checkpoint worker: GNU release đã build/chạy; Rust155, Node232,
   Clippy, store HTTP qua python3 -m http.server, store Chromium direct/relay,
   standalone/module package/HTTPS/relay đạt. QEMU thật TCG khởi động BIOS
   và phản hồi bàn phím qua RFB; viewer Chromium và review cuối đang làm.
-  Kết quả/giới hạn cuối sẽ được bổ sung trong mục này trước khi kết thúc.
+  Kết quả/giới hạn cuối nằm trong mục review độc lập bên dưới.
+
+
+## Review độc lập Module Store, drawer và QEMU — 2026-12-13
+
+- Chỉ xử lý tác vụ đầu UTODO; đọc diff và chia ba agent review Store,
+  drawer và QEMU. Sửa các lỗi nhỏ theo commit riêng: manifest trực tiếp
+  có trường versions bị hiểu nhầm; drawer không refresh sau history restore;
+  iframe thiếu quyền fullscreen; danh sách CPU lẫn CPUID flags và bỏ alias
+  PPC hợp lệ. Regression mới tái hiện được lỗi trên release trước sửa.
+- GUI QEMU dùng đúng WinMNGFiles.pick, giải mã từng phần raw RFB để tránh
+  sao chép cả framebuffer theo mỗi gói, giới hạn wire buffer 2 MiB; bỏ event
+  socket cũ, thu hồi frame/held key/modifier/repeat timer khi ngắt/mất focus.
+  Composition chỉ gửi ASCII lúc commit, không gửi Enter/Backspace lặp.
+  Bổ sung 12 regression chạy trực tiếp script GUI và Chromium thực tế.
+- modules/qemu/package.cjs xuất ZIP có thể tái lập và catalog SHA-256, chỉ
+  chứa manifest/gui nguồn; từ chối ghi đè output. README giải thích cài
+  QEMU, publish static/Worker, phiên bản, cấu hình, viewer và giới hạn audio.
+  Kho xuất thực tế đã cài qua Python HTTP -> Store trên release musl;
+  so GUI byte-for-byte và gỡ thành công, chỉ dùng root tạm.
+- Kiểm chứng source cuối: fmt/rustfmt, Clippy -D warnings, 155 test Rust
+  tuần tự và 247 test Node không skip. Build release GNU/x64 musl đạt.
+  GNU đạt store API/Python HTTP, module package, standalone, HTTPS, relay,
+  Store/drawer Chromium direct/relay và QEMU runtime/Chromium. Musl đạt
+  standalone, store API, Store/drawer Chromium relay và QEMU runtime/Chromium.
+  QEMU thật x86 TCG chuyển màn xanh sang đỏ chỉ khi nhận ASCII Z; kiểm
+  ARM64/PPC/PPC64 guest startup/stop, path đặc biệt, hai viewer/nhả permit,
+  network/USB/virtio, restart/uninstall và đóng TCP listener. Browser kiểm
+  thêm IME ASCII, reconnect, fullscreen gesture và viewer hẹp.
+- Musl ELF static PIE stripped, không có interpreter/NEEDED. Chép binary
+  ra ./winmng ngoài Git, restart cùng root tạm tại http://127.0.0.1:8767,
+  PID 1914339; login/CSS/settings/navigation HTTP200, SHA process khớp
+  release, config/auth/identity tạm giữ nguyên. Không đổi dữ liệu thật.
+- Browser fixture dùng client/asset thật qua trang file bảo mật và bridge
+  HTTP/WS có xác thực vì lỗi HTTP navigation Chromium của host. Chưa kiểm
+  Android thật, manager Windows/macOS/ARM native, CI hosted, hardware accel,
+  VirGL hoặc guest audio; không coi guest emulation là native runtime.
+  Không phát hiện blocker còn lại trong phạm vi review; ghi DONE trong
+  STATUS dưới 100 dòng và chỉ bỏ đúng dòng dash đầu UTODO, giữ phần còn lại.
