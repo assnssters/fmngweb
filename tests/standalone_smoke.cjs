@@ -125,7 +125,7 @@ async function main() {
             assert.equal((await fetch(base + '/api/processes?' + query, { headers: { cookie } })).status, 400, 'invalid process query is rejected');
         }
         const fixture = {
-            id: 'smoke_module', name: 'Smoke module', version: '1.0.0',
+            id: 'smoke_module', name: 'Tab tiếng Việt \' " <img src=x onerror=alert(1)> 😀', version: '1.0.0',
             html: '<section><h3 data-module-title>Smoke</h3><p>Inline module UI</p></section>',
             ui: { fields: [
                 { key: 'message', type: 'text', label: 'Message', default: 'module-ok' },
@@ -142,6 +142,20 @@ async function main() {
         const importedData = await imported.json();
         assert.equal(imported.status, 200, JSON.stringify(importedData));
         assert.equal(importedData.module_id, 'smoke_module');
+        const pageResponse = await fetch(base + '/app_modules/smoke_module', { headers: { cookie } });
+        assert.equal(pageResponse.status, 200, 'installed module has its own workspace page');
+        const workspace = await pageResponse.text();
+        const title = workspace.match(/<title>([\s\S]*?)<\/title>/)?.[1];
+        const section = workspace.match(/<span class="nav-current-section">([\s\S]*?)<\/span>/)?.[1];
+        const decodeText = text => text.replace(/&#(x[0-9a-f]+|[0-9]+);/gi, (_, code) => String.fromCodePoint(code[0].toLowerCase() === 'x' ? parseInt(code.slice(1), 16) : Number(code)))
+            .replace(/&quot;/g, '"').replace(/&apos;|&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+        assert.equal(decodeText(title), 'WinMNG ' + fixture.name, 'module name becomes page title');
+        assert.equal(decodeText(section), fixture.name, 'module name becomes navbar section');
+        assert.ok(!title.includes('<img') && !section.includes('<img'), 'module labels are escaped in document contexts');
+        assert.match(workspace, /id="module-tab-interface"/, 'module workspace has a primary interface panel');
+        assert.match(workspace, /href="(?:\/|&#x2f;)module_store"[^>]*data-section="modules"/i, 'Store stays a fixed navigation tab');
+        assert.doesNotMatch(workspace, /drawer-module-add|drawer-module-grip|← Modules/, 'module tab has no back or reorder buttons');
+        assert.equal((await fetch(base + '/app_modules/missing_module', { headers: { cookie } })).status, 404, 'missing module does not render an empty workspace');
         const detail = await api('/api/modules/detail?id=smoke_module');
         assert.equal(detail.manifest.html, fixture.html);
         assert.equal(detail.config.message, 'module-ok');

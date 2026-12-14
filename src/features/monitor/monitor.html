@@ -16,7 +16,7 @@ window.WinMNGSettings?.registerTranslations({
         "Keyboard": "Bàn phím",
         "Show shortcut keys": "Hiện hàng phím tắt",
         "Full screen": "Toàn màn hình",
-        "Toggle audio": "Bật/Tắt Âm thanh",
+        "Toggle audio": "Âm thanh",
         "Connecting to WebSocket...": "Kết nối WebSocket...",
         "Done": "Xong",
         "Touch controls": "Hướng Dẫn",
@@ -27,6 +27,19 @@ window.WinMNGSettings?.registerTranslations({
         "RDP Settings": "Cài đặt điều khiển từ xa",
         "Monitor": "Màn hình",
         "Resolution": "Độ phân giải",
+        "Stream limit": "Độ phân giải tối đa",
+        "Scale": "Tỷ lệ",
+        "JPEG quality": "Chất lượng JPEG",
+        "Stream profile": "Chế độ truyền",
+        "No displays found": "Chưa tìm thấy màn hình",
+        "Low data": "Tiết kiệm",
+        "Balanced": "Cân bằng",
+        "Smooth": "Mượt",
+        "Refresh displays": "Tìm lại màn hình",
+        "Reconnecting…": "Đang kết nối lại…",
+        "Waiting for first frame…": "Đang chờ hình ảnh đầu tiên…",
+        "All four desktop capture slots are in use": "Cả 4 luồng chụp màn hình đều đang bận",
+        "Audio unavailable.": "Không có âm thanh từ máy chủ.",
         "Auto (Scale)": "Tự động (co giãn)",
         "Clipboard Sync": "Đồng bộ bảng nhớ tạm",
         "Client → Server": "Thiết bị → Máy chủ",
@@ -104,6 +117,25 @@ window.WinMNGSettings?.registerTranslations({
         min-width: 0;
         min-height: 0;
         box-shadow: 0 3px 15px rgba(0, 0, 0, 0.4);
+    }
+
+    #loading-txt {
+        position: absolute;
+        z-index: 11;
+        left: 50%;
+        top: calc((100% - var(--remote-keybar-height, 0px)) / 2);
+        transform: translate(-50%, -50%);
+        box-sizing: border-box;
+        width: max-content;
+        max-width: min(420px, calc(100% - 100px));
+        padding: 9px 14px;
+        border-radius: 8px;
+        background: #16191deb;
+        color: #fff;
+        font: 14px/1.4 system-ui, sans-serif;
+        text-align: center;
+        overflow-wrap: anywhere;
+        pointer-events: none;
     }
 
     #remote-controls {
@@ -282,7 +314,16 @@ window.WinMNGSettings?.registerTranslations({
     .rdp-section h4 { margin: 0 0 14px; font-size: 15px; font-weight: 600; }
     .rdp-dialog-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
     .rdp-status { font-size: 13px; overflow-wrap: anywhere; }
-    .rdp-help { display: block; color: var(--nav-icon); margin-top: 10px; font-size: 12px; }
+    .rdp-profiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+    .rdp-profiles button { font-size: 13px; padding: 9px 4px; }
+    .rdp-profiles button[aria-pressed="true"] { color: var(--primary); border-color: currentColor; background: color-mix(in srgb, var(--primary) 10%, var(--card-bg)); }
+    .rdp-display-row { display: flex; gap: 8px; }
+    .rdp-display-row select { min-width: 0; flex: 1; }
+    .rdp-display-row select:empty { display: none; }
+    .rdp-display-row select:not(:empty) + span { display: none; }
+    .rdp-display-row span { flex: 1; align-self: center; font-size: 13px; }
+    .rdp-display-row button { padding: 6px 12px; font-size: 18px; }
+    #rdp-stream-stats { font-size: 12px; font-variant-numeric: tabular-nums; margin: 6px 0; overflow-wrap: anywhere; }
     .rdp-dialog input[type="range"] { width: 100%; accent-color: var(--primary); }
     .rdp-dialog p { line-height: 1.5; }
 
@@ -407,6 +448,7 @@ window.WinMNGSettings?.registerTranslations({
             <button type="button" id="zoom-in-btn" class="rdp-button" title="Zoom in" aria-label="Zoom in" data-i18n-title="Zoom in" data-i18n-aria-label="Zoom in">+</button>
         </div>
     </div>
+    <div id="loading-txt" role="status"></div>
     <div id="remote-viewport">
         <div id="monitor-box">
             <div id="interaction-layer"
@@ -414,9 +456,6 @@ window.WinMNGSettings?.registerTranslations({
 
             <canvas id="screen-canvas"
                 style="max-width:100%; max-height:100%; display:block; pointer-events:none;"></canvas>
-            <div id="loading-txt"
-                style="color:white; position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); font-family:monospace; z-index:11;" data-i18n="Connecting to WebSocket...">
-                Connecting to WebSocket...</div>
             <textarea id="hidden-input"
                 style="position: absolute; z-index: -1; width: 1px; height: 1px; top: 0; left: 0; opacity: 0; pointer-events: none; border: none; outline: none; font-size: 16px;"
                 autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" inputmode="text"></textarea>
@@ -441,39 +480,25 @@ window.WinMNGSettings?.registerTranslations({
                     </label>
                     <p id="rdp-settings-status" class="rdp-status" role="status" aria-live="polite"></p>
                     <div class="rdp-setting">
-                        <label for="setting-codec" class="rdp-label">Encoding / Mã hoá</label>
-                        <select id="setting-codec" class="rdp-field" onchange="updateDesktopCodec('codec')">
-                            <option value="jpeg">JPEG</option><option value="raw">Raw (RGBA)</option>
-                            <option value="h264" disabled>H.264</option><option value="h265" disabled>H.265 / HEVC</option><option value="av1" disabled>AV1</option>
-                        </select>
-                    </div>
-                    <div class="rdp-setting">
-                        <label for="setting-encoder" class="rdp-label">Encoder CPU / GPU</label>
-                        <select id="setting-encoder" class="rdp-field" disabled onchange="updateDesktopCodec('encoder')">
-                            <option value="auto">Auto</option>
-                        </select>
-                    </div>
-                    <div class="rdp-setting">
-                        <label for="setting-preset" class="rdp-label">Encoder preset</label>
-                        <select id="setting-preset" class="rdp-field" disabled onchange="updateDesktopCodec('preset')">
-                            <option value="auto">Auto</option>
-                        </select>
-                        <small class="rdp-help">CPU/GPU availability depends on FFmpeg, drivers and device permissions. Encoder failures switch to JPEG. / CPU/GPU cần FFmpeg, driver và quyền truy cập; khi lỗi sẽ chuyển sang JPEG.</small>
-                    </div>
-                    <div class="rdp-setting">
-                        <label for="setting-decoder" class="rdp-label">Decoding / Giải mã</label>
-                        <select id="setting-decoder" class="rdp-field" onchange="updateDesktopCodec('decoder')">
-                            <option value="no-preference">Auto</option><option value="prefer-hardware">Hardware / Phần cứng</option><option value="prefer-software">Software / Phần mềm</option>
-                        </select>
-                        <small id="rdp-codec-status" class="rdp-help" role="status" aria-live="polite"></small>
-                    </div>
-                    <div class="rdp-setting">
                         <label for="setting-monitor" class="rdp-label" data-i18n="Monitor">Monitor</label>
-                        <select id="setting-monitor" class="rdp-field" onchange="updateRDPConfig()"><option value="1">Display 1</option></select>
+                        <div class="rdp-display-row">
+                            <select id="setting-monitor" class="rdp-field" onchange="updateRDPConfig('monitor')"></select>
+                            <span id="rdp-display-status"></span>
+                            <button type="button" class="rdp-button rdp-secondary" disabled onclick="refreshDisplays(this)" title="Refresh displays" aria-label="Refresh displays" data-i18n-title="Refresh displays" data-i18n-aria-label="Refresh displays">↻</button>
+                        </div>
+                        <p id="rdp-stream-stats"></p>
                     </div>
                     <div class="rdp-setting">
-                        <label for="setting-resolution" class="rdp-label" data-i18n="Resolution">Resolution</label>
-                        <select id="setting-resolution" class="rdp-field" onchange="updateRDPConfig()">
+                        <span id="rdp-profile-label" class="rdp-label" data-i18n="Stream profile">Stream profile</span>
+                        <div class="rdp-profiles" role="group" aria-labelledby="rdp-profile-label">
+                            <button type="button" class="rdp-button rdp-secondary" data-profile="low" onclick="setStreamProfile('low')" data-i18n="Low data">Low data</button>
+                            <button type="button" class="rdp-button rdp-secondary" data-profile="balanced" onclick="setStreamProfile('balanced')" data-i18n="Balanced">Balanced</button>
+                            <button type="button" class="rdp-button rdp-secondary" data-profile="smooth" onclick="setStreamProfile('smooth')" data-i18n="Smooth">Smooth</button>
+                        </div>
+                    </div>
+                    <div class="rdp-setting">
+                        <label for="setting-resolution" class="rdp-label" data-i18n="Stream limit">Stream limit</label>
+                        <select id="setting-resolution" class="rdp-field" onchange="updateRDPConfig('resolution')">
                             <option value="auto" data-i18n="Auto (Scale)">Auto (Scale)</option>
                             <option value="1920x1080">1920x1080</option><option value="1600x900">1600x900</option>
                             <option value="1366x768">1366x768</option><option value="1280x720">1280x720</option><option value="854x480">854x480</option>
@@ -481,14 +506,14 @@ window.WinMNGSettings?.registerTranslations({
                     </div>
                     <div class="rdp-setting">
                         <label for="setting-fps" class="rdp-label">FPS: <b id="val-fps">25</b></label>
-                        <input type="range" id="setting-fps" min="1" max="60" value="25" oninput="document.getElementById('val-fps').innerText=this.value" onchange="updateRDPConfig()">
+                        <input type="range" id="setting-fps" min="1" max="120" value="25" oninput="document.getElementById('val-fps').innerText=this.value" onchange="updateRDPConfig()">
                     </div>
                     <div class="rdp-setting">
-                        <label for="setting-scale" class="rdp-label">Scale: <b id="val-scale">70</b>%</label>
+                        <label for="setting-scale" class="rdp-label"><span data-i18n="Scale">Scale</span>: <b id="val-scale">70</b>%</label>
                         <input type="range" id="setting-scale" min="10" max="100" value="70" oninput="document.getElementById('val-scale').innerText=this.value" onchange="updateRDPConfig()">
                     </div>
                     <div class="rdp-setting">
-                        <label for="setting-quality" class="rdp-label">Quality: <b id="val-quality">70</b>%</label>
+                        <label for="setting-quality" class="rdp-label"><span data-i18n="JPEG quality">JPEG quality</span>: <b id="val-quality">70</b>%</label>
                         <input type="range" id="setting-quality" min="10" max="100" value="70" oninput="document.getElementById('val-quality').innerText=this.value" onchange="updateRDPConfig()">
                     </div>
                     <section class="rdp-section">
@@ -553,6 +578,21 @@ window.WinMNGSettings?.registerTranslations({
 
     const RDP_STORAGE_KEY = 'rdp_config_v2';
     const remoteText = (key) => window.WinMNGSettings?.t(key, key) || key;
+    const loading = document.getElementById('loading-txt');
+    let displayDiscoveryError = '';
+    function updateDisplayLabel() {
+        document.getElementById('rdp-display-status').textContent = remoteText(displayDiscoveryError ? 'Could not load displays.' : 'No displays found');
+    }
+    function showStreamStatus(key) {
+        loading.dataset.message = key;
+        loading.textContent = remoteText(key);
+        loading.style.display = '';
+    }
+    showStreamStatus('Connecting to WebSocket...');
+    window.WinMNGSettings?.subscribe(() => {
+        if (loading.style.display !== 'none') loading.textContent = remoteText(loading.dataset.message);
+        updateDisplayLabel();
+    });
     let remoteControls = window.WinMNGSettings?.getRemoteDesktop() || { backend: 'auto', allow_input: false };
     let remoteSave = Promise.resolve();
     let remoteControlsRevision = 0;
@@ -741,10 +781,15 @@ window.WinMNGSettings?.registerTranslations({
         toolbarPointerActivation = -Infinity;
         remoteToolbarDock.classList.remove('toolbar-open-suppress');
     }, true);
+    floatingToolbar.addEventListener('pointerup', event => {
+        // Fullscreen and the IME can move a different button under this finger
+        // before the browser dispatches its compatibility click.
+        if ((event.pointerType === 'touch' || event.pointerType === 'pen') && event.target.closest('button')) {
+            toolbarPointerActivation = Date.now();
+        }
+    }, true);
     remoteToolbarDock.addEventListener('click', event => {
-        // Expanding moves the grip away from the release point. Android may
-        // retarget its compatibility click to a newly exposed toolbar button.
-        // Capture it before the button's own action or keyboard toggle runs.
+        // Allow keyboard activation and the synchronous click from pointerup.
         if (event.detail > 0 && Date.now() - toolbarPointerActivation < 750) {
             event.preventDefault();
             event.stopImmediatePropagation();
@@ -905,19 +950,20 @@ window.WinMNGSettings?.registerTranslations({
             await released;
             const value = await saveRemoteControls();
             applyRemoteControls(value);
-            await startWebSocketRDP(getCurrentCfg());
         } catch (error) {
             document.getElementById('rdp-settings-status').textContent = error.message;
             applyRemoteControls(remoteControls);
-            await startWebSocketRDP(getCurrentCfg());
             throw error;
-        } finally { toggle.disabled = false; }
+        } finally {
+            toggle.disabled = false;
+            await startWebSocketRDP(getCurrentCfg());
+        }
     }
 
-    function saveRemoteControls() {
+    function saveRemoteControls(includeInput = true) {
         remoteControlsRevision++;
         const patch = {
-            allow_input: !document.getElementById('setting-view-only').checked,
+            ...(includeInput ? { allow_input: !document.getElementById('setting-view-only').checked } : {}),
             fps: Number(document.getElementById('setting-fps').value),
             quality: Number(document.getElementById('setting-quality').value),
             scale: Number(document.getElementById('setting-scale').value) / 100
@@ -938,164 +984,108 @@ window.WinMNGSettings?.registerTranslations({
         return remoteSave.catch(error => { status.textContent = error.message; throw error; });
     }
 
-    let desktopCodecInfos = [], desktopCodecRequest = 0;
-    let desktopEncoderPreference = 'auto', desktopPresetPreference = 'auto';
-    let desktopCodecFallback = '';
-    function updateDesktopEncoderOptions() {
-        const codec = document.getElementById('setting-codec').value;
-        const encoder = document.getElementById('setting-encoder');
-        const preset = document.getElementById('setting-preset');
-        const infos = desktopCodecInfos.filter(info => info.codec === codec);
-        const option = (value, label) => {
-            const element = document.createElement('option');
-            element.value = value; element.textContent = label;
-            return element;
-        };
-        const label = info => `${info.hardware ? `GPU ${String(info.device || '').toUpperCase()}`.trim() : 'CPU'} · ${info.encoder}`;
-        encoder.replaceChildren(option('auto', infos.length ? `Auto (${label(infos[0])})` : 'Auto'));
-        for (const info of infos) encoder.append(option(info.encoder, label(info)));
-        encoder.disabled = infos.length === 0;
-        encoder.value = infos.some(info => info.encoder === desktopEncoderPreference) ? desktopEncoderPreference : 'auto';
-        desktopEncoderPreference = encoder.value;
-        const selected = infos.find(info => info.encoder === encoder.value) || infos[0];
-        const presets = Array.isArray(selected?.presets) ? selected.presets : [];
-        preset.replaceChildren(option('auto', selected?.default_preset ? `Auto (${selected.default_preset})` : 'Auto'));
-        for (const value of presets) preset.append(option(value, value));
-        preset.disabled = presets.length === 0;
-        preset.value = presets.includes(desktopPresetPreference) ? desktopPresetPreference : 'auto';
-        desktopPresetPreference = preset.value;
-    }
-    function useJpegFallback(reason) {
-        document.getElementById('setting-codec').value = 'jpeg';
-        desktopEncoderPreference = desktopPresetPreference = 'auto';
-        updateDesktopEncoderOptions();
-        desktopCodecFallback = `${reason} Switched to JPEG. / Đã chuyển sang JPEG.`;
-        document.getElementById('rdp-codec-status').textContent = desktopCodecFallback;
-        saveRDPConfig();
-    }
+    let desktopMonitorPreference = '';
     function saveRDPConfig() {
         const sel = document.getElementById('setting-monitor');
         const opt = sel.options[sel.selectedIndex];
+        if (opt) desktopMonitorPreference = opt.dataset.key || '';
         const cfg = {
-            codec: document.getElementById('setting-codec').value,
-            encoder: document.getElementById('setting-encoder').value,
-            preset: document.getElementById('setting-preset').value,
-            decoder: document.getElementById('setting-decoder').value,
+            codec: 'jpeg',
             fps: document.getElementById('setting-fps').value,
             scale: document.getElementById('setting-scale').value,
             quality: document.getElementById('setting-quality').value,
             monitor: document.getElementById('setting-monitor').value,
-            monitorKey: opt ? (opt.dataset.key || '') : '',
+            monitorKey: desktopMonitorPreference,
             resolution: document.getElementById('setting-resolution').value,
             clipC2S: document.getElementById('setting-clip-c2s').checked,
             clipS2C: document.getElementById('setting-clip-s2c').checked
         };
-        localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(cfg));
-    }
-    async function updateDesktopCodec(changed) {
-        desktopCodecFallback = '';
-        desktopEncoderPreference = changed === 'codec' ? 'auto' : document.getElementById('setting-encoder').value;
-        desktopPresetPreference = changed === 'codec' || changed === 'encoder' ? 'auto' : document.getElementById('setting-preset').value;
-        if (changed === 'decoder') await loadDesktopCodecOptions();
-        else updateDesktopEncoderOptions();
-        saveRDPConfig();
-        await startWebSocketRDP(getCurrentCfg());
-    }
-    async function loadDesktopCodecOptions() {
-        const request = ++desktopCodecRequest;
-        const select = document.getElementById('setting-codec');
-        const status = document.getElementById('rdp-codec-status');
-        const choices = new Map([...select.options].map(option => [option.value, option]));
-        try {
-            const capability = await remoteJson('/api/rdp/capabilities');
-            if (request !== desktopCodecRequest) return;
-            const available = Array.isArray(capability.codecs) ? capability.codecs.filter(info =>
-                info && ['h264', 'h265', 'av1'].includes(info.codec) && typeof info.encoder === 'string' &&
-                typeof info.codec_string === 'string').slice(0, 64) : [];
-            const supported = [];
-            for (const codec of ['h264', 'h265', 'av1']) {
-                const option = choices.get(codec), infos = available.filter(info => info.codec === codec);
-                option.disabled = !infos.length || !('VideoDecoder' in window) || !VideoDecoder.isConfigSupported;
-                option.title = !infos.length ? 'Server encoder (FFmpeg) is unavailable'
-                    : option.disabled ? 'WebCodecs decoder is not available in this browser'
-                        : `Server encoders: ${infos.map(info => info.encoder).join(', ')}`;
-                if (!option.disabled) {
-                    const compatible = [];
-                    for (const info of infos) {
-                        try {
-                            const decoded = await VideoDecoder.isConfigSupported({ codec: info.codec_string, codedWidth: 1280, codedHeight: 720, hardwareAcceleration: document.getElementById('setting-decoder').value });
-                            if (request !== desktopCodecRequest) return;
-                            if (decoded.supported) compatible.push(info);
-                        } catch (_) { /* Try another encoder profile for the same codec. */ }
-                    }
-                    option.disabled = compatible.length === 0;
-                    if (option.disabled) option.title = 'This browser does not support decoding this profile';
-                    supported.push(...compatible);
-                }
-            }
-            desktopCodecInfos = supported;
-            if (choices.get(select.value)?.disabled) select.value = 'jpeg';
-            status.textContent = supported.length
-                ? 'Choose a CPU/GPU encoder and its preset. Compressed video uses FFmpeg on the host and WebCodecs in this browser; raw uses more bandwidth.'
-                : 'JPEG and raw are built in. H.264, H.265 and AV1 require matching FFmpeg encoders and browser WebCodecs support.';
-        } catch (error) {
-            if (request !== desktopCodecRequest) return;
-            desktopCodecInfos = [];
-            for (const codec of ['h264', 'h265', 'av1']) choices.get(codec).disabled = true;
-            status.textContent = error.message;
-        }
-        if (choices.get(select.value)?.disabled) select.value = 'jpeg';
-        updateDesktopEncoderOptions();
+        try { localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(cfg)); } catch (_) {}
     }
     function loadRDPConfig() {
         try {
             const saved = localStorage.getItem(RDP_STORAGE_KEY);
             if (!saved) return;
             const cfg = JSON.parse(saved);
-            if (['jpeg', 'raw', 'h264', 'h265', 'av1'].includes(cfg.codec)) document.getElementById('setting-codec').value = cfg.codec;
-            if (typeof cfg.encoder === 'string') desktopEncoderPreference = cfg.encoder;
-            if (typeof cfg.preset === 'string') desktopPresetPreference = cfg.preset;
-            if (['no-preference', 'prefer-hardware', 'prefer-software'].includes(cfg.decoder)) document.getElementById('setting-decoder').value = cfg.decoder;
+            if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return;
             if (cfg.fps) { document.getElementById('setting-fps').value = cfg.fps; document.getElementById('val-fps').innerText = cfg.fps; }
             if (cfg.scale) { document.getElementById('setting-scale').value = cfg.scale; document.getElementById('val-scale').innerText = cfg.scale; }
             if (cfg.quality) { document.getElementById('setting-quality').value = cfg.quality; document.getElementById('val-quality').innerText = cfg.quality; }
-            if (cfg.monitor) { document.getElementById('setting-monitor').value = cfg.monitor; }
-            if (cfg.resolution) { document.getElementById('setting-resolution').value = cfg.resolution; }
+            if (typeof cfg.monitorKey === 'string') desktopMonitorPreference = cfg.monitorKey;
+            else if (typeof cfg.monitor === 'string') desktopMonitorPreference = cfg.monitor;
+            if (cfg.resolution) {
+                const resolution = document.getElementById('setting-resolution');
+                resolution.value = cfg.resolution;
+                if (!resolution.value) resolution.value = 'auto';
+            }
             if (cfg.clipC2S) { document.getElementById('setting-clip-c2s').checked = cfg.clipC2S; clipC2S = !!cfg.clipC2S; }
             if (cfg.clipS2C) { document.getElementById('setting-clip-s2c').checked = cfg.clipS2C; clipS2C = !!cfg.clipS2C; }
+            // Migrate before display discovery without losing the saved monitor or other preferences.
+            if (cfg.codec !== 'jpeg' || 'encoder' in cfg || 'preset' in cfg || 'decoder' in cfg) {
+                const { encoder, preset, decoder, ...preferences } = cfg;
+                localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify({ ...preferences, codec: 'jpeg' }));
+            }
         } catch (e) { }
+    }
+    function getStreamLimits() {
+        return {
+            fps: parseInt(document.getElementById('setting-fps').value),
+            scale: parseInt(document.getElementById('setting-scale').value) / 100,
+            quality: parseInt(document.getElementById('setting-quality').value),
+            resolution: document.getElementById('setting-resolution').value
+        };
     }
     function getCurrentCfg() {
         const sel = document.getElementById('setting-monitor');
         const opt = sel.options[sel.selectedIndex];
         const sessionId = opt && opt.dataset.sessionId !== '' ? parseInt(opt.dataset.sessionId) : null;
         const monitorIdx = opt ? parseInt(opt.dataset.monitorIdx || '1') : 1;
-        const codec = document.getElementById('setting-codec').value;
-        const encoder = document.getElementById('setting-encoder').value;
         return {
-            codec,
-            encoder: encoder === 'auto' ? (desktopCodecInfos.find(info => info.codec === codec)?.encoder || 'auto') : encoder,
-            preset: document.getElementById('setting-preset').value,
-            decoder: document.getElementById('setting-decoder').value,
-            fps: parseInt(document.getElementById('setting-fps').value),
-            scale: parseInt(document.getElementById('setting-scale').value) / 100,
-            quality: parseInt(document.getElementById('setting-quality').value),
+            codec: 'jpeg', encoder: 'builtin', preset: 'auto',
+            ...getStreamLimits(),
             monitor: monitorIdx,
-            session_id: sessionId,
-            resolution: document.getElementById('setting-resolution').value
+            session_id: sessionId
         };
     }
-    async function updateRDPConfig() {
+    const streamProfiles = { low: [15, 45, 50], balanced: [25, 70, 70], smooth: [60, 70, 65] };
+    function syncStreamControls() {
+        const cfg = getStreamLimits();
+        const auto = cfg.resolution === 'auto';
+        document.getElementById('setting-scale').disabled = !auto;
+        for (const button of document.querySelectorAll('.rdp-profiles button')) {
+            const [fps, scale, quality] = streamProfiles[button.dataset.profile];
+            button.setAttribute('aria-pressed', String(auto && cfg.fps === fps && cfg.scale === scale / 100 && cfg.quality === quality));
+        }
+    }
+    function setStreamProfile(profile) {
+        const values = streamProfiles[profile];
+        for (const [i, name] of ['fps', 'scale', 'quality'].entries()) {
+            document.getElementById('setting-' + name).value = values[i];
+            document.getElementById('val-' + name).textContent = values[i];
+        }
+        document.getElementById('setting-resolution').value = 'auto';
+        return updateRDPConfig();
+    }
+    async function updateRDPConfig(change) {
+        syncStreamControls();
         saveRDPConfig();
+        const cfg = getCurrentCfg();
         try {
-            await saveRemoteControls();
-            await startWebSocketRDP(getCurrentCfg());
+            // Updating the current stream keeps input and clipboard connected.
+            // A different desktop needs its own control socket and first frame.
+            if (change === 'monitor' || !rdpRunning || !wsConn || wsConn.readyState > 1) {
+                await startWebSocketRDP(cfg);
+            } else if (wsConn.readyState === 1) {
+                wsConn.send(JSON.stringify(cfg));
+            }
+            if (!change) await saveRemoteControls(false);
         } catch (e) {
             console.error(e);
         }
     }
 
     let wsConn = null, rdpRunning = false, stopDesktopRenderer = null, stopDesktopControl = null;
+    let initialDiscovery = true;
     let rdpSwitchToken = 0;
     function buildWsUrl(path) {
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1108,7 +1098,10 @@ window.WinMNGSettings?.registerTranslations({
         const p = path.startsWith('/') ? path : `/${path}`;
         return `${proto}//${location.host}${p}`;
     }
-    async function startWebSocketRDP(cfg) {
+    async function startWebSocketRDP(cfg, frameRetries = 0) {
+        // The last pending operation starts the stream with the latest settings.
+        if (leavingRemote || initialDiscovery || document.getElementById('setting-view-only').disabled) return;
+        const hasDisplay = document.getElementById('setting-monitor').options.length > 0;
         const switchToken = ++rdpSwitchToken;
         cancelNativeMove();
         if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
@@ -1116,40 +1109,62 @@ window.WinMNGSettings?.registerTranslations({
         clearDesktopInputSocket(wsConn);
         if (wsConn) { wsConn.onclose = null; wsConn.onerror = null; try { wsConn.close(); } catch (e) { } }
         startClipS2C();
-        if (!document.getElementById('setting-monitor').options.length) {
+        if (!hasDisplay) {
             rdpRunning = false;
-            document.getElementById('loading-txt').textContent = remoteText('No displays available. Start a desktop on this machine.');
-            document.getElementById('loading-txt').style.display = '';
+            document.getElementById('rdp-stream-stats').textContent = '';
+            showStreamStatus(displayDiscoveryError ? 'Could not load displays.' : 'No displays available. Start a desktop on this machine.');
             return;
         }
+        showStreamStatus('Waiting for first frame…');
         rdpRunning = true;
         if (switchToken !== rdpSwitchToken) return;
         const connection = new WebSocket(buildWsUrl('/ws/rdp'));
         wsConn = connection;
         connection.binaryType = 'arraybuffer';
         let acknowledgeFrames = false;
-        let recoverFrame = false;
-        const renderer = createDesktopFrameRenderer(canvas, ctx, cfg.decoder || 'no-preference',
-            () => switchToken === rdpSwitchToken,
-            failedCodec => {
-                if (switchToken !== rdpSwitchToken) return;
+        let recoverFrame = false, streamError = '', ended = false;
+        const isCurrent = () => !ended && switchToken === rdpSwitchToken;
+        const stats = document.getElementById('rdp-stream-stats');
+        let started = 0, frames = 0, bytes = 0;
+        let statsTimer;
+        if (stats) stats.textContent = loading.textContent;
+        function refreshStats() {
+            if (!isCurrent() || streamError) return;
+            const now = performance.now(), elapsed = (now - started) / 1000;
+            if (elapsed <= 0) return;
+            stats.textContent = `${canvas.width}×${canvas.height} · JPEG · ${Math.round(frames / elapsed)} FPS · ${(bytes * 8 / elapsed / 1e6).toFixed(2)} Mb/s`;
+            frames = bytes = 0; started = now;
+        }
+        const renderer = createDesktopFrameRenderer(canvas, ctx, isCurrent,
+            () => {
+                if (!isCurrent() || recoverFrame) return;
                 recoverFrame = true;
-                if (['h264', 'h265', 'av1'].includes(failedCodec)) {
-                    useJpegFallback('Video decoding failed.');
-                }
                 connection.close(1000, 'Request a fresh desktop frame');
             },
             () => {
-                if (acknowledgeFrames && connection.readyState === 1 && switchToken === rdpSwitchToken)
-                    connection.send(JSON.stringify({ type: 'frame_ack' }));
+                if (connection.readyState !== 1 || !isCurrent() || recoverFrame) return;
+                frameRetries = 0;
+                if (streamError) {
+                    streamError = '';
+                    loading.style.display = 'none';
+                }
+                if (acknowledgeFrames) connection.send(JSON.stringify({ type: 'frame_ack' }));
+                if (stats && !statsTimer) {
+                    loading.style.display = 'none';
+                    started = performance.now();
+                    stats.textContent = `${canvas.width}×${canvas.height} · JPEG`;
+                    statsTimer = setInterval(refreshStats, 1000);
+                    bytes = 0;
+                } else frames++;
             });
-        stopDesktopRenderer = renderer.stop;
+        stopDesktopRenderer = () => { if (statsTimer) clearInterval(statsTimer); renderer.stop(); };
 
         connection.onmessage = (ev) => {
-            if (switchToken !== rdpSwitchToken) return;
+            if (!isCurrent() || recoverFrame) return;
             if (typeof ev.data === 'string') {
                 let message;
-                try { message = JSON.parse(ev.data); } catch (_) { renderer.push(ev.data); return; }
+                try { message = JSON.parse(ev.data); } catch (_) { return; }
+                if (!message || typeof message !== 'object') return;
                 if (message.type === 'capabilities') {
                     acknowledgeFrames = message.frame_ack === true;
                     if (remoteInputEnabled && message.input_ws_path === '/ws/rdp/input') {
@@ -1158,32 +1173,42 @@ window.WinMNGSettings?.registerTranslations({
                     return;
                 }
                 if (message.type === 'input_ack') { acknowledgeDesktopInput(message); return; }
-                if (message.error && ['h264', 'h265', 'av1'].includes(cfg.codec)) {
-                    useJpegFallback(String(message.error));
-                    recoverFrame = true;
-                    connection.close(1000, 'Retry desktop with JPEG');
+                if (message.error) {
+                    const error = String(message.error).slice(0, 512);
+                    streamError = remoteText(error);
+                    showStreamStatus(error);
+                    if (stats) stats.textContent = streamError;
                     return;
                 }
-                if (message.type === 'desktop_format' && ['h264', 'h265', 'av1'].includes(message.codec) && typeof message.encoder === 'string') {
-                    document.getElementById('rdp-codec-status').textContent = `Encoder: ${message.encoder}${typeof message.preset === 'string' ? ` · ${message.preset}` : ''}`;
-                } else if (message.type === 'desktop_format' && desktopCodecFallback) {
-                    document.getElementById('rdp-codec-status').textContent = desktopCodecFallback;
-                }
+                renderer.push(message);
+            } else {
+                bytes += ev.data.byteLength;
+                renderer.push(ev.data);
             }
-            renderer.push(ev.data);
         };
         connection.onopen = () => {
-            if (switchToken !== rdpSwitchToken) return;
-            connection.send(JSON.stringify({ ...cfg, frame_ack: true }));
-            document.getElementById('loading-txt').style.display = 'none';
+            if (!isCurrent() || recoverFrame) return;
+            // Profile changes during the handshake can use this same socket.
+            connection.send(JSON.stringify({ ...cfg, ...getStreamLimits(), frame_ack: true, frame_window: 2 }));
         };
         connection.onclose = () => {
+            if (ended) return;
+            ended = true;
+            if (statsTimer) clearInterval(statsTimer);
             renderer.stop();
             clearDesktopInputSocket(connection);
             if (switchToken !== rdpSwitchToken) return;
+            if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
+            if (stats && !streamError) {
+                stats.textContent = remoteText('Reconnecting…');
+                showStreamStatus('Reconnecting…');
+            }
+            // A peer repeatedly sending malformed packets must not trigger a
+            // tight reconnect loop. A successful draw restores fast recovery.
+            const quick = recoverFrame && frameRetries++ < 2;
             if (rdpRunning) setTimeout(() => {
-                if (switchToken === rdpSwitchToken) startWebSocketRDP(getCurrentCfg());
-            }, recoverFrame ? 150 : 2000);
+                if (switchToken === rdpSwitchToken) startWebSocketRDP(getCurrentCfg(), frameRetries);
+            }, quick ? 150 : 2000);
         };
     }
 
@@ -1226,38 +1251,32 @@ window.WinMNGSettings?.registerTranslations({
         };
     }
 
-    function createDesktopFrameRenderer(target, context, decoderPreference, isCurrent, onFailure, onRendered = () => {}) {
-        // Keep the original helper signature for existing embedded clients
-        // and browser regression fixtures: (target, ctx, isCurrent, fail, ack).
-        if (typeof decoderPreference === 'function') {
-            onRendered = onFailure || (() => {});
-            onFailure = isCurrent;
-            isCurrent = decoderPreference;
-            decoderPreference = 'no-preference';
-        }
-        let queue = [], queuedBytes = 0, decoding = false, stopped = false, sized = false;
+    function createDesktopFrameRenderer(target, context, isCurrent, onFailure, onRendered = () => {}) {
+        const maxJpegBytes = 24 * 1024 * 1024; // Includes the 16-byte rectangle header, as on the server.
+        let queue = [], queuedBytes = 0, stopped = false, sized = false;
         let activeImage = null, activeUrl = null, decodeTimer = null;
         let wireWidth = 0, wireHeight = 0;
-        let frameFormat = { codec: 'jpeg' }, streamCodec = 'jpeg', videoDecoder = null, videoConfigKey = '', decoderNeedsKeyframe = true;
         const validSize = (w, h) => Number.isInteger(w) && Number.isInteger(h)
             && w > 0 && h > 0 && w <= 65535 && h <= 65535 && w * h <= 8388608;
-        function stop() {
-            stopped = true;
-            queue = [];
-            queuedBytes = 0;
+        function cancelDecode() {
             clearTimeout(decodeTimer); decodeTimer = null;
             if (activeImage) { activeImage.onload = null; activeImage.onerror = null; activeImage.src = ''; }
             if (activeUrl) URL.revokeObjectURL(activeUrl);
             activeImage = activeUrl = null;
-            if (videoDecoder) { try { videoDecoder.close(); } catch (_) {} videoDecoder = null; videoConfigKey = ''; }
+        }
+        function stop() {
+            stopped = true;
+            queue = [];
+            queuedBytes = 0;
+            cancelDecode();
         }
         function fail() {
             if (stopped) return;
             stop();
-            onFailure(streamCodec);
+            onFailure();
         }
         function drain() {
-            if (decoding || stopped || !isCurrent()) return;
+            if (activeImage || stopped || !isCurrent()) return;
             while (queue.length) {
                 const item = queue.shift();
                 if (item.size) {
@@ -1275,7 +1294,7 @@ window.WinMNGSettings?.registerTranslations({
                 if (x + width > target.width || y + height > target.height) { fail(); return; }
                 const image = new Image();
                 const url = URL.createObjectURL(new Blob([new Uint8Array(data, 16)], { type: 'image/jpeg' }));
-                activeImage = image; activeUrl = url; decoding = true;
+                activeImage = image; activeUrl = url;
                 // A stalled browser decoder must request a fresh frame rather
                 // than leave frame acknowledgements blocked until the socket
                 // timeout. Cancel this watchdog with the decode and stream.
@@ -1283,7 +1302,7 @@ window.WinMNGSettings?.registerTranslations({
                 image.onload = () => {
                     clearTimeout(decodeTimer); decodeTimer = null;
                     URL.revokeObjectURL(url);
-                    activeImage = activeUrl = null; decoding = false;
+                    activeImage = activeUrl = null;
                     queuedBytes -= data.byteLength;
                     if (stopped || !isCurrent()) return;
                     if (image.naturalWidth !== width || image.naturalHeight !== height) { fail(); return; }
@@ -1299,84 +1318,28 @@ window.WinMNGSettings?.registerTranslations({
         }
         function push(data) {
             if (stopped || !isCurrent()) return;
-            if (typeof data === 'string') {
-                let meta;
-                try { meta = JSON.parse(data); } catch (_) { fail(); return; }
-                if (meta.error) {
-                    document.getElementById('loading-txt').textContent = meta.error;
-                    document.getElementById('loading-txt').style.display = '';
-                    stop(); return;
-                }
-                if (meta.type === 'desktop_format') {
-                    if (meta.codec !== 'raw' && meta.codec !== 'jpeg' && !['h264', 'h265', 'av1'].includes(meta.codec)) { fail(); return; }
-                    if (meta.codec === 'h264' || meta.codec === 'h265' || meta.codec === 'av1') {
-                        if (typeof meta.codec_string !== 'string' || meta.codec_string.length > 64 || !Number.isSafeInteger(meta.timestamp_us) || meta.timestamp_us < 0) { fail(); return; }
-                    }
-                    const nextKey = `${meta.codec}:${meta.codec_string || ''}:${wireWidth}x${wireHeight}`;
-                    if (videoDecoder && nextKey !== videoConfigKey) { try { videoDecoder.close(); } catch (_) {} videoDecoder = null; videoConfigKey = ''; decoderNeedsKeyframe = true; }
-                    frameFormat = meta;
-                    streamCodec = meta.codec;
-                    return;
-                }
-                if (meta.type !== 'desktop_size') return;
-                if (!validSize(meta.width, meta.height)) { fail(); return; }
-                wireWidth = meta.width; wireHeight = meta.height;
-                queue.push({ size: true, width: meta.width, height: meta.height });
+            if (data?.type === 'desktop_format') {
+                if (data.codec !== 'jpeg') fail();
+                return;
+            }
+            if (data?.type === 'desktop_size') {
+                if (!validSize(data.width, data.height)) { fail(); return; }
+                wireWidth = data.width; wireHeight = data.height;
+                queue.push({ size: true, width: data.width, height: data.height });
             } else {
-                if (!(data instanceof ArrayBuffer) || data.byteLength < 17 || data.byteLength > 33554448) { fail(); return; }
+                if (!(data instanceof ArrayBuffer)) return;
+                if (data.byteLength < 17 || data.byteLength > maxJpegBytes) { fail(); return; }
                 const view = new DataView(data);
                 const x = view.getInt32(0, true), y = view.getInt32(4, true);
                 const width = view.getInt32(8, true), height = view.getInt32(12, true);
                 if (x < 0 || y < 0 || !validSize(width, height)) { fail(); return; }
                 if (!wireWidth && !x && !y) { wireWidth = width; wireHeight = height; }
-                if (frameFormat.codec === 'raw') {
-                    if (data.byteLength !== 16 + width * height * 4 || x + width > wireWidth || y + height > wireHeight) { fail(); return; }
-                    try {
-                        if (target.width !== wireWidth || target.height !== wireHeight) { target.width = wireWidth; target.height = wireHeight; sized = true; }
-                        context.putImageData(new ImageData(new Uint8ClampedArray(data.slice(16)), width, height), x, y);
-                        frameFormat = { codec: 'jpeg' };
-                        onRendered();
-                    } catch (_) { fail(); }
-                    return;
-                }
-                if (['h264', 'h265', 'av1'].includes(frameFormat.codec)) {
-                    if (!wireWidth || !wireHeight || x !== 0 || y !== 0 || width !== wireWidth || height !== wireHeight || !('VideoDecoder' in window)) { fail(); return; }
-                    try {
-                        if (!videoDecoder) {
-                            videoDecoder = new VideoDecoder({
-                                output(frame) {
-                                    clearTimeout(decodeTimer); decodeTimer = null;
-                                    if (stopped || !isCurrent()) { frame.close(); return; }
-                                    try { context.drawImage(frame, 0, 0, wireWidth, wireHeight); }
-                                    catch (_) { frame.close(); fail(); return; }
-                                    frame.close(); queuedBytes = 0; decoding = false; onRendered(); drain();
-                                },
-                                error() { fail(); }
-                            });
-                            // The host waits for an output acknowledgement before
-                            // sending the next frame. Disable decoder buffering so
-                            // the first frame can produce that acknowledgement.
-                            videoDecoder.configure({ codec: frameFormat.codec_string, codedWidth: wireWidth, codedHeight: wireHeight, hardwareAcceleration: decoderPreference, optimizeForLatency: true });
-                            videoConfigKey = `${frameFormat.codec}:${frameFormat.codec_string}:${wireWidth}x${wireHeight}`;
-                            decoderNeedsKeyframe = true;
-                        }
-                        if (videoDecoder.decodeQueueSize >= 2 || (decoderNeedsKeyframe && frameFormat.keyframe !== true)) { fail(); return; }
-                        decoding = true; queuedBytes += data.byteLength;
-                        decodeTimer = setTimeout(fail, 5000);
-                        videoDecoder.decode(new EncodedVideoChunk({ type: frameFormat.keyframe ? 'key' : 'delta', timestamp: frameFormat.timestamp_us || 0, data: data.slice(16) }));
-                        decoderNeedsKeyframe = false;
-                        frameFormat = { codec: 'jpeg' };
-                    } catch (_) { fail(); }
-                    return;
-                }
+                const full = !x && !y && width === wireWidth && height === wireHeight;
                 // A full frame supersedes every older delta. Legacy peers may
                 // still run ahead of decoding; discard their obsolete backlog
                 // only at this safe boundary, keeping the newest full image.
-                if (queue.length >= 3 && !x && !y && width === wireWidth && height === wireHeight) {
-                    clearTimeout(decodeTimer); decodeTimer = null;
-                    if (activeImage) { activeImage.onload = null; activeImage.onerror = null; activeImage.src = ''; }
-                    if (activeUrl) URL.revokeObjectURL(activeUrl);
-                    activeImage = activeUrl = null; decoding = false;
+                if (activeImage && queue.length >= 3 && full) {
+                    cancelDecode();
                     queue = [{ size: true, width, height }]; queuedBytes = 0;
                 }
                 queuedBytes += data.byteLength;
@@ -1384,7 +1347,7 @@ window.WinMNGSettings?.registerTranslations({
             }
             // Delta rectangles must stay ordered. On overload reconnect to obtain
             // a new full frame; discarding a rectangle would corrupt the image.
-            if (queue.length > 12 || queuedBytes > 33554432) { fail(); return; }
+            if (queue.length > 12 || queuedBytes > 2 * maxJpegBytes) { fail(); return; }
             drain();
         }
         return { push, stop };
@@ -1397,7 +1360,10 @@ window.WinMNGSettings?.registerTranslations({
         tmp.set(audioBuf); tmp.set(data, audioBuf.length); audioBuf = tmp;
         while (audioBuf.length >= AUDIO_CHUNK_BYTES) {
             const chunk = audioBuf.slice(0, AUDIO_CHUNK_BYTES); audioBuf = audioBuf.slice(AUDIO_CHUNK_BYTES);
-            if (!audioCtx) return;
+            if (!audioCtx || audioCtx.state === 'closed') return;
+            // Discard stale packets after a network burst instead of allowing
+            // playback to drift seconds behind the desktop.
+            if (nextAudioTime > audioCtx.currentTime + 0.25) continue;
             const ab = audioCtx.createBuffer(AUDIO_CH, AUDIO_CHUNK_SAMPLES, AUDIO_SR); const dv = new DataView(chunk.buffer);
             for (let ch = 0; ch < AUDIO_CH; ch++) {
                 const chData = ab.getChannelData(ch);
@@ -1409,16 +1375,33 @@ window.WinMNGSettings?.registerTranslations({
         }
     }
     function startAudio() {
-        if (abortCtrl) abortCtrl.abort(); abortCtrl = new AbortController();
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: AUDIO_SR });
-        nextAudioTime = audioCtx.currentTime + 0.1; audioBuf = new Uint8Array(0);
-        fetch('/api/monitor/audio', { signal: abortCtrl.signal }).then(response => {
+        const controller = abortCtrl = new AbortController();
+        const unavailable = () => {
+            if (controller !== abortCtrl) return;
+            stopAudio();
+            document.getElementById('rdp-settings-status').textContent = remoteText('Audio unavailable.');
+        };
+        try { audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: AUDIO_SR }); }
+        catch (_) { unavailable(); return; }
+        nextAudioTime = audioCtx.currentTime + 0.1;
+        fetch('/api/monitor/audio', { signal: controller.signal }).then(async response => {
+            if (!response.ok || !response.body) return unavailable();
             const reader = response.body.getReader();
-            function read() { reader.read().then(({ done, value }) => { if (done || !audioActive) return; decodeAndPlayPCM(value); read(); }); }
-            read();
-        }).catch(() => { });
+            while (controller === abortCtrl) {
+                const { done, value } = await reader.read();
+                if (controller !== abortCtrl) return;
+                if (done) return unavailable();
+                decodeAndPlayPCM(value);
+            }
+        }).catch(unavailable);
     }
-    function stopAudio() { audioActive = false; if (abortCtrl) abortCtrl.abort(); if (audioCtx) audioCtx.close(); document.getElementById('setting-audio').checked = false; }
+    function stopAudio() {
+        audioActive = false;
+        abortCtrl?.abort(); abortCtrl = null;
+        audioCtx?.close().catch(() => {}); audioCtx = null;
+        audioBuf = new Uint8Array(0);
+        document.getElementById('setting-audio').checked = false;
+    }
     function toggleAudio() {
         if (audioActive) stopAudio();
         else { audioActive = true; startAudio(); }
@@ -2250,17 +2233,17 @@ window.WinMNGSettings?.registerTranslations({
         }
     }
 
+    let monitorListRevision = 0;
     async function populateMonitorList() {
+        const revision = ++monitorListRevision;
+        const select = document.getElementById('setting-monitor');
+        const status = document.getElementById('rdp-settings-status');
         try {
             const data = await remoteJson('/api/monitor/list');
-            const select = document.getElementById('setting-monitor');
-            let saved = {};
-            try { saved = JSON.parse(localStorage.getItem(RDP_STORAGE_KEY) || '{}'); } catch (_) {}
-            const currKey = select.options[select.selectedIndex]?.dataset.key || saved.monitorKey || '';
-            if (!Array.isArray(data)) throw new Error(remoteText('Could not load displays.'));
-            select.replaceChildren();
-
-            data.forEach((m, i) => {
+            if (revision !== monitorListRevision || leavingRemote) return;
+            const currKey = select.value || desktopMonitorPreference;
+            if (!Array.isArray(data) || data.some(m => !m || typeof m !== 'object')) throw new Error(remoteText('Could not load displays.'));
+            const options = data.map((m, i) => {
                 const opt = document.createElement('option');
                 const key = (m.session_id !== null && m.session_id !== undefined)
                     ? `session:${m.session_id}:monitor:${m.monitor !== undefined ? m.monitor : 1}`
@@ -2269,27 +2252,43 @@ window.WinMNGSettings?.registerTranslations({
                 opt.textContent = m.label || `Display ${i + 1}`;
                 opt.dataset.key = key;
                 opt.dataset.sessionId = m.session_id !== null && m.session_id !== undefined ? String(m.session_id) : '';
-                opt.dataset.monitorIdx = m.monitor !== undefined ? String(m.monitor) : '1';
+                opt.dataset.monitorIdx = String(m.monitor ?? (m.session_id == null ? i + 1 : 1));
                 opt.dataset.type = m.type || 'local';
                 if (key === currKey) opt.selected = true;
-                select.appendChild(opt);
+                return opt;
             });
-
+            select.replaceChildren(...options);
+            if (displayDiscoveryError && status.textContent === displayDiscoveryError) status.textContent = '';
+            displayDiscoveryError = '';
+            updateDisplayLabel();
             if (select.options.length > 0 && select.selectedIndex < 0)
                 select.selectedIndex = 0;
             return select.options.length > 0;
         } catch (error) {
-            document.getElementById('rdp-settings-status').textContent = error.message;
-            return false;
+            if (revision !== monitorListRevision || leavingRemote) return;
+            displayDiscoveryError = error.message || remoteText('Could not load displays.');
+            status.textContent = displayDiscoveryError;
+            updateDisplayLabel();
+            if (!select.options.length) showStreamStatus('Could not load displays.');
         }
+    }
+    async function refreshDisplays(button) {
+        if (button) button.disabled = true;
+        const previous = document.getElementById('setting-monitor').value;
+        try {
+            const found = await populateMonitorList();
+            if (found === undefined) return;
+            const changed = previous !== document.getElementById('setting-monitor').value;
+            if (button || changed || !rdpRunning) await startWebSocketRDP(getCurrentCfg());
+        } finally { if (button) button.disabled = false; }
     }
 
     function toggleSettingsModalRDP() {
         const modal = document.getElementById('rdp-settings-modal');
         showRemoteDialog(modal.id, modal.style.display !== 'flex');
-        if (modal.style.display === 'flex') {
+        if (modal.style.display === 'flex' && !initialDiscovery) {
             loadRemoteControls().catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; });
-            populateMonitorList();
+            refreshDisplays();
         }
     }
     function toggleTutorialModal() {
@@ -2523,7 +2522,16 @@ window.WinMNGSettings?.registerTranslations({
 
     loadRDPConfig();
     applyRemoteControls(remoteControls);
-    loadDesktopCodecOptions().finally(() => loadRemoteControls(true).catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; }).then(() => populateMonitorList()).then(() => startWebSocketRDP(getCurrentCfg()))).catch(error => console.error(error));
+    Promise.all([
+        loadRemoteControls(true).catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; }),
+        populateMonitorList()
+    ]).then(() => {
+        if (leavingRemote) return;
+        initialDiscovery = false;
+        document.querySelector('.rdp-display-row button').disabled = false;
+        syncStreamControls();
+        return startWebSocketRDP(getCurrentCfg());
+    }).catch(error => console.error(error));
     window.addEventListener('pagehide', () => {
         leavingRemote = true;
         rdpRunning = false;
@@ -2535,6 +2543,10 @@ window.WinMNGSettings?.registerTranslations({
         if (wsConn) wsConn.close();
         clipboardSync.stop();
         stopAudio();
+    });
+    window.addEventListener('pageshow', event => {
+        // A restored document still has the closed sockets and stopped clipboard.
+        if (event.persisted && leavingRemote) window.location.reload();
     });
     startClipS2C();
 </script>

@@ -1,28 +1,32 @@
 //! Linux desktop capture and input adapters.
 //!
-//! X11 input and clipboard use a persistent native protocol connection.
-//! Capture and Wayland adapters use bounded helpers with the current desktop environment.
+//! X11 capture has a dedicated connection independent of input and clipboard.
+//! Wayland adapters use bounded helpers with the current desktop environment.
 use super::{MAX_CAPTURE_PIXELS, Monitor};
+use native_capture::X11Capture;
 use serde_json::Value;
 use std::{
     collections::VecDeque,
     env,
     io::{Read, Write},
-    os::{fd::AsRawFd, unix::process::CommandExt},
-    process::{Child, ChildStderr, ChildStdout, Command, Stdio},
+    os::{
+        fd::AsRawFd,
+        unix::{fs::FileTypeExt, process::CommandExt},
+    },
+    path::Path,
+    process::{Command, Stdio},
     sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
+#[path = "remote_x11_capture.rs"]
+mod native_capture;
 #[path = "remote_x11.rs"]
 mod native_x11;
 
 const MAX_RAW_BYTES: usize = 32 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
-const CAPTURE_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_CAPTURE_BACKLOG_FRAMES: usize = 1;
-const MAX_CAPTURE_STDERR_LINES: usize = 32;
 
 #[derive(Clone, Debug)]
 pub struct DesktopEnvironment {
@@ -106,20 +110,34 @@ fn backend_candidates(requested: &str, environment: &DesktopEnvironment) -> VecD
 
 fn automatic_candidates(environment: &DesktopEnvironment) -> VecDeque<String> {
     let mut candidates = VecDeque::new();
-    if let Some(selected) = environment
+    let selected = environment
         .selected_backend
         .lock()
         .ok()
-        .and_then(|v| v.clone())
-    {
-        candidates.push_back(selected);
-    }
+        .and_then(|v| v.clone());
+    // On a real Wayland session DISPLAY can be Xwayland, whose root does
+    // not contain native Wayland windows. A stale compositor name, however,
+    // should not delay X11 capture or misidentify it in capabilities.
+    let preferred = selected.as_deref().or_else(|| {
+        let socket = Path::new(environment.runtime_dir.as_deref()?)
+            .join(environment.wayland_display.as_deref()?);
+        (environment.display.is_some()
+            && !socket.metadata().is_ok_and(|m| m.file_type().is_socket()))
+        .then_some("x11")
+    });
     for (backend, available) in [
         ("wayland", environment.wayland()),
         ("x11", environment.display.is_some()),
-        ("gpu", true),
+        // An X11 failure must not redirect an automatic session to a DRM
+        // device. Explicit GPU capture and headless fallback remain available.
+        ("gpu", environment.display.is_none()),
     ] {
-        if available && !candidates.iter().any(|value| value == backend) {
+        if !available {
+            continue;
+        }
+        if Some(backend) == preferred {
+            candidates.push_front(backend.into());
+        } else {
             candidates.push_back(backend.into());
         }
     }
@@ -266,50 +284,6 @@ fn drain_pipe(pipe: &mut impl Read, bytes: &mut Vec<u8>, limit: usize) -> Result
     }
 }
 
-#[cfg(test)]
-fn parse_size(value: &str) -> Option<(u32, u32)> {
-    let geometry_end = value
-        .char_indices()
-        .skip(1)
-        .find(|(_, c)| *c == '+' || *c == '-')
-        .map(|(at, _)| at)
-        .unwrap_or(value.len());
-    let size = &value[..geometry_end];
-    let (w, h) = size.split_once('x')?;
-    let w = w.parse::<u32>().ok()?;
-    let h = h.parse::<u32>().ok()?;
-    if w == 0 || h == 0 || (w as u64 * h as u64) > MAX_CAPTURE_PIXELS {
-        None
-    } else {
-        Some((w, h))
-    }
-}
-
-#[cfg(test)]
-fn parse_offset(value: &str) -> (i32, i32) {
-    let Some(start) = value
-        .char_indices()
-        .skip(1)
-        .find(|(_, c)| *c == '+' || *c == '-')
-        .map(|(at, _)| at)
-    else {
-        return (0, 0);
-    };
-    let offset = &value[start..];
-    let Some(next) = offset
-        .char_indices()
-        .skip(1)
-        .find(|(_, c)| *c == '+' || *c == '-')
-        .map(|(at, _)| at)
-    else {
-        return (0, 0);
-    };
-    (
-        offset[..next].parse().unwrap_or(0),
-        offset[next..].parse().unwrap_or(0),
-    )
-}
-
 fn x11_monitors(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, String> {
     native_x11::monitors(environment)
 }
@@ -359,12 +333,14 @@ fn provider_monitors(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, S
     match environment.backend.as_str() {
         "wayland" => wayland_monitors(environment),
         "gpu" => {
-            let (_, width, height) =
-                super::remote_gpu::capture_bgra(&super::remote_gpu::GpuCaptureConfig {
+            let (_, width, height) = super::remote_gpu::capture_bgra(
+                &super::remote_gpu::GpuCaptureConfig {
                     card: env::var("WINMNG_GPU_CARD").unwrap_or_else(|_| "card0".into()),
                     scale: 1.0,
                     ..Default::default()
-                })?;
+                },
+                None,
+            )?;
             Ok(vec![Monitor {
                 left: 0,
                 top: 0,
@@ -457,292 +433,12 @@ pub struct Capturer {
     automatic: bool,
     monitor: usize,
     scale: f64,
-    fps: u32,
+    resolution: Option<(u32, u32)>,
     pixels: Vec<u8>,
     width: u32,
     height: u32,
     environment: DesktopEnvironment,
     x11: Option<X11Capture>,
-}
-
-/// One persistent FFmpeg process per X11 stream avoids paying process startup,
-/// X connection setup, and filter initialization on every video frame.
-struct X11Capture {
-    child: Child,
-    stdout: ChildStdout,
-    stderr: ChildStderr,
-    stderr_lines: VecDeque<String>,
-    stderr_partial: Vec<u8>,
-    pending: Vec<u8>,
-    frame_bytes: usize,
-}
-
-impl X11Capture {
-    fn start(
-        environment: &DesktopEnvironment,
-        display_input: String,
-        source_width: u32,
-        source_height: u32,
-        width: u32,
-        height: u32,
-        fps: u32,
-    ) -> Result<Self, String> {
-        let frame_bytes = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
-            .filter(|bytes| *bytes > 0 && *bytes <= MAX_RAW_BYTES)
-            .ok_or("X11 capture frame exceeds the 32 MiB buffer limit")?;
-        let mut command = Command::new("ffmpeg");
-        command
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-nostdin",
-                "-fflags",
-                "nobuffer",
-                "-flags",
-                "low_delay",
-                "-thread_queue_size",
-                "1",
-                "-f",
-                "x11grab",
-                "-framerate",
-                &fps.clamp(1, 60).to_string(),
-                "-draw_mouse",
-                "1",
-                "-video_size",
-                &format!("{source_width}x{source_height}"),
-                "-i",
-                &display_input,
-                // FFmpeg otherwise creates filter/encoder workers from every
-                // host CPU. Two scaling workers keep 1440p capture realtime
-                // without multiplying threads for each connected viewer.
-                "-filter_threads",
-                "2",
-                "-threads",
-                "1",
-                "-vf",
-                // Desktop updates favor bounded latency over the more costly
-                // default bicubic resampling before JPEG compression.
-                &format!("scale={width}:{height}:flags=fast_bilinear"),
-                "-fps_mode",
-                "passthrough",
-                "-pix_fmt",
-                "bgra",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ])
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        environment.apply(&mut command);
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("Start persistent X11 capture: {error}"))?;
-        let stdout = child.stdout.take().ok_or("Missing FFmpeg capture output")?;
-        let stderr = child.stderr.take().ok_or("Missing FFmpeg capture log")?;
-        for fd in [stdout.as_raw_fd(), stderr.as_raw_fd()] {
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-            if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
-            {
-                let error = std::io::Error::last_os_error();
-                unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-                let _ = child.wait();
-                return Err(format!("Prepare FFmpeg capture pipe: {error}"));
-            }
-        }
-        Ok(Self {
-            child,
-            stdout,
-            stderr,
-            stderr_lines: VecDeque::with_capacity(MAX_CAPTURE_STDERR_LINES),
-            stderr_partial: Vec::with_capacity(2048),
-            pending: Vec::with_capacity(frame_bytes),
-            frame_bytes,
-        })
-    }
-
-    fn read_latest(&mut self, pixels: &mut Vec<u8>) -> Result<(), String> {
-        let deadline = Instant::now() + CAPTURE_FRAME_TIMEOUT;
-        let mut ready_until = None;
-        let mut scratch = [0u8; 64 * 1024];
-        'read: loop {
-            self.drain_stderr();
-            let ready = self.pending.len() >= self.frame_bytes;
-            if ready && ready_until.is_none() {
-                // Drain immediately queued output and keep the newest complete
-                // frame, rather than allowing a slow client to build latency.
-                ready_until = Some(Instant::now() + Duration::from_millis(2));
-            }
-            let now = Instant::now();
-            if ready && ready_until.is_some_and(|at| now >= at) {
-                break;
-            }
-            if now >= deadline {
-                return Err(format!(
-                    "Timed out waiting for X11 capture frame: {}",
-                    self.stderr_text()
-                ));
-            }
-            let wait = if ready {
-                ready_until
-                    .unwrap_or(now)
-                    .saturating_duration_since(now)
-                    .min(Duration::from_millis(2))
-            } else {
-                Duration::from_millis(20)
-            };
-            let mut pollfd = libc::pollfd {
-                fd: self.stdout.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            let timeout_ms = wait.as_millis().clamp(1, 20) as i32;
-            let polled = unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
-            if polled < 0 {
-                let error = std::io::Error::last_os_error();
-                if error.kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(format!("Wait for X11 capture frame: {error}"));
-            }
-            if polled == 0 {
-                if !ready
-                    && let Some(status) = self
-                        .child
-                        .try_wait()
-                        .map_err(|error| format!("Check FFmpeg capture process: {error}"))?
-                {
-                    return Err(format!(
-                        "FFmpeg capture process exited ({status}): {}",
-                        self.stderr_text()
-                    ));
-                }
-                continue;
-            }
-            if pollfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
-                && pollfd.revents & libc::POLLIN == 0
-            {
-                if self.pending.len() >= self.frame_bytes {
-                    break;
-                }
-                return Err(format!(
-                    "FFmpeg capture pipe closed: {}",
-                    self.stderr_text()
-                ));
-            }
-            loop {
-                match self.stdout.read(&mut scratch) {
-                    Ok(0) => {
-                        if self.pending.len() >= self.frame_bytes {
-                            break 'read;
-                        }
-                        return Err(format!(
-                            "FFmpeg capture stream ended: {}",
-                            self.stderr_text()
-                        ));
-                    }
-                    Ok(count) => {
-                        self.pending.extend_from_slice(&scratch[..count]);
-                        self.trim_backlog();
-                        if self.pending.len() >= self.frame_bytes && ready_until.is_none() {
-                            ready_until = Some(Instant::now() + Duration::from_millis(2));
-                        }
-                        if ready_until.is_some_and(|at| Instant::now() >= at) {
-                            break;
-                        }
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(error) => return Err(format!("Read X11 capture frame: {error}")),
-                }
-            }
-        }
-        let complete_frames = self.pending.len() / self.frame_bytes;
-        if complete_frames == 0 {
-            return Err("FFmpeg returned an incomplete X11 frame".into());
-        }
-        let latest = (complete_frames - 1) * self.frame_bytes;
-        pixels.clear();
-        pixels.extend_from_slice(&self.pending[latest..latest + self.frame_bytes]);
-        // Retain only bytes from the incomplete tail, if any.
-        self.pending.drain(..latest + self.frame_bytes);
-        Ok(())
-    }
-
-    fn trim_backlog(&mut self) {
-        let limit = self
-            .frame_bytes
-            .saturating_mul(MAX_CAPTURE_BACKLOG_FRAMES + 1);
-        if self.pending.len() > limit {
-            let complete = self.pending.len() / self.frame_bytes;
-            let drop_bytes = complete.saturating_sub(MAX_CAPTURE_BACKLOG_FRAMES) * self.frame_bytes;
-            if drop_bytes > 0 {
-                self.pending.drain(..drop_bytes);
-            }
-        }
-    }
-
-    fn stderr_text(&self) -> String {
-        self.stderr_lines
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
-    fn drain_stderr(&mut self) {
-        let mut bytes = [0u8; 2048];
-        let mut drained = 0usize;
-        loop {
-            let count = match self.stderr.read(&mut bytes) {
-                Ok(0) | Err(_) => break,
-                Ok(count) => count,
-            };
-            for byte in &bytes[..count] {
-                if *byte == b'\n' {
-                    let line = String::from_utf8_lossy(&self.stderr_partial)
-                        .trim()
-                        .to_owned();
-                    if !line.is_empty() {
-                        if self.stderr_lines.len() == MAX_CAPTURE_STDERR_LINES {
-                            self.stderr_lines.pop_front();
-                        }
-                        self.stderr_lines.push_back(line);
-                    }
-                    self.stderr_partial.clear();
-                } else if self.stderr_partial.len() < 2048 {
-                    self.stderr_partial.push(*byte);
-                }
-            }
-            drained += count;
-            if drained >= 64 * 1024 {
-                break;
-            }
-        }
-    }
-}
-
-impl Drop for X11Capture {
-    fn drop(&mut self) {
-        unsafe {
-            libc::kill(-(self.child.id() as i32), libc::SIGTERM);
-        }
-        let until = Instant::now() + Duration::from_millis(150);
-        while Instant::now() < until {
-            if self.child.try_wait().ok().flatten().is_some() {
-                break;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        unsafe {
-            libc::kill(-(self.child.id() as i32), libc::SIGKILL);
-        }
-        let _ = self.child.wait();
-    }
 }
 
 impl Capturer {
@@ -751,15 +447,7 @@ impl Capturer {
         scale: f64,
         backend: &str,
         environment: &DesktopEnvironment,
-    ) -> Result<Self, String> {
-        Self::new_backend_in_fps(index, scale, backend, environment, 25)
-    }
-    pub fn new_backend_in_fps(
-        index: usize,
-        scale: f64,
-        backend: &str,
-        environment: &DesktopEnvironment,
-        fps: u32,
+        resolution: Option<(u32, u32)>,
     ) -> Result<Self, String> {
         let mut environment = environment.clone();
         let automatic = requested_backend(backend) == "auto";
@@ -784,7 +472,7 @@ impl Capturer {
             automatic,
             monitor: index.max(1),
             scale: scale.clamp(0.1, 1.0),
-            fps: fps.clamp(1, 60),
+            resolution,
             pixels: Vec::new(),
             width: 0,
             height: 0,
@@ -819,12 +507,14 @@ impl Capturer {
     }
     fn capture_frame(&mut self) -> Result<(), String> {
         if self.backend == "gpu" {
-            let (pixels, width, height) =
-                super::remote_gpu::capture_bgra(&super::remote_gpu::GpuCaptureConfig {
+            let (pixels, width, height) = super::remote_gpu::capture_bgra(
+                &super::remote_gpu::GpuCaptureConfig {
                     card: env::var("WINMNG_GPU_CARD").unwrap_or_else(|_| "card0".into()),
                     scale: self.scale,
                     quality: 70,
-                })?;
+                },
+                self.resolution,
+            )?;
             self.pixels = pixels;
             self.width = width;
             self.height = height;
@@ -838,7 +528,8 @@ impl Capturer {
                 None,
             )?;
             let (rgb, w, h) = parse_ppm(&ppm)?;
-            let (pixels, out_w, out_h) = scale_rgb_to_bgra(rgb, w, h, self.scale);
+            let scale = super::capture_scale(w, h, self.scale, self.resolution);
+            let (pixels, out_w, out_h) = scale_rgb_to_bgra(rgb, w, h, scale);
             self.pixels = pixels;
             self.width = out_w;
             self.height = out_h;
@@ -848,33 +539,24 @@ impl Capturer {
                 let m = *monitors
                     .get(self.monitor - 1)
                     .ok_or("Display index is unavailable")?;
-                let width = ((m.width as f64 * self.scale).round() as u32).max(1);
-                let height = ((m.height as f64 * self.scale).round() as u32).max(1);
+                let scale = super::capture_scale(m.width, m.height, self.scale, self.resolution);
+                let width = ((m.width as f64 * scale).round() as u32).max(1);
+                let height = ((m.height as f64 * scale).round() as u32).max(1);
                 if width as u64 * height as u64 > MAX_CAPTURE_PIXELS {
                     return Err("Desktop stream exceeds 8 megapixels; reduce capture scale".into());
                 }
-                let display = self
-                    .environment
-                    .display
-                    .as_deref()
-                    .ok_or("DISPLAY is not set")?;
-                let input = format!("{display}+{},{}", m.left, m.top);
-                self.x11 = Some(X11Capture::start(
-                    &self.environment,
-                    input,
-                    m.width,
-                    m.height,
-                    width,
-                    height,
-                    self.fps,
-                )?);
+                self.x11 = Some(
+                    X11Capture::start(&self.environment, m, width, height)
+                        .map_err(|e| format!("Open X11 capture: {e}"))?,
+                );
                 self.width = width;
                 self.height = height;
             }
             self.x11
                 .as_mut()
                 .expect("X11 capture initialized")
-                .read_latest(&mut self.pixels)?;
+                .read_frame(&mut self.pixels)
+                .map_err(|e| format!("Read X11 frame: {e}"))?;
         }
         Ok(())
     }
@@ -972,7 +654,8 @@ pub fn clipboard_set_in(text: &str, environment: &DesktopEnvironment) -> Result<
 }
 
 pub fn capabilities_in(environment: &DesktopEnvironment) -> Value {
-    let gpu = super::remote_gpu::capabilities();
+    let backend = chosen_backend(&environment.backend, environment);
+    let gpu = (backend == "gpu").then(super::remote_gpu::capabilities);
     let native = if environment.display.is_some() {
         native_x11::probe(environment).ok()
     } else {
@@ -980,10 +663,16 @@ pub fn capabilities_in(environment: &DesktopEnvironment) -> Value {
     };
     serde_json::json!({
         "platform": "linux",
-        "display": chosen_backend(&environment.backend, environment),
-        "capture": { "x11": executable("ffmpeg") && native.is_some(), "wayland": executable("grim") && environment.wayland(), "gpu": gpu.available, "gpu_detail": gpu.detail, "gpu_devices": gpu.devices },
-        "input": { "x11": native.unwrap_or(false), "wayland": executable("wtype") && environment.wayland() },
-        "clipboard": { "x11": native.is_some(), "wayland": executable("wl-copy") && executable("wl-paste") && environment.wayland() }
+        "display": backend,
+        "capture": {
+            "x11": native.is_some(),
+            "wayland": environment.wayland() && executable("grim"),
+            "gpu": gpu.as_ref().is_some_and(|g| g.available),
+            "gpu_detail": gpu.as_ref().map_or("GPU capture is not selected", |g| g.detail.as_str()),
+            "gpu_devices": gpu.as_ref().map_or(&[][..], |g| g.devices.as_slice())
+        },
+        "input": { "x11": native.unwrap_or(false), "wayland": environment.wayland() && executable("wtype") },
+        "clipboard": { "x11": native.is_some(), "wayland": environment.wayland() && executable("wl-copy") && executable("wl-paste") }
     })
 }
 
@@ -1010,22 +699,22 @@ mod tests {
         };
         assert_eq!(
             automatic_candidates(&environment),
-            VecDeque::from(["wayland".to_owned(), "x11".to_owned(), "gpu".to_owned()])
+            VecDeque::from(["x11".to_owned(), "wayland".to_owned()])
         );
         let input_environment = environment.clone();
         remember_backend(&environment, "x11");
         assert_eq!(
             automatic_candidates(&input_environment),
-            VecDeque::from(["x11".to_owned(), "wayland".to_owned(), "gpu".to_owned()])
+            VecDeque::from(["x11".to_owned(), "wayland".to_owned()])
         );
         let mut held_button_environment = input_environment.clone();
         held_button_environment.freeze_backend();
-        remember_backend(&environment, "gpu");
+        remember_backend(&environment, "wayland");
         assert_eq!(
             automatic_candidates(&input_environment)
                 .front()
                 .map(String::as_str),
-            Some("gpu")
+            Some("wayland")
         );
         assert_eq!(
             held_button_environment.backend, "x11",
@@ -1042,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn automatic_gpu_fallback_does_not_inject_into_an_unrelated_x11_desktop() {
+    fn explicit_gpu_does_not_inject_into_an_unrelated_x11_desktop() {
         let environment = DesktopEnvironment {
             backend: "gpu".into(),
             display: Some(":42".into()),
@@ -1082,102 +771,20 @@ mod tests {
         );
     }
 
-    fn capture_from_script(script: &str) -> X11Capture {
-        let mut child = Command::new("sh")
-            .args(["-c", script])
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
-        for fd in [stdout.as_raw_fd(), stderr.as_raw_fd()] {
-            let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-            assert!(flags >= 0);
-            assert!(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0);
-        }
-        X11Capture {
-            child,
-            stdout,
-            stderr,
-            stderr_lines: VecDeque::new(),
-            stderr_partial: Vec::new(),
-            pending: Vec::new(),
-            frame_bytes: 4,
-        }
-    }
-
     #[test]
-    fn a_successful_frame_pins_the_stream_provider_and_remembers_it_for_input() {
-        let environment = DesktopEnvironment::default();
-        let mut capture = Capturer {
-            backend: "x11".into(),
-            fallbacks: VecDeque::from(["wayland".to_owned(), "gpu".to_owned()]),
-            automatic: true,
-            monitor: 1,
-            scale: 1.0,
-            fps: 25,
-            pixels: Vec::new(),
-            width: 1,
-            height: 1,
-            environment: environment.clone(),
-            x11: Some(capture_from_script("printf ABCD; IFS= read -r signal")),
+    fn automatic_x11_does_not_probe_drm_even_with_a_cached_gpu_selection() {
+        let environment = DesktopEnvironment {
+            display: Some(":42.1".into()),
+            wayland_display: None,
+            ..Default::default()
         };
-        assert_eq!(capture.frame().unwrap(), (&b"ABCD"[..], 1, 1));
-        assert!(
-            capture.fallbacks.is_empty(),
-            "an established stream never redirects input to another desktop provider"
-        );
+        remember_backend(&environment, "gpu");
         assert_eq!(
-            environment.selected_backend.lock().unwrap().as_deref(),
-            Some("x11")
+            automatic_candidates(&environment),
+            VecDeque::from(["x11".to_owned()])
         );
     }
 
-    #[test]
-    fn capture_reads_newest_frame_without_losing_partial_tail() {
-        let mut capture = capture_from_script(
-            "printf ABCD1234WX; IFS= read -r signal; printf YZ; IFS= read -r signal",
-        );
-        let mut pixels = Vec::new();
-        capture.read_latest(&mut pixels).unwrap();
-        assert_eq!(pixels, b"1234");
-        assert_eq!(capture.pending, b"WX");
-        capture
-            .child
-            .stdin
-            .as_mut()
-            .unwrap()
-            .write_all(b"\n")
-            .unwrap();
-        capture.read_latest(&mut pixels).unwrap();
-        assert_eq!(pixels, b"WXYZ");
-        assert!(capture.pending.is_empty());
-        let pid = capture.child.id();
-        drop(capture);
-        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
-    }
-
-    #[test]
-    fn capture_delivers_final_complete_frame_and_rejects_truncated_eof() {
-        let mut capture = capture_from_script("printf ABCD1234");
-        let mut pixels = Vec::new();
-        capture.read_latest(&mut pixels).unwrap();
-        assert_eq!(pixels, b"1234");
-        assert!(capture.read_latest(&mut pixels).is_err());
-
-        let mut truncated = capture_from_script("printf WX");
-        assert!(truncated.read_latest(&mut pixels).is_err());
-    }
-
-    #[test]
-    fn parses_x11_geometry() {
-        assert_eq!(parse_size("1920x1080+10+20"), Some((1920, 1080)));
-        assert_eq!(parse_offset("1920x1080+10+20"), (10, 20));
-        assert!(parse_size("0x100+0+0").is_none());
-    }
     #[test]
     fn parses_ppm_and_limits_dimensions() {
         let ppm = b"P6\n2 1\n255\n\x01\x02\x03\x04\x05\x06";

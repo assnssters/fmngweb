@@ -1,4 +1,4 @@
-// Two clients share one terminal safely while separate terminals stay usable.
+// Many clients share input and output on one terminal while control stays per-session.
 // All server data, shell commands and files stay inside a temporary directory.
 // node tests/shell_ownership_smoke.cjs ./target/release/winmng
 const assert = require('node:assert/strict');
@@ -64,7 +64,7 @@ class ShellSocket {
                 if (opcode === 9) { this.send(payload, 10); continue; }
                 if (opcode === 1) {
                     this.output = (this.output + payload.toString()).slice(-128 * 1024);
-                    this.send('\x02ack:' + payload.length);
+                    if (this.negotiated) this.send('\x02ack:' + payload.length);
                     this.onOutput?.(payload.toString());
                 } else if (opcode === 2) {
                     const prefix = payload.subarray(0, 4).toString();
@@ -112,13 +112,19 @@ async function main() {
         server.stdout.on('data', bytes => { logs += bytes; });
         server.stderr.on('data', bytes => { logs += bytes; });
         const base = await until(() => logs.match(/listening on (http:\/\/\S+)/)?.[1], 'server listener');
-        const login = await fetch(base + '/login', {
-            method: 'POST', redirect: 'manual',
-            headers: { 'content-type': 'application/x-www-form-urlencoded' },
-            body: 'password=ownership-smoke-password'
-        });
-        assert.ok([302, 303].includes(login.status), 'authenticated fixture');
-        const cookie = login.headers.get('set-cookie').split(';')[0];
+        async function loginCookie() {
+            const response = await fetch(base + '/login', {
+                method: 'POST', redirect: 'manual',
+                headers: { 'content-type': 'application/x-www-form-urlencoded' },
+                body: 'password=ownership-smoke-password'
+            });
+            assert.ok([302, 303].includes(response.status), 'independent authenticated client');
+            return response.headers.get('set-cookie').split(';')[0];
+        }
+        const cookies = [];
+        for (let index = 0; index < 12; index++) cookies.push(await loginCookie());
+        assert.equal(new Set(cookies).size, cookies.length, 'every writer has an independent login');
+        const [cookie, secondCookie] = cookies;
         async function api(route, body, method = body === undefined ? 'GET' : 'POST') {
             return fetch(base + route, {
                 method, headers: { cookie, 'content-type': 'application/json' },
@@ -128,24 +134,69 @@ async function main() {
         const created = await api('/api/shell/sessions', { type: 'user' });
         assert.equal(created.status, 200);
         const { id } = await created.json();
-        const socketUrl = sid => base.replace(/^http/, 'ws') + '/ws/shell?sid=' + encodeURIComponent(sid) + '&output_ack=true&control=true';
-        async function connect(sid = id) {
-            const socket = new ShellSocket(socketUrl(sid), cookie);
+        async function open(sid, sessionCookie, options = '&output_ack=true&control=true') {
+            const url = base.replace(/^http/, 'ws') + '/ws/shell?sid=' + encodeURIComponent(sid) + options;
+            const socket = new ShellSocket(url, sessionCookie);
             sockets.push(socket);
+            await until(() => socket.httpStatus || socket.readyState === 3, 'WebSocket upgrade response');
+            return socket;
+        }
+        async function connect(sid = id, sessionCookie = cookie) {
+            const socket = await open(sid, sessionCookie);
+            assert.equal(socket.httpStatus, 101, 'authenticated WebSocket upgrade');
             await until(() => socket.state && socket.negotiated, 'terminal control negotiation');
             assert.deepEqual(socket.errors, []);
             return socket;
         }
         const exists = file => fs.stat(path.join(temporary, file)).then(() => true, () => false);
         const read = file => fs.readFile(path.join(temporary, file), 'utf8').catch(() => '');
+        assert.equal((await open(id, '')).httpStatus, 401, 'shared input still requires login');
         const first = await connect();
-        assert.equal(first.state.controlled, true, 'first client owns input');
+        assert.equal(first.state.controlled, true, 'first client controls resize and deletion');
+        assert.equal(first.state.shared_input, true, 'input sharing is advertised');
+        assert.equal(first.state.participants, 1);
         const originalKey = first.state.controller_key;
         assert.ok(typeof originalKey === 'string' && originalKey.length >= 16, 'server-generated owner key');
-        const second = await connect();
-        assert.equal(second.state.controlled, false, 'second machine starts read-only');
-        assert.equal(second.state.controller_key, null, 'viewers never receive owner key');
-        assert.equal(second.state.available, false);
+        const second = await connect(id, secondCookie);
+        const closeIfAlone = (sid, key) => api(`/api/shell/sessions/${sid}?controller_key=${encodeURIComponent(key)}&if_alone=true`, undefined, 'DELETE');
+        const racedClose = await closeIfAlone(id, originalKey);
+        assert.equal(racedClose.status, 200);
+        assert.equal((await racedClose.json()).ended, false, 'a new participant prevents an ordinary close from killing the shared process');
+        const others = await Promise.all(cookies.slice(2).map(login => connect(id, login)));
+        const sharedClients = [first, second, ...others];
+        await until(() => sharedClients.every(client => client.state.participants === sharedClients.length), 'all twelve participants see the shared count');
+        for (const client of sharedClients.slice(1)) {
+            assert.equal(client.state.controlled, false, 'joining does not take resize/delete control');
+            assert.equal(client.state.controller_key, null, 'only the controller receives its key');
+            assert.equal(client.state.available, false);
+            assert.equal(client.state.shared_input, true);
+        }
+
+        // Large messages exceed a typical single PTY write. Capture the raw
+        // stream so line editing, input echo and canonical line limits cannot
+        // hide dropped or interleaved bytes. Arrival order may vary by socket.
+        const blockSize = 24 * 1024;
+        const blocks = sharedClients.map((_, i) => String.fromCharCode(65 + i).repeat(blockSize));
+        second.send(`mode=$(stty -g); stty raw -echo; printf '\\162eady-blocks'; head -c ${blocks.length * blockSize} > blocks; stty "$mode"; printf '\\144one-blocks\\n'\r`);
+        await until(() => first.output.includes('ready-blocks'), 'raw PTY reader ready');
+        sharedClients.forEach((client, i) => client.send(blocks[i], i % 2 ? 2 : 1));
+        await until(() => sharedClients.every(client => client.output.includes('done-blocks')), 'text and binary input complete for all writers');
+        const recorded = await read('blocks');
+        assert.equal(recorded.length, blocks.length * blockSize);
+        const received = blocks.map((_, i) => recorded.slice(i * blockSize, (i + 1) * blockSize));
+        assert.deepEqual(received.map(block => blocks.indexOf(block)).sort((a, b) => a - b), blocks.map((_, i) => i), 'each message arrives intact exactly once');
+
+        // Fill the PTY input buffer while the foreground process is writing
+        // instead of reading. The paste must not block ACKs, output or Leave.
+        const pasting = await connect(id, secondCookie);
+        first.send(`mode=$(stty -g); stty raw -echo; printf '\\160aste-ready'; sleep 0.2; printf '\\160aste-progress'; sleep 2; head -c 49152 > pasted; stty "$mode"; printf '\\160aste-done\\n'\r`);
+        await until(() => pasting.output.includes('paste-ready'), 'pasting device ready');
+        pasting.send('v'.repeat(49152));
+        await until(() => pasting.output.includes('paste-progress'), 'pasting device receives output while its write is blocked', 1500);
+        pasting.close();
+        await until(() => first.state.participants === 12, 'blocked paste does not retain the viewer', 1200);
+        await until(() => first.output.includes('paste-done'), 'accepted paste drains after Leave');
+        assert.equal(await read('pasted'), 'v'.repeat(49152));
 
         const independentCreated = await api('/api/shell/sessions', { type: 'user' });
         assert.equal(independentCreated.status, 200);
@@ -158,23 +209,18 @@ async function main() {
         independent.send('\x0197;29');
         await until(() => independent.state.cols === 97 && independent.state.rows === 29, 'independent terminal grid');
         assert.equal(first.state.controlled, true, 'opening another terminal preserves the first controller');
-        assert.equal(second.state.controlled, false, 'another terminal does not change viewer permissions');
+        assert.equal(second.state.controlled, false, 'another terminal does not change control');
         assert.equal((await api('/api/shell/sessions/' + id + '?controller_key=' + encodeURIComponent(independentKey), undefined, 'DELETE')).status, 409, 'a controller key cannot authorize a different terminal');
 
         first.send('\x01111;33');
-        await until(() => first.state.cols === 111 && second.state.cols === 111 && second.state.rows === 33, 'shared owner terminal grid');
-        second.send('printf bad > forbidden-text\r');
-        second.send('printf bad > forbidden-binary\r', 2);
+        await until(() => sharedClients.every(client => client.state.cols === 111 && client.state.rows === 33), 'all participants receive the same grid');
         second.send('\x0157;17');
-        first.send("stty size > grid; printf owner > first-owner; printf '\\163hared-output-marker\\n'\r");
+        second.send("stty size > grid; printf '\\163hared-output-marker\\n'\r", 2);
         independent.send('stty size > independent-grid; printf independent > independent-owner\r');
-        await until(() => exists('first-owner'), 'owner input executes');
-        await until(() => exists('independent-owner'), 'two terminal owners can execute concurrently');
-        await until(() => second.output.includes('shared-output-marker'), 'read-only client receives live output');
-        assert.equal((await read('grid')).trim(), '33 111', 'viewer cannot resize owner terminal');
+        await until(() => exists('independent-owner'), 'two terminals can execute concurrently');
+        await until(() => sharedClients.every(client => client.output.includes('shared-output-marker')), 'every participant receives live output');
+        assert.equal((await read('grid')).trim(), '33 111', 'only the controller can resize');
         assert.equal((await read('independent-grid')).trim(), '29 97', 'each terminal keeps its own grid');
-        assert.equal(await exists('forbidden-text'), false, 'viewer text cannot reach PTY');
-        assert.equal(await exists('forbidden-binary'), false, 'viewer binary cannot bypass ownership');
         assert.equal((await api('/api/shell/sessions/' + id, undefined, 'DELETE')).status, 409, 'plain HTTP cannot delete an attached terminal');
         assert.equal((await api('/api/shell/sessions/' + id + '?controller_key=wrong', undefined, 'DELETE')).status, 409);
 
@@ -184,11 +230,11 @@ async function main() {
         const secondKey = second.state.controller_key;
         assert.notEqual(secondKey, originalKey, 'takeover rotates capability');
         assert.equal(first.state.controller_key, null, 'old client loses owner capability');
-        first.send('printf bad > forbidden-after-takeover\r');
-        second.send('printf second > second-owner\r');
-        await until(() => exists('second-owner'), 'new owner input executes');
-        await pause(100);
-        assert.equal(await exists('forbidden-after-takeover'), false, 'old owner becomes read-only');
+        second.send('\x01120;40');
+        await until(() => first.state.cols === 120 && first.state.rows === 40, 'new controller resizes');
+        first.send('\x0157;17');
+        first.send('stty size > grid-after-takeover\r');
+        await until(async () => (await read('grid-after-takeover')).trim() === '40 120', 'former controller can type but cannot resize');
         assert.equal((await api('/api/shell/sessions/' + id + '?controller_key=' + encodeURIComponent(originalKey), undefined, 'DELETE')).status, 409, 'old owner key cannot delete after takeover');
 
         const legacyWrite = await api('/api/shell/write', { tab_id: id, input: 'printf bad > forbidden-legacy\r' });
@@ -198,40 +244,80 @@ async function main() {
         assert.equal(await exists('forbidden-legacy'), false);
         assert.equal((await api('/api/shell/init', { tab_id: 'ownership-polling' })).status, 200);
         assert.equal((await api('/api/shell/init', { tab_id: 'ownership-polling' })).status, 409, 'duplicate legacy init cannot replace another process');
-        const polling = new ShellSocket(socketUrl('legacy:ownership-polling'), cookie);
-        sockets.push(polling);
-        await until(() => polling.httpStatus, 'polling session websocket rejected');
+        const polling = await open('legacy:ownership-polling', cookie);
         assert.ok([400, 409].includes(polling.httpStatus), 'polling and WebSocket ownership cannot mix');
+        assert.equal((await api('/api/shell/write', { tab_id: 'ownership-polling', input: 'printf legacy > legacy-result\r' })).status, 200);
+        await until(async () => await read('legacy-result') === 'legacy', 'legacy polling still accepts input');
         await api('/api/shell/close', { tab_id: 'ownership-polling' });
+
+        const legacy = await open(id, secondCookie, '');
+        assert.equal(legacy.httpStatus, 101);
+        legacy.send("printf '\\154egacy-joined\\n'\r");
+        await until(() => legacy.output.includes('legacy-joined') && first.state.participants === 13, 'legacy WebSocket joins the same PTY');
+        assert.equal(legacy.state, undefined, 'plain WebSockets keep the original text-only stream');
+        assert.equal(legacy.negotiated, false);
+        legacy.close();
+        await until(() => first.state.participants === 12, 'legacy disconnect updates participant count');
 
         second.send('\x02control:release');
         await until(() => first.state.available && second.state.available && !second.state.controlled, 'explicit release advertises vacant ownership');
         assert.equal(second.state.controller_key, null);
+        second.send('printf shared > while-released\r');
+        await until(async () => await read('while-released') === 'shared', 'release keeps input enabled');
+        assert.equal((await api('/api/shell/sessions/' + id + '?controller_key=' + encodeURIComponent(secondKey), undefined, 'DELETE')).status, 409, 'released key cannot delete');
         first.send('\x02control:take');
-        await until(() => first.state.controlled && !second.state.available, 'viewer can acquire a released terminal');
+        await until(() => first.state.controlled && !second.state.available, 'participant can acquire a released terminal');
         // A capability belongs to a live WebSocket and remains stable while
         // that connection retakes control. The later reconnect below gets a
         // different key, so a released key cannot authorize it.
         assert.equal(first.state.controller_key, originalKey, 'reacquiring restores the live connection capability');
         first.close();
-        await until(() => second.state.available, 'disconnect releases controller ownership');
+        await until(() => second.state.controlled && second.state.participants === 11 && !second.state.available, 'disconnect promotes the earliest remaining connection');
+        assert.equal(second.state.controller_key, secondKey);
+        second.send('\x01101;32');
+        await until(() => others.every(client => client.state.rows === 32 && client.state.cols === 101 && !client.state.controlled), 'promoted controller resizes for remaining participants');
         independent.send('printf still-running > independent-after-disconnect\r');
         await until(() => exists('independent-after-disconnect'), 'disconnecting another terminal does not stop input');
         const third = await connect();
-        assert.equal(third.state.controlled, true, 'new connection acquires a vacant terminal');
-        await until(() => !second.state.available, 'remaining viewer learns reconnect ownership');
-        assert.equal((await api('/api/shell/sessions/' + id + '?controller_key=' + encodeURIComponent(secondKey), undefined, 'DELETE')).status, 409, 'disconnected/released key stays invalid');
-        third.send('printf third > third-owner\r');
-        await until(() => exists('third-owner'), 'reconnected controller executes input');
+        assert.equal(third.state.controlled, false, 'reconnect joins shared input without silently taking control');
+        assert.equal(third.state.participants, 12);
+        await until(() => third.output.includes('shared-output-marker'), 'reconnected client receives history');
+        third.send('printf reconnected > after-reconnect\r');
+        await until(async () => await read('after-reconnect') === 'reconnected', 'reconnect accepts input before takeover');
+        third.send('\x02control:take');
+        await until(() => third.state.controlled && !second.state.controlled, 'reconnected client can take resize/delete control');
+        assert.notEqual(third.state.controller_key, originalKey, 'reconnect gets a new capability');
+        assert.equal((await api('/api/shell/sessions/' + id + '?controller_key=' + encodeURIComponent(originalKey), undefined, 'DELETE')).status, 409, 'disconnected key stays invalid');
+
+        // Fill the shared budget across both tabs. Plain WebSockets also count
+        // but do not receive a control packet for every join and departure.
+        const extra = await Promise.all(Array.from({ length: 128 - 12 - 1 }, () => open(id, cookie, '')));
+        assert.ok(extra.every(client => client.httpStatus === 101));
+        await until(() => third.state.participants === 127, 'one tab can use all spare Shell connections');
+        assert.equal((await open(independentId, cookie)).httpStatus, 429, 'budget applies across tabs');
+        extra[0].close();
+        await until(() => third.state.participants === 126, 'disconnect frees a connection slot');
+        const replacement = await connect(independentId);
+        assert.equal(replacement.state.participants, 2, 'another tab can reuse the slot');
         const removed = await api('/api/shell/sessions/' + id + '?controller_key=' + encodeURIComponent(third.state.controller_key), undefined, 'DELETE');
         assert.equal(removed.status, 200, 'current controller can close its process');
+        await until(() => [...sharedClients, third, ...extra].every(client => client.readyState === 3), 'delete closes every attached socket');
+        const afterDelete = await connect(independentId);
+        assert.equal(afterDelete.state.participants, 3, 'deletion returns connection slots');
         assert.ok(!(await (await api('/api/shell/sessions')).json()).some(session => session.id === id));
         independent.send('stty size > independent-final-grid; printf alive > independent-after-delete\r');
         await until(() => exists('independent-after-delete'), 'closing one terminal preserves another live process');
         assert.equal((await read('independent-final-grid')).trim(), '29 97', 'other terminal keeps its grid through takeover and close');
-        assert.equal((await api('/api/shell/sessions/' + independentId + '?controller_key=' + encodeURIComponent(independentKey), undefined, 'DELETE')).status, 200);
+        replacement.close();
+        afterDelete.close();
+        await until(() => independent.state.participants === 1, 'only the independent owner remains');
+        const soloClose = await closeIfAlone(independentId, independentKey);
+        assert.equal(soloClose.status, 200);
+        assert.equal((await soloClose.json()).ended, true, 'a sole owner can close normally');
+        await until(() => sockets.every(socket => socket.readyState === 3), 'all test transports closed');
+        assert.deepEqual(await (await api('/api/shell/sessions')).json(), [], 'test sessions cleaned up');
         for (const socket of sockets) assert.deepEqual(socket.errors, [], 'no transport failure during arbitration');
-        console.log('Terminal ownership passed: concurrent independent terminals, two viewers, input/resize isolation, takeover/release/reconnect, owner-only deletion and legacy isolation.');
+        console.log('Terminal sharing passed: twelve logins, atomic text/binary input, resize/delete control, promotion, reconnect, legacy compatibility and 128 shared slots with cleanup.');
     } finally {
         for (const socket of sockets) socket.close();
         if (server && server.exitCode === null && server.signalCode === null) {

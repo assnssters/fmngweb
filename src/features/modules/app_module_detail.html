@@ -1,13 +1,15 @@
 {% extends 'base.html' %}
-{% block section_name %}Module Store{% endblock %}
+{% block section_name %}{{ module_name|default('Module') }}{% endblock %}
+{% block container_class %}container-full module-workspace{% endblock %}
 {% block content %}
 <script>
 window.WinMNGSettings?.registerTranslations({vi:{
   'Loading…':'Đang tải…','This module has no HTML interface.':'Module không có giao diện HTML.',
   'Save configuration':'Lưu cấu hình','Delete module':'Xóa module','(empty)':'(trống)',
   'Save file':'Lưu file','Error: ':'Lỗi: ','Delete this module?':'Xóa module này?',
-  'Refresh':'Tải lại','Module interface':'Giao diện module','← Modules':'← Danh sách module',
-  'Overview':'Tổng quan','Output':'Đầu ra','Files':'Tệp','Upload':'Tải lên','Update ZIP':'Cập nhật ZIP',
+  'Refresh':'Tải lại','Module interface':'Giao diện module',
+  'The module interface is unavailable. Configuration is still available. Update the module in Module Store or upload its complete ZIP to restore the interface.':'Không tải được giao diện module. Bạn vẫn có thể chỉnh cấu hình. Cập nhật module trong Kho module hoặc tải lên ZIP đầy đủ để khôi phục giao diện.',
+  'Interface':'Giao diện','Configuration':'Cấu hình','Output':'Đầu ra','Files':'Tệp','Upload':'Tải lên','Update ZIP':'Cập nhật ZIP',
   'Running':'Đang chạy','Stopped':'Đã dừng','Previous':'Trước','Next':'Sau','Filter files':'Lọc tên tệp',
   'Choose ZIP':'Chọn ZIP','No file selected':'Chưa chọn file','Choose a ZIP file first.':'Hãy chọn file ZIP trước.',
   'Browse':'Duyệt','File picker is unavailable.':'Không thể mở hộp chọn tệp.',
@@ -27,20 +29,29 @@ window.WinMNGSettings?.registerTranslations({vi:{
 </script>
 <div class="module-detail">
   <style>
+    .module-workspace{width:calc(100% - 24px);max-width:1600px;height:auto;margin:12px auto}
+    .module-detail .module-gui{display:block;box-sizing:border-box;width:100%;height:calc(100dvh - 238px);min-height:360px;border:1px solid var(--card-border);border-radius:7px;background:var(--bg-color)}
+    .module-detail .module-notice:empty{display:none}.module-detail .module-configuration{max-width:900px}
+    @media(max-width:720px){.module-workspace{width:calc(100% - 16px);margin:8px auto}.module-detail .module-gui{height:calc(100dvh - 244px);min-height:320px}}
     .module-detail .theme-btn{width:auto;flex-shrink:0}
-    .module-detail{display:grid;gap:12px}.module-head,.module-tabs{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.module-tabs{justify-content:flex-start;border-bottom:1px solid var(--card-border);padding-bottom:10px}.module-tabs [aria-selected=true]{background:var(--primary-color,#3478f6);color:#fff}.module-grid{display:grid;grid-template-columns:minmax(220px,340px) minmax(0,1fr);gap:12px}.module-panel{border:1px solid var(--card-border);border-radius:8px;background:var(--card-bg);padding:12px;min-width:0}.module-fields{display:grid;gap:10px}.module-field{display:grid;gap:4px}.module-field label{font-weight:600;font-size:13px}.module-field small{color:var(--text-secondary,#888)}.module-input{box-sizing:border-box;width:100%;padding:7px 9px;border:1px solid var(--card-border);border-radius:6px;background:var(--bg-color);color:var(--text-color)}.module-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.module-actions button.busy{opacity:.55}.module-gui{width:100%;min-height:220px;border:1px solid var(--card-border);border-radius:7px;background:var(--bg-color)}.module-log{margin:0;max-height:65vh;overflow:auto;white-space:pre-wrap;word-break:break-word;background:#0b0b0b;color:#b8e8b8;border-radius:6px;padding:10px;font:12px/1.45 ui-monospace,Consolas,monospace}.module-files{display:grid;gap:3px;max-height:55vh;overflow:auto;font:12px ui-monospace,Consolas,monospace}.module-file{padding:5px 7px;border-bottom:1px solid var(--card-border);flex-wrap:nowrap}.module-file button{overflow-wrap:anywhere;min-width:0}.module-muted{font-size:12px;color:var(--text-secondary,#888);overflow-wrap:anywhere}.module-notice{min-height:1.3em;font-size:13px;overflow-wrap:anywhere}.module-notice[data-error=true]{color:#d9534f}.module-progress{width:100%;max-width:460px}.module-detail button:focus-visible,.module-detail a:focus-visible{outline:2px solid var(--primary-color,#3478f6);outline-offset:3px}.module-detail [hidden]{display:none!important}@media(max-width:720px){.module-grid{grid-template-columns:1fr}.module-panel{padding:10px}.module-tabs{gap:6px}.module-tabs button{flex:1;padding:8px 6px}}
+    .module-detail{display:grid;gap:12px}.module-head,.module-tabs{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.module-tabs{justify-content:flex-start;border-bottom:1px solid var(--card-border);padding-bottom:10px}.module-tabs [aria-selected=true]{background:var(--primary-color,#3478f6);color:#fff}.module-panel{border:1px solid var(--card-border);border-radius:8px;background:var(--card-bg);padding:12px;min-width:0}.module-fields{display:grid;gap:10px}.module-field{display:grid;gap:4px}.module-field label{font-weight:600;font-size:13px}.module-field small{color:var(--text-secondary,#888)}.module-input{box-sizing:border-box;width:100%;padding:7px 9px;border:1px solid var(--card-border);border-radius:6px;background:var(--bg-color);color:var(--text-color)}.module-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.module-actions button.busy{opacity:.55}.module-log{margin:0;max-height:65vh;overflow:auto;white-space:pre-wrap;word-break:break-word;background:#0b0b0b;color:#b8e8b8;border-radius:6px;padding:10px;font:12px/1.45 ui-monospace,Consolas,monospace}.module-files{display:grid;gap:3px;max-height:55vh;overflow:auto;font:12px ui-monospace,Consolas,monospace}.module-file{padding:5px 7px;border-bottom:1px solid var(--card-border);flex-wrap:nowrap}.module-file button{overflow-wrap:anywhere;min-width:0}.module-muted{font-size:12px;color:var(--text-secondary,#888);overflow-wrap:anywhere}.module-notice{min-height:1.3em;font-size:13px;overflow-wrap:anywhere}.module-notice[data-error=true]{color:#d9534f}.module-progress{width:100%;max-width:460px}.module-detail button:focus-visible,.module-detail a:focus-visible{outline:2px solid var(--primary-color,#3478f6);outline-offset:3px}.module-detail [hidden]{display:none!important}@media(max-width:720px){.module-panel{padding:10px}.module-tabs{gap:6px}.module-tabs button{flex:1;padding:8px 6px}}
   </style>
-  <div class="module-head"><h2 style="margin:0;overflow-wrap:anywhere"><i class="fas fa-puzzle-piece"></i> <span id="module-name">Module</span></h2><a class="theme-btn" href="/app_modules" style="text-decoration:none" data-i18n="← Modules">← Modules</a></div>
+  <div class="module-head"><h2 style="margin:0;overflow-wrap:anywhere"><i class="fas fa-puzzle-piece"></i> <span id="module-name">{{ module_name|default('Module') }}</span></h2></div>
   <div class="module-head"><div class="module-muted" id="module-meta">Loading…</div><span class="module-muted" id="module-running"></span></div>
   <div id="module-status" class="module-notice" role="status" aria-live="polite"></div>
   <div class="module-tabs" role="tablist" aria-label="Module">
-    <button id="module-tab-overview" type="button" class="theme-btn" role="tab" aria-selected="true" aria-controls="module-panel-overview" data-i18n="Overview">Overview</button>
+    <button id="module-tab-interface" type="button" class="theme-btn" role="tab" aria-selected="true" aria-controls="module-panel-interface" data-i18n="Interface">Interface</button>
+    <button id="module-tab-overview" type="button" class="theme-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="module-panel-overview" data-i18n="Configuration">Configuration</button>
     <button id="module-tab-files" type="button" class="theme-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="module-panel-files" data-i18n="Files">Files</button>
     <button id="module-tab-output" type="button" class="theme-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="module-panel-output" data-i18n="Output">Output</button>
     <button id="module-tab-update" type="button" class="theme-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="module-panel-update" data-i18n="Update ZIP">Update ZIP</button>
   </div>
-  <div id="module-panel-overview" role="tabpanel" aria-labelledby="module-tab-overview">
-    <div class="module-grid"><section class="module-panel"><div id="module-fields" class="module-fields"></div><div id="module-actions" class="module-actions"></div><button id="module-save" type="button" class="theme-btn" style="margin-top:10px" data-i18n="Save configuration">Save configuration</button><button id="module-delete" type="button" class="theme-btn" style="margin-top:8px;background:#b42318" data-i18n="Delete module">Delete module</button></section><section class="module-panel"><iframe id="module-gui" class="module-gui" title="Module interface" data-i18n-title="Module interface" allow="fullscreen" allowfullscreen hidden></iframe><div id="module-no-gui" class="module-muted" data-i18n="This module has no HTML interface.">This module has no HTML interface.</div></section></div>
+  <section id="module-panel-interface" role="tabpanel" aria-labelledby="module-tab-interface">
+    <iframe id="module-gui" class="module-gui" title="Module interface" data-i18n-title="Module interface" allow="fullscreen" allowfullscreen hidden></iframe>
+  </section>
+  <div id="module-panel-overview" class="module-panel module-configuration" role="tabpanel" aria-labelledby="module-tab-overview" hidden>
+    <div id="module-no-gui" class="module-muted" data-i18n="This module has no HTML interface.">This module has no HTML interface.</div>
+    <div id="module-fields" class="module-fields"></div><div id="module-actions" class="module-actions"></div><button id="module-save" type="button" class="theme-btn" style="margin-top:10px" data-i18n="Save configuration">Save configuration</button><button id="module-delete" type="button" class="theme-btn" style="margin-top:8px;background:#b42318" data-i18n="Delete module">Delete module</button>
   </div>
   <section class="module-panel" id="module-panel-output" role="tabpanel" aria-labelledby="module-tab-output" hidden>
     <div class="module-head"><b data-i18n="Output">Output</b><div class="module-head"><label class="module-muted"><input id="module-log-auto" type="checkbox" checked> <span data-i18n="Auto refresh">Auto refresh</span></label><button id="module-log-refresh" type="button" class="theme-btn" data-i18n="Refresh">Refresh</button></div></div>
@@ -69,9 +80,9 @@ window.WinMNGSettings?.registerTranslations({vi:{
   const text = value => window.WinMNGSettings?.t(value, value) || value;
   const moduleId = {{ module_id|tojson }};
   const $ = id => document.getElementById(id);
-  const tabs = ['overview','files','output','update'], controllers = new Set();
+  const tabs = ['interface','overview','files','output','update'], controllers = new Set();
   const FILE_PAGE_SIZE = 100;
-  let detail = null, activeTab = 'overview', stopped = false;
+  let detail = null, activeTab = 'interface', stopped = false;
   let filePath = '', editorPath = '', fileItems = [], filePage = 0, filesLoaded = false;
   let fileController = null, fileGeneration = 0, editorController = null, editorGeneration = 0;
   let logBusy = false, logTimer = null, actionBusy = false, updating = false, updatePending = false, uploadBusy = false, updateXHR = null;
@@ -97,7 +108,9 @@ window.WinMNGSettings?.registerTranslations({vi:{
   }
   function post(url,values,options = {}) { return api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values),...options}); }
   function showTab(selected) {
-    if (!tabs.includes(selected)) return;
+    if (!tabs.includes(selected) || $(`module-tab-${selected}`).hidden) return;
+    if (detail && selected === 'overview' && activeTab !== 'overview') setFields(guiValues());
+    if (detail && activeTab === 'overview' && selected !== 'overview') applyGuiConfig(getValues());
     activeTab = selected;
     for (const tab of tabs) { const active = tab === selected, button = $(`module-tab-${tab}`); button.setAttribute('aria-selected',String(active)); button.tabIndex = active ? 0 : -1; $(`module-panel-${tab}`).hidden = !active; }
     clearTimeout(logTimer);
@@ -109,11 +122,36 @@ window.WinMNGSettings?.registerTranslations({vi:{
     button.addEventListener('click',() => showTab(tab));
     button.addEventListener('keydown',event => {
       if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-      event.preventDefault(); const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs.at(-1) : tabs[(tabs.indexOf(tab) + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      event.preventDefault(); const available = tabs.filter(name => !$(`module-tab-${name}`).hidden), index = available.indexOf(tab);
+      const next = event.key === 'Home' ? available[0] : event.key === 'End' ? available.at(-1) : available[(index + (event.key === 'ArrowRight' ? 1 : available.length - 1)) % available.length];
       showTab(next); $(`module-tab-${next}`).focus();
     });
   }
-  function schemaFields() { return Array.isArray(detail?.manifest?.ui?.fields) ? detail.manifest.ui.fields : []; }
+  function schemaFields() {
+    const fields = detail?.manifest?.ui?.fields;
+    if (Array.isArray(fields) && fields.length) return fields;
+    if (detail?.gui_available !== false || !detail?.gui_error) return [];
+    // Older packages may have declared only an HTML interface. Their saved
+    // primitive settings remain editable while that file is being repaired.
+    return Object.entries(detail?.config || {}).slice(0,256)
+      .filter(([,value]) => ['string','number','boolean'].includes(typeof value))
+      .map(([key,value]) => ({key,label:key,type:typeof value === 'boolean' ? 'toggle' : typeof value === 'number' ? 'number' : 'text'}));
+  }
+  function setFields(values) {
+    for (const field of schemaFields()) {
+      const key = String(field.key || field.id || field.name || ''), input = $(`module-field-${key}`);
+      if (!input || !Object.prototype.hasOwnProperty.call(values,key)) continue;
+      if (input.type === 'checkbox') input.checked = !!values[key];
+      else input.value = values[key] == null ? '' : String(values[key]);
+    }
+  }
+  function guiValues() {
+    try {
+      const frame = $('module-gui');
+      if (!frame.hidden && typeof frame.contentWindow?.moduleGetConfig === 'function') return frame.contentWindow.moduleGetConfig() || {};
+    } catch (_) {}
+    return {};
+  }
   function getValues(overrides = {}) {
     const out = Object.assign({},detail?.config || {});
     for (const field of schemaFields()) {
@@ -121,10 +159,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
       if (!key || !input) continue;
       out[key] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? (input.value === '' ? null : Number(input.value)) : input.value;
     }
-    try {
-      const frame = $('module-gui');
-      if (!frame.hidden && typeof frame.contentWindow?.moduleGetConfig === 'function') Object.assign(out,frame.contentWindow.moduleGetConfig());
-    } catch (_) {}
+    if (activeTab !== 'overview') Object.assign(out,guiValues());
     if (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) Object.assign(out,overrides);
     return out;
   }
@@ -170,9 +205,14 @@ window.WinMNGSettings?.registerTranslations({vi:{
     }
     host.hidden = !host.children.length;
   }
-  function applyGuiConfig() {
+  function applyGuiConfig(values = detail?.config || {}) {
     const frame = $('module-gui');
-    if (!frame.hidden) frame.contentWindow?.postMessage({type:'am-module-apply-config',moduleId,config:detail?.config || {}},location.origin);
+    if (!frame.hidden) {
+      try {
+        if (typeof frame.contentWindow?.moduleApplyConfig === 'function') { frame.contentWindow.moduleApplyConfig(values); return; }
+      } catch (_) {}
+      frame.contentWindow?.postMessage({type:'am-module-apply-config',moduleId,config:values},location.origin);
+    }
   }
   function save(overrides,allowUpdate = false) {
     clearTimeout(saveTimer);
@@ -180,12 +220,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
     // The manifest and its iframe share the same saved configuration. Keep
     // visible fields in sync with explicit updates from moduleSaveConfig.
     if (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) {
-      for (const field of schemaFields()) {
-        const key = String(field.key || field.id || field.name || ''), input = $(`module-field-${key}`);
-        if (!input || !Object.prototype.hasOwnProperty.call(overrides,key)) continue;
-        if (input.type === 'checkbox') input.checked = !!overrides[key];
-        else input.value = overrides[key] == null ? '' : String(overrides[key]);
-      }
+      setFields(overrides);
     }
     const values = getValues(overrides), version = ++saveVersion;
     // Serialize saves so a slow older response cannot overwrite a newer edit.
@@ -277,18 +312,28 @@ window.WinMNGSettings?.registerTranslations({vi:{
     finally { if (generation === fileGeneration) $('module-files').setAttribute('aria-busy','false'); }
   }
   function gui(manifest) {
-    const frame = $('module-gui'), html = !!(manifest?.html || manifest?.gui?.html || manifest?.gui?.file);
+    const frame = $('module-gui'), declared = typeof manifest?.html === 'string' || typeof manifest?.gui?.html === 'string' || typeof manifest?.gui?.file === 'string' || String(manifest?.gui?.kind || manifest?.gui?.type || '').toLowerCase() === 'html';
+    const html = declared && detail?.gui_available !== false;
     frame.hidden = !html; $('module-no-gui').hidden = html;
-    if (html) { frame.addEventListener('load',applyGuiConfig,{once:true}); frame.src = `/app_modules/${encodeURIComponent(moduleId)}/gui_frame`; }
+    $('module-tab-interface').hidden = !html;
+    if (html) { frame.addEventListener('load',() => applyGuiConfig(),{once:true}); frame.src = `/app_modules/${encodeURIComponent(moduleId)}/gui_frame`; }
     else frame.removeAttribute('src');
+    if (declared && !html) notice(text('The module interface is unavailable. Configuration is still available. Update the module in Module Store or upload its complete ZIP to restore the interface.'),true);
+    return html;
   }
   async function load() {
     const data = await api(`/api/modules/detail?id=${encodeURIComponent(moduleId)}`);
     if (stopped) return;
-    detail = data; const manifest = detail.manifest || {};
-    $('module-name').textContent = String(manifest.name || moduleId);
+    const firstLoad = detail === null;
+    detail = data; const manifest = detail.manifest || {}, name = String(manifest.name || moduleId);
+    $('module-name').textContent = name;
+    const sectionName = document.querySelector('.nav-current-section');
+    if (sectionName) sectionName.textContent = name;
+    document.title = 'WinMNG ' + name;
     $('module-meta').textContent = `${moduleId} · ${String(manifest.version || '')}${detail.platform ? ` · ${detail.platform.os}/${detail.platform.arch}` : ''}`;
-    renderFields(); renderActions(); renderRunning(); gui(manifest);
+    renderFields(); renderActions(); renderRunning(); const hasGUI = gui(manifest);
+    if (firstLoad) showTab(hasGUI ? 'interface' : 'overview');
+    else if (!hasGUI && activeTab === 'interface') showTab('overview');
     if (activeTab === 'files') await files();
     if (activeTab === 'output') await logs();
   }

@@ -8,7 +8,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const response = (body,status=200) => ({ok:status<400,status,json:async()=>body});
 const deferred = () => { let resolve;const promise=new Promise(done=>resolve=done);return {promise,resolve}; };
 function fixture(fetcher,options={}) {
-    const nodes=new Map(), events=new Map(), storage=new Map(), requests=[], timers=new Map();
+    const nodes=new Map(), events=new Map(), storage=new Map(options.storage || []), requests=[], timers=new Map();
     let timer=0;
     class Element {
         constructor(tag='div'){this.tagName=tag;this.children=[];this.dataset={};this.attrs={};this.handlers={};this.classes=new Set();this.style={setProperty:(key,value)=>this.style[key]=value};this.classList={contains:key=>this.classes.has(key),toggle:(key,on)=>on?this.classes.add(key):this.classes.delete(key)};this.disabled=false;this._text='';}
@@ -42,14 +42,17 @@ function fixture(fetcher,options={}) {
     vm.runInNewContext(source,{window,document,location,URL,AbortController,CustomEvent:class{constructor(type){this.type=type;}},localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},setTimeout(fn){timers.set(++timer,fn);return timer;},clearTimeout:id=>timers.delete(id)});
     return {nodes,events,storage,requests,document,window,location,builtin,list,drawer,timers};
 }
-test('installed drawer tabs preserve dotted IDs, Unicode names and relay routing using DOM nodes',async()=>{
+test('installed tabs are plain links with safe Unicode labels and relay routing',async()=>{
     const name='Tiếng Việt "<img onerror=alert(1)> 😀';
     const f=fixture(async()=>response({modules:[{id:'qemu.x64',name,version:'1.2'},{id:'.hidden',name:'hidden'},{id:'../escape',name:'bad'}]}),{prefix:'/winmng/client/web',current:'/app_modules/qemu.x64'});
     await tick();assert.equal(f.list.children.length,1);const row=f.list.children[0];
     assert.equal(row.dataset.moduleId,'qemu.x64');assert.ok(row.textContent.includes(name));
-    assert.equal(row.children[1].href,'https://relay.invalid/winmng/client/web/app_modules/qemu.x64');
-    assert.equal(row.children[1].getAttribute('aria-current'),'page');
+    assert.equal(row.children.length,1,'each module has only its navigation link');
+    assert.equal(row.children[0].tagName,'a');
+    assert.equal(row.children[0].href,'https://relay.invalid/winmng/client/web/app_modules/qemu.x64');
+    assert.equal(row.children[0].getAttribute('aria-current'),'page');
     assert.equal(f.builtin.length,4);assert.ok(f.builtin.every(link=>link.children.length===0),'builtins have no uninstall control');
+    assert.equal(f.nodes.get('drawer-module-refresh').hidden,true);
 });
 test('drawer sizing supports pointer and keyboard, persists and clamps on viewport resize',()=>{
     const f=fixture(async()=>response({modules:[]}));const resize=f.nodes.get('drawer-resize');
@@ -60,25 +63,43 @@ test('drawer sizing supports pointer and keyboard, persists and clamps on viewpo
     f.window.innerWidth=1200;f.events.get('resize')();assert.equal(resize.attrs['aria-valuenow'],'260');
     assert.ok([...f.storage.values()].includes('260'));
 });
-test('module drag and keyboard reorder preserve builtins and refresh retains order',async()=>{
-    const f=fixture(async()=>response({modules:['one','two','three'].map(id=>({id,name:id}))}));await tick();
-    const one=f.list.children[0],grip=one.children[0];grip.emit('keydown',{key:'End'});
-    assert.deepEqual(f.list.children.map(row=>row.dataset.moduleId),['two','three','one']);
-    grip.emit('pointerdown');f.document.point=f.list.children[0].children[1];grip.emit('pointermove',{clientX:20,clientY:30});grip.emit('pointerup');
+test('module route alias selects its tab while Store remains a separate fixed link',async()=>{
+    const f=fixture(async()=>response({modules:[{id:'qemu',name:'QEMU'}]}),{prefix:'/winmng/client/web',current:'/module_store/qemu'});
+    await tick();
+    assert.equal(f.list.children[0].children[0].getAttribute('aria-current'),'page');
+    assert.equal(f.builtin[3].href,'https://relay.invalid/winmng/client/web/module_store');
+    assert.equal(f.builtin[3].getAttribute('aria-current'),undefined);
+    const base=fs.readFileSync(path.join(__dirname,'../src/ui/base.html'),'utf8');
+    assert.ok(!base.includes('drawer-module-add'),'Store is accessed through its normal tab');
+});
+test('module tabs keep server order and ignore old browser reorder preferences',async()=>{
+    const orderKey='winmng.drawer./module_store.order',stored=JSON.stringify(['three','one','two']);
+    const f=fixture(async()=>response({modules:['one','two','three'].map(id=>({id,name:id}))}),{storage:[[orderKey,stored]]});await tick();
     assert.deepEqual(f.list.children.map(row=>row.dataset.moduleId),['one','two','three']);
-    f.list.children[2].children[0].emit('keydown',{key:'Home'});await f.window.WinMNGNavigation.refreshModules();
-    assert.deepEqual(f.list.children.map(row=>row.dataset.moduleId),['three','one','two']);assert.equal(f.builtin.length,4);
+    for(const row of f.list.children){
+        assert.equal(row.children.length,1);assert.equal(row.children[0].tagName,'a');
+        assert.equal(row.children[0].handlers.keydown,undefined);assert.equal(row.children[0].handlers.pointerdown,undefined);
+    }
+    await f.window.WinMNGNavigation.refreshModules();
+    assert.deepEqual(f.list.children.map(row=>row.dataset.moduleId),['one','two','three']);
+    assert.equal(f.storage.get(orderKey),stored,'obsolete preferences do not change');
 });
-test('uninstall suppresses duplicate mutation, refreshes tabs and returns active tab to store',async()=>{
-    const pending=deferred();let installed=true;
-    const f=fixture(async url=>url.endsWith('/delete')?pending.promise:response({modules:installed?[{id:'qemu',name:'QEMU'}]:[]}),{current:'/app_modules/qemu',prefix:'/winmng/id/web'});await tick();
-    const remove=f.list.children[0].children[2];const first=remove.emit('click');remove.emit('click');assert.equal(f.requests.filter(item=>item.url.endsWith('/delete')).length,1);
-    installed=false;pending.resolve(response({status:'ok'}));await first;await tick();
-    assert.equal(f.list.children.length,0);assert.equal(f.location.href,'https://relay.invalid/winmng/id/web/module_store');assert.match(f.nodes.get('drawer-module-status').textContent,/Install modules/);
+test('module change notification refreshes tabs without drawer uninstall controls',async()=>{
+    let installed=true;
+    const f=fixture(async()=>response({modules:installed?[{id:'qemu',name:'QEMU'}]:[]}));await tick();
+    assert.equal(f.list.children[0].children.length,1);
+    installed=false;await f.events.get('winmng:modules-changed')();
+    assert.equal(f.list.children.length,0);assert.match(f.nodes.get('drawer-module-status').textContent,/Install modules/);
+    assert.ok(f.requests.every(request=>request.url==='/api/modules/list'));
 });
-test('failed uninstall remains visible, displays API error and restores controls',async()=>{
-    const f=fixture(async url=>url.endsWith('/delete')?response({error:'Module is busy'},409):response({modules:[{id:'qemu',name:'QEMU'}]}));await tick();
-    const row=f.list.children[0];await row.children[2].emit('click');assert.equal(f.list.children.length,1);assert.equal(row.children[2].disabled,false);assert.equal(row.children[0].disabled,false);assert.equal(f.nodes.get('drawer-module-status').textContent,'Module is busy');
+test('refresh retry appears after a failure and hides after recovery',async()=>{
+    let failed=false;
+    const f=fixture(async()=>failed?response({error:'offline'},503):response({modules:[{id:'qemu',name:'QEMU'}]}));await tick();
+    const refresh=f.nodes.get('drawer-module-refresh');assert.equal(refresh.hidden,true);failed=true;
+    await f.window.WinMNGNavigation.refreshModules();
+    assert.equal(refresh.hidden,false);assert.equal(refresh.disabled,false);assert.equal(f.nodes.get('drawer-module-status').dataset.error,'true');
+    assert.equal(f.list.children.length,1,'previous tabs remain usable during a refresh error');
+    failed=false;await refresh.emit('click');assert.equal(refresh.hidden,true);assert.equal(f.nodes.get('drawer-module-status').dataset.error,'false');
 });
 test('refresh ignores obsolete replies and pagehide aborts pending request',async()=>{
     const first=deferred(),second=deferred();let count=0;
@@ -87,11 +108,11 @@ test('refresh ignores obsolete replies and pagehide aborts pending request',asyn
     first.resolve(response({modules:[{id:'old',name:'Old'}]}));await tick();assert.equal(f.list.children[0].dataset.moduleId,'latest');
     const last=f.window.WinMNGNavigation.refreshModules();f.events.get('pagehide')();assert.equal(f.requests.at(-1).init.signal.aborted,true);await last;assert.equal(f.timers.size,0);
 });
-test('module label and version refresh keeps saved ID order, including Unicode rename',async()=>{
+test('module label and version refresh preserve fixed order after a Unicode rename',async()=>{
     let renamed=false;
     const f=fixture(async()=>response({modules:[{id:'one',name:renamed?'Đổi tên 😀':'One',version:renamed?'2':'1'},{id:'two',name:'Two'}]}));await tick();
-    f.list.children[1].children[0].emit('keydown',{key:'Home'});renamed=true;await f.window.WinMNGNavigation.refreshModules();
-    assert.deepEqual(f.list.children.map(row=>row.dataset.moduleId),['two','one']);assert.match(f.list.children[1].textContent,/Đổi tên 😀2/);
+    renamed=true;await f.window.WinMNGNavigation.refreshModules();
+    assert.deepEqual(f.list.children.map(row=>row.dataset.moduleId),['one','two']);assert.match(f.list.children[0].textContent,/Đổi tên 😀2/);
 });
 test('browser history restoration refreshes drawer modules and enables later refreshes',async()=>{
     let version='1.0';
@@ -100,19 +121,4 @@ test('browser history restoration refreshes drawer modules and enables later ref
     f.events.get('pageshow')({persisted:true});await tick();
     assert.match(f.list.textContent,/2\.0/);assert.equal(f.nodes.get('drawer-module-refresh').disabled,false);
     version='3.0';await f.window.WinMNGNavigation.refreshModules();assert.match(f.list.textContent,/3\.0/);
-});
-test('leaving the page aborts an uninstall request and cannot trigger navigation after it completes',async()=>{
-    const mutation=deferred();
-    const f=fixture(async url=>url.endsWith('/delete')?mutation.promise:response({modules:[{id:'qemu',name:'QEMU'}]}),{current:'/app_modules/qemu'});await tick();
-    const remove=f.list.children[0].children[2],pending=remove.emit('click'),signal=f.requests.at(-1).init.signal;
-    f.events.get('pagehide')();assert.equal(signal.aborted,true);mutation.resolve(response({status:'ok'}));await pending;
-    assert.equal(f.location.href,'https://relay.invalid/app_modules/qemu');assert.equal(f.timers.size,0);
-});
-test('uninstall failure restores replacement controls after a concurrent list refresh',async()=>{
-    const mutation=deferred();
-    const f=fixture(async url=>url.endsWith('/delete')?mutation.promise:response({modules:[{id:'qemu',name:'QEMU'}]}));await tick();
-    const old=f.list.children[0],pending=old.children[2].emit('click');await f.window.WinMNGNavigation.refreshModules();const current=f.list.children[0];
-    assert.notEqual(current,old);assert.equal(current.children[2].disabled,true);
-    mutation.resolve(response({error:'Module is busy'},409));await pending;
-    assert.equal(current.children[0].disabled,false);assert.equal(current.children[2].disabled,false);assert.equal(f.nodes.get('drawer-module-status').textContent,'Module is busy');
 });

@@ -208,6 +208,23 @@ async function main() {
                 visibleShell(await shellGeometry({ width:844, height:390, offsetTop:0 }),
                     { offsetTop:0, offsetLeft:0, width:844, height:390 }, 'shell rotation');
                 await evaluate('for(const key of Object.keys(__layoutViewport))delete visualViewport[key];delete window.__layoutViewport;visualViewport.dispatchEvent(new Event("resize"));true');
+                await tap('[aria-controls="copyModal"]');
+                for (const [width, height] of [[844,390],[320,640]]) {
+                    await call('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor:1, mobile:true });
+                    await until(() => evaluate(`innerWidth===${width} && document.querySelector('#copyModal').open`), 'copy dialog after rotation');
+                    const copy = await evaluate(`(() => {
+                        const dialog=document.getElementById('copyModal'), box=dialog.getBoundingClientRect();
+                        const reachable=[...dialog.querySelectorAll('button')].every(button=>{
+                            const r=button.getBoundingClientRect();
+                            return button.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+                        });
+                        return {left:box.left,right:box.right,top:box.top,bottom:box.bottom,reachable,
+                            overflow:dialog.scrollWidth-dialog.clientWidth,title:document.querySelector('#copyTitle').innerText};
+                    })()`);
+                    check(copy.reachable && copy.left>=0 && copy.right<=width && copy.top>=0 && copy.bottom<=height && copy.overflow<=1
+                        && copy.title==='Nội dung terminal', 'copy controls must fit and overlay shortcuts', 'shell copy '+width, copy);
+                }
+                await tap('#copyModal header button');
             }
         }
         assert.deepEqual(errors, [], 'actual page scripts have no Chromium exceptions');

@@ -1,17 +1,18 @@
-// Linux runtime smoke against an isolated X server. Requires Xvfb, ffmpeg,
-// xmessage, ss, and a C compiler with Xlib headers; never controls the user's X server.
+// Linux runtime smoke against an isolated X server. Requires Xvfb, ss and a C
+// compiler with Xlib and libjpeg headers. Never controls the user's X server.
 // node tests/native_remote_smoke.cjs ./target/release/winmng
 // NATIVE_REMOTE_RELAY=1 repeats the same native checks through an outbound tunnel.
-// NATIVE_REMOTE_CODECS_ONLY=1 runs only negotiated encoder/preset/decoder checks.
+// NATIVE_REMOTE_CODECS_ONLY=1 runs only JPEG, legacy request and frame window checks.
 // NATIVE_REMOTE_RESIZE=1 tests live even/odd/even capture using a fake grim source.
-// NATIVE_REMOTE_WEBCODECS=1 also decodes captured frames in real Chromium.
+// NATIVE_REMOTE_BENCH=1 measures JPEG delivery on a scrolling text fixture.
+// NATIVE_REMOTE_BENCH=ack measures recovery after a 200 ms pause per step.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -20,7 +21,7 @@ async function until(check, label, timeout = 20000) {
     let last;
     while (Date.now() < deadline) {
         try { const value = await check(); if (value) return value; }
-        catch (error) { last = error; }
+        catch (error) { if (error instanceof assert.AssertionError) throw error; last = error; }
         await pause(25);
     }
     throw new Error(`Timed out: ${label}${last ? ` (${last.message})` : ''}`);
@@ -166,6 +167,26 @@ int main(void) {
                 unsigned long color=strtoul(line+6,NULL,16);
                 XSetWindowBackground(d,w,color); XClearWindow(d,w); XSync(d,False);
                 printf("{\"kind\":\"painted\",\"color\":%lu}\n",color);
+            } else if (!strncmp(line,"PATCH ",6)) {
+                unsigned long color=strtoul(line+6,NULL,16);
+                GC gc=DefaultGC(d,DefaultScreen(d)); XSetForeground(d,gc,color);
+                XFillRectangle(d,w,gc,64,48,32,32); XSync(d,False);
+                printf("{\"kind\":\"painted\",\"color\":%lu}\n",color);
+            } else if (!strncmp(line,"SCROLL ",7)) {
+                unsigned long step=strtoul(line+7,NULL,16);
+                Pixmap page=XCreatePixmap(d,w,640,480,DefaultDepth(d,DefaultScreen(d)));
+                GC gc=DefaultGC(d,DefaultScreen(d)); XSetForeground(d,gc,0x182333);
+                XFillRectangle(d,page,gc,0,0,640,480);
+                for (int row=0;row<30;row++) {
+                    char text[128]; unsigned long n=row+step;
+                    int len=snprintf(text,sizeof(text),"%04lu   %08lx   desktop / build / target-%02lu   processing remote editor update %lu",n,n*27183,n%11,n*137);
+                    XSetForeground(d,gc,n%3 ? 0xdbebff : 0xffcb85);
+                    XDrawString(d,page,gc,8,row*16+12,text,len);
+                }
+                XSetForeground(d,gc,step%2 ? 0xff0000 : 0x0000ff);
+                XFillRectangle(d,page,gc,600,16,32,32);
+                XCopyArea(d,page,w,gc,0,0,640,480,0,0); XFreePixmap(d,page); XSync(d,False);
+                printf("{\"kind\":\"painted\",\"color\":%lu}\n",step);
             } else if (!strncmp(line,"NOISE ",6)) {
                 unsigned int seed=(unsigned int)strtoul(line+6,NULL,10);
                 char *pixels=calloc(640*480,4); if(!pixels) return 5;
@@ -228,7 +249,7 @@ async function desktopSocket(base, cookie, config, endpoint = '/ws/rdp') {
             const payload = buffer.subarray(offset, offset + length);
             buffer = buffer.subarray(offset + length);
             if (opcode === 9) send(10, payload);
-            else messages.push({ opcode, payload: Buffer.from(payload) });
+            else messages.push({ opcode, payload: Buffer.from(payload), received: performance.now() });
         }
     });
     socket.write(`GET ${socketPath} HTTP/1.1\r\nHost: ${url.host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\nCookie: ${cookie}\r\n\r\n`);
@@ -237,215 +258,264 @@ async function desktopSocket(base, cookie, config, endpoint = '/ws/rdp') {
     return { socket, messages, errors, send: value => send(1, JSON.stringify(value)) };
 }
 
-async function frameColor(packet) {
-    const decoder = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1',
-        '-i', 'pipe:0', '-vf', 'scale=1:1', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
-        { stdio: ['pipe', 'pipe', 'pipe'] });
-    const bytes = [], errors = [];
-    decoder.stdout.on('data', chunk => bytes.push(chunk));
-    decoder.stderr.on('data', chunk => errors.push(chunk));
-    decoder.stdin.on('error', () => {});
-    const timer = setTimeout(() => decoder.kill('SIGKILL'), 5000);
-    decoder.stdin.end(packet.subarray(16));
-    const [code] = await once(decoder, 'exit').finally(() => clearTimeout(timer));
-    assert.equal(code, 0, Buffer.concat(errors).toString());
-    const rgb = Buffer.concat(bytes);
-    assert.equal(rgb.length, 3);
-    return [...rgb];
+function verifyJpegCapabilities(capabilities) {
+    assert.deepEqual(capabilities.codecs, [{ codec: 'jpeg', encoder: 'builtin', codec_string: '',
+        hardware: false, device: 'cpu', presets: [], default_preset: 'auto' }]);
 }
 
-function videoFrames(viewer) {
-    let format;
+function jpegRect(packet) {
+    assert.ok(packet.length > 20, 'desktop rectangle has a JPEG payload');
+    assert.equal(packet.readUInt16BE(16), 0xffd8, 'JPEG starts after the 16-byte rectangle');
+    assert.equal(packet.readUInt16BE(packet.length - 2), 0xffd9, 'complete JPEG image');
+    const [x, y, width, height] = [0, 4, 8, 12].map(offset => packet.readInt32LE(offset));
+    assert.ok(x >= 0 && y >= 0 && width > 0 && height > 0 && x + width <= 640 && y + height <= 480,
+        `rectangle fits the test desktop: ${x},${y} ${width}x${height}`);
+    return [x, y, width, height];
+}
+
+// Independently decode the complete image, including partial damage rectangles.
+// Return the mean RGB for solid paints or one desktop pixel for scroll markers.
+function makeFrameColor(temporary) {
+    const decoder = path.join(temporary, 'decode-jpeg');
+    execFileSync('cc', ['-O2', '-x', 'c', '-', '-o', decoder, '-ljpeg'], { input: String.raw`
+#include <stdio.h>
+#include <stdlib.h>
+#include <jpeglib.h>
+int main(int argc, char **argv) {
+    struct jpeg_decompress_struct image;
+    struct jpeg_error_mgr error;
+    image.err = jpeg_std_error(&error);
+    jpeg_create_decompress(&image);
+    jpeg_stdio_src(&image, stdin);
+    jpeg_read_header(&image, TRUE);
+    if (argc != 3 || image.image_width != (unsigned)atoi(argv[1]) || image.image_height != (unsigned)atoi(argv[2])) return 2;
+    image.out_color_space = JCS_RGB;
+    jpeg_start_decompress(&image);
+    JSAMPARRAY row = (*image.mem->alloc_sarray)((j_common_ptr)&image, JPOOL_IMAGE, 3 * image.output_width, 1);
+    while (image.output_scanline < image.output_height) {
+        jpeg_read_scanlines(&image, row, 1);
+        fwrite(row[0], 3, image.output_width, stdout);
+    }
+    jpeg_finish_decompress(&image);
+    jpeg_destroy_decompress(&image);
+    return error.num_warnings != 0;
+}
+` });
+    return (packet, x, y) => {
+        const [left, top, width, height] = jpegRect(packet);
+        const rgb = execFileSync(decoder, [String(width), String(height)], { input: packet.subarray(16), timeout: 5000 });
+        assert.equal(rgb.length, 3 * width * height, 'decoded dimensions agree with the rectangle');
+        if (x !== undefined) {
+            assert.ok(x >= left && x < left + width && y >= top && y < top + height, 'rectangle contains marker');
+            const offset = ((y - top) * width + x - left) * 3;
+            return [...rgb.subarray(offset, offset + 3)];
+        }
+        const sum = [0, 0, 0];
+        for (let i = 0; i < rgb.length; i++) sum[i % 3] += rgb[i];
+        return sum.map(value => Math.round(value / (width * height)));
+    };
+}
+
+function jpegFrames(viewer) {
+    if (viewer.errors.length) throw viewer.errors[0];
+    let format, size;
     const frames = [];
     for (const message of viewer.messages) {
         if (message.opcode === 1) {
             const value = JSON.parse(message.payload.toString());
             if (value.error) throw new Error(value.error);
-            if (value.type === 'desktop_format') format = value;
+            if (value.type === 'desktop_size') size = value;
+            if (value.type === 'desktop_format') {
+                assert.equal(format, undefined, 'one format message per packet');
+                assert.deepEqual([value.codec, value.encoder, value.preset], ['jpeg', 'builtin', 'auto']);
+                format = value;
+            }
         } else if (message.opcode === 2) {
-            assert.ok(format, 'video payload follows its format metadata');
-            frames.push({ format, packet: message.payload });
+            assert.ok(format, 'each JPEG follows its own format metadata');
+            const rect = jpegRect(message.payload);
+            assert.ok(size && rect[0] + rect[2] <= size.width && rect[1] + rect[3] <= size.height,
+                'JPEG rectangle fits the announced desktop size');
+            frames.push({ rect, packet: message.payload, received: message.received });
+            format = undefined;
         }
     }
     return frames;
 }
 
-async function decodedVideoColors(codec, frames) {
-    const chunks = [];
-    if (codec === 'av1') {
-        // WebCodecs receives bare AV1 temporal units; reconstruct the standard
-        // IVF envelope for the independent FFmpeg decoder.
-        const header = Buffer.alloc(32);
-        header.write('DKIF'); header.writeUInt16LE(32, 6); header.write('AV01', 8);
-        header.writeUInt16LE(frames[0].packet.readUInt32LE(8), 12);
-        header.writeUInt16LE(frames[0].packet.readUInt32LE(12), 14);
-        header.writeUInt32LE(10, 16); header.writeUInt32LE(1, 20);
-        header.writeUInt32LE(frames.length, 24); chunks.push(header);
-        for (const [index, frame] of frames.entries()) {
-            const data = frame.packet.subarray(16), frameHeader = Buffer.alloc(12);
-            frameHeader.writeUInt32LE(data.length); frameHeader.writeBigUInt64LE(BigInt(index), 4);
-            chunks.push(frameHeader, data);
+async function benchmarkScrolling(base, cookie, paint, frameColor, holdAck) {
+    // Timestamp socket reads directly. Check the marker after all timed updates.
+    await paint(0, 'SCROLL');
+    const viewer = await desktopSocket(base, cookie, { backend: 'x11', fps: 60, scale: 1, quality: 70,
+        monitor: 1, frame_ack: true, frame_window: 1, codec: 'jpeg' });
+    try {
+        const next = index => until(() => jpegFrames(viewer)[index], 'scrolling JPEG ' + index);
+        const first = await next(0), elapsed = [], sizes = [];
+        for (let i = 1; i <= 40; i++) {
+            if (holdAck) {
+                await paint(i, 'SCROLL');
+                await pause(200);
+                assert.equal(jpegFrames(viewer).length, i, 'scrolling waits for ACK');
+            } else {
+                viewer.send({ type: 'frame_ack' });
+                await pause((7 * i) % 17);
+            }
+            const start = performance.now();
+            if (holdAck) viewer.send({ type: 'frame_ack' });
+            else await paint(i, 'SCROLL');
+            const frame = await next(i);
+            elapsed.push(frame.received - start);
+            sizes.push(frame.packet.length - 16);
         }
-    } else {
-        for (const frame of frames) chunks.push(frame.packet.subarray(16));
-    }
-    const decoder = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-threads', '1', '-filter_threads', '1',
-        '-f', codec === 'av1' ? 'ivf' : codec === 'h265' ? 'hevc' : 'h264', '-i', 'pipe:0',
-        '-vf', 'scale=1:1', '-frames:v', String(frames.length), '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1'],
-        { stdio: ['pipe', 'pipe', 'pipe'] });
-    const bytes = [], errors = [];
-    decoder.stdout.on('data', chunk => bytes.push(chunk));
-    decoder.stderr.on('data', chunk => errors.push(chunk));
-    decoder.stdin.on('error', () => {});
-    const timer = setTimeout(() => decoder.kill('SIGKILL'), 10000);
-    decoder.stdin.end(Buffer.concat(chunks));
-    const [code] = await once(decoder, 'exit').finally(() => clearTimeout(timer));
-    assert.equal(code, 0, `${codec}: ${Buffer.concat(errors).toString()}`);
-    const rgb = Buffer.concat(bytes);
-    assert.equal(rgb.length, frames.length * 3, `${codec}: every compressed frame decodes independently of WinMNG`);
-    return Array.from({ length: frames.length }, (_, index) => [...rgb.subarray(index * 3, index * 3 + 3)]);
+        for (const [index, frame] of jpegFrames(viewer).entries()) {
+            const rgb = frameColor(frame.packet, 616, 32);
+            assert.ok(rgb[index % 2 ? 0 : 2] > 180, `stale JPEG ${index} (${rgb})`);
+        }
+        elapsed.sort((a, b) => a - b);
+        const average = Math.round(sizes.reduce((sum, size) => sum + size, 0) / sizes.length);
+        console.log(`JPEG 640x480 scroll at 60 FPS cap, Q70, ${sizes.length} updates: first ${first.packet.length - 16} B, mean ${average} B/update, ${holdAck ? 'ACK' : 'paint'} to socket p50 ${elapsed[19].toFixed(1)} ms / p95 ${elapsed[37].toFixed(1)} ms.`);
+    } finally { viewer.socket.destroy(); }
 }
 
-async function verifyCodecs(base, cookie, capabilities, paint) {
-    const tested = [];
-    const browserSamples = [];
-    const config = { backend: 'x11', fps: 10, scale: 1, quality: 70, monitor: 1, frame_ack: true };
-    async function collect(viewer, count, first = 0) {
-        let acknowledged = first;
-        return until(() => {
-            if (viewer.errors.length) throw viewer.errors[0];
-            const frames = videoFrames(viewer);
-            if (frames.length >= first + count) return frames.slice(first, first + count);
-            while (acknowledged < frames.length) { viewer.send({ type: 'frame_ack' }); acknowledged++; }
-            return false;
-        }, 'compressed frames with decode acknowledgements', 20000);
+async function verifyFrameWindow(base, cookie, capabilities, paint, frameColor) {
+    const clients = [];
+    const config = { fps: 25, scale: 0.5, quality: 70, monitor: 1, codec: 'jpeg', frame_ack: true };
+    const connect = async patch => {
+        const client = await desktopSocket(base, cookie, { ...config, ...patch });
+        clients.push(client);
+        return client;
+    };
+    const text = client => client.messages.filter(m => m.opcode === 1).map(m => JSON.parse(m.payload.toString()));
+    try {
+        assert.equal(capabilities.frame_window, 2);
+        const first = await connect({ frame_window: 2, resolution: '854x480' });
+        await until(() => jpegFrames(first).length, 'initial scaled JPEG');
+        assert.deepEqual(jpegFrames(first)[0].rect, [0, 0, 640, 480], 'a fixed ceiling preserves the native small desktop instead of applying 50% scale');
+        await paint(0xff0000);
+        await until(() => jpegFrames(first).length === 2, 'second JPEG before the first ACK');
+        const legacy = await connect({});
+        const third = await connect({ frame_window: 100 });
+        const fourth = await connect({ frame_window: 2, codec: 'h264', encoder: 'auto' });
+        await until(() => [legacy, third, fourth].every(client => jpegFrames(client).length), 'four concurrent streams');
+        assert.deepEqual(clients.map(client => text(client).find(m => m.type === 'capabilities').frame_window), [2, 1, 2, 2]);
+        assert.deepEqual(jpegFrames(legacy)[0].rect, [0, 0, 320, 240], 'another socket does not inherit the resolution ceiling');
+        const busy = await connect({});
+        await until(() => text(busy).some(m => m.code === 'capture_busy'), 'fifth stream reports busy');
+        await paint(0x0000ff);
+        await until(() => [third, fourth].every(client => jpegFrames(client).length === 2), 'negotiated windows fill');
+        await paint(0x00ff00);
+        await pause(500);
+        assert.deepEqual(clients.slice(0, 4).map(client => jpegFrames(client).length), [2, 1, 2, 2]);
+        const began = performance.now();
+        for (const client of [first, fourth]) client.send({ type: 'frame_ack' });
+        await until(() => [first, fourth].every(client => jpegFrames(client).length >= 3), 'one ACK permits one fresh frame');
+        const resumedMs = (Math.max(...[first, fourth].map(c => jpegFrames(c)[2].received)) - began).toFixed(1);
+        for (const client of [first, fourth]) {
+            const rgb = frameColor(jpegFrames(client)[2].packet);
+            assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `fresh JPEG after stalled ACK: ${rgb}`);
+        }
+        first.send({ resolution: 'auto', fps: 120 });
+        first.send({ type: 'frame_ack' });
+        await until(() => jpegFrames(first).length === 4, 'live resolution update');
+        assert.deepEqual(jpegFrames(first)[3].rect, [0, 0, 320, 240]);
+        // A legacy codec change must preserve both outstanding JPEG credits.
+        first.send({ codec: 'raw' });
+        third.socket.destroy();
+        const replacement = await connect({ codec: 'raw', frame_window: 2, scale: 1 });
+        await until(() => jpegFrames(replacement).length, 'JPEG opens after a previous viewer disconnects');
+        assert.equal(text(replacement).find(m => m.type === 'capabilities').frame_window, 2, 'legacy request keeps the JPEG window');
+        assert.deepEqual(jpegFrames(replacement)[0].rect, [0, 0, 640, 480]);
+        await paint(0xff0000);
+        await until(() => jpegFrames(replacement).length === 2, 'replacement fills its JPEG window');
+        const red = frameColor(jpegFrames(replacement)[1].packet);
+        assert.ok(red[0] > 180 && red[1] < 60 && red[2] < 60, `second JPEG before ACK: ${red}`);
+        await paint(0x0000ff);
+        await pause(250);
+        assert.deepEqual([first, fourth, replacement].map(client => jpegFrames(client).length), [4, 3, 2], 'full windows still block capture');
+        for (const client of [first, replacement]) client.send({ type: 'frame_ack' });
+        for (const [client, index] of [[first, 4], [replacement, 2]]) {
+            const frame = await until(() => jpegFrames(client)[index], 'one ACK resumes JPEG after a legacy request');
+            const rgb = frameColor(frame.packet);
+            assert.ok(rgb[2] > 180 && rgb[0] < 60 && rgb[1] < 60, `fresh blue JPEG: ${rgb}`);
+        }
+        console.log(`Four concurrent captures passed: negotiated 2/1/2/2 frames, current desktop after stalled ACK in ${resumedMs} ms, live resize, busy status and JPEG window reuse.`);
+    } finally {
+        for (const client of clients) client.socket.destroy();
+        await paint(0x00ff00);
     }
-    for (const [codec, encoder, preset] of [
-        ['h264', 'libx264', 'superfast'], ['h265', 'libx265', 'superfast'], ['av1', 'libaom-av1', '7']
+}
+
+async function verifyJpeg(base, cookie, paint, frameColor) {
+    const config = { backend: 'x11', fps: 10, scale: 1, quality: 70, monitor: 1, frame_ack: true, frame_window: 1 };
+    for (const request of [
+        { codec: 'jpeg' }, { codec: 'raw' }, { codec: 'h264', encoder: 'rust-h264', preset: 'fast' },
+        { codec: 'h265', encoder: 'libx265', preset: 'superfast' }, { codec: 'av1', encoder: 'rust-av1', preset: 'balanced' },
+        { codec: 'unknown', encoder: 'unknown', preset: 'invalid' }
     ]) {
-        const info = capabilities.codecs.find(value => value.codec === codec && value.encoder === encoder);
-        if (!info) continue;
-        assert.equal(info.hardware, false, `${encoder} uses CPU`);
-        assert.equal(info.device, 'cpu');
-        assert.ok(info.presets.includes(preset), `${encoder} advertises its nondefault preset`);
-        let viewer;
+        const viewer = await desktopSocket(base, cookie, { ...config, ...request });
+        const next = index => until(() => jpegFrames(viewer)[index], `JPEG ${index} for ${request.codec} request`);
         try {
-            viewer = await desktopSocket(base, cookie, { ...config, codec, encoder, preset });
-            const frames = await collect(viewer, 3);
-            for (const frame of frames) {
-                assert.equal(frame.format.codec, codec);
-                assert.equal(frame.format.encoder, encoder);
-                assert.equal(frame.format.preset, preset);
-                assert.deepEqual([0, 4, 8, 12].map(offset => frame.packet.readInt32LE(offset)), [0, 0, 640, 480]);
+            const first = await next(0);
+            assert.deepEqual(first.rect, [0, 0, 640, 480]);
+            const green = frameColor(first.packet);
+            assert.ok(green[1] > 180 && green[0] < 60 && green[2] < 60, `initial JPEG shows green desktop: ${green}`);
+            if (request.codec === 'jpeg') {
+                viewer.send({ type: 'frame_ack' });
+                await pause(360);
+                assert.equal(jpegFrames(viewer).length, 1, 'idle desktop does not repeat JPEGs');
+                for (const [index, color] of [0x0000ff, 0x00ff00].entries()) {
+                    await paint(color, 'PATCH');
+                    const patch = await next(index + 1);
+                    assert.deepEqual(patch.rect, [64, 48, 32, 32], 'only the damaged region is sent');
+                    assert.ok(patch.packet.length < first.packet.length, 'local update is smaller than the full picture');
+                    const rgb = frameColor(patch.packet);
+                    assert.ok(rgb[2 - index] > 220 && rgb[1 + index] < 35, `current JPEG patch: ${rgb}`);
+                    if (index === 0) viewer.send({ type: 'frame_ack' });
+                }
             }
-            assert.equal(frames[0].format.keyframe, true, `${encoder} begins with a keyframe`);
-            assert.ok(frames.slice(1).some(frame => !frame.format.keyframe), `${encoder} retains inter-frame compression`);
-            assert.ok(frames[1].format.timestamp_us > frames[0].format.timestamp_us, `${encoder} timestamps advance`);
-            const colors = await decodedVideoColors(codec, frames);
-            browserSamples.push({ codec, frames });
-            for (const rgb of colors) assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `${encoder} decodes the actual green X11 desktop: ${rgb}`);
-            // A browser decoding slowly or crossing a high-latency relay must
-            // get a current capture as soon as it ACKs. Inter-frame codecs must
-            // not retain an older encoded picture until a later capture merely
-            // supplies its boundary. Keep every predecessor for independent
-            // decoding so this also rejects dropping reference pictures.
-            const history = frames.slice();
-            const recoveryTimes = [];
+            // Change the desktop twice with the window full. The first packet
+            // after an ACK must show the latest paint, even for legacy requests.
             for (const color of [0xff0000, 0x0000ff]) {
-                const before = videoFrames(viewer).length;
+                const before = jpegFrames(viewer).length;
+                await paint(0xffff00);
+                await pause(request.codec === 'jpeg' ? 1000 : 200);
                 await paint(color);
-                await pause(1000);
-                assert.equal(videoFrames(viewer).length, before, `${encoder} remains bounded while the browser holds its ACK`);
+                assert.equal(jpegFrames(viewer).length, before, `${request.codec} request waits for ACK`);
                 const acknowledgedAt = performance.now();
                 viewer.send({ type: 'frame_ack' });
-                const [resumed] = await collect(viewer, 1, before);
-                recoveryTimes.push(Math.round(performance.now() - acknowledgedAt));
-                assert.ok(recoveryTimes.at(-1) < 3000,
-                    `${encoder} resumes promptly after delayed ACK: ${recoveryTimes.at(-1)} ms`);
-                history.push(resumed);
-                const rgb = (await decodedVideoColors(codec, history)).at(-1);
+                const resumed = await next(before);
+                assert.ok(resumed.received - acknowledgedAt < 3000, 'JPEG resumes promptly after delayed ACK');
+                const rgb = frameColor(resumed.packet);
                 const expected = [color >> 16 & 255, color >> 8 & 255, color & 255];
-                assert.ok(rgb.every((channel, index) => Math.abs(channel - expected[index]) < 60),
-                    `${encoder} first frame after delayed ACK must show current desktop ${expected}, actual ${rgb}`);
-                assert.ok(resumed.format.timestamp_us - history.at(-2).format.timestamp_us > 800000,
-                    `${encoder} resumed timestamp belongs to a fresh capture after the one-second stall`);
+                assert.ok(rgb.every((channel, i) => Math.abs(channel - expected[i]) < 60),
+                    `${request.codec} request gets current JPEG after ACK: expected ${expected}, actual ${rgb}`);
             }
-            console.log(`${encoder} delayed-ACK freshness passed twice: current pixels and capture timestamps, recovery ${recoveryTimes.join('/')} ms.`);
-            await paint(0x00ff00);
-            if (codec === 'h264') {
-                const before = videoFrames(viewer).length;
-                viewer.send({ preset: 'veryfast' });
-                viewer.send({ type: 'frame_ack' });
-                let next = before;
-                const changed = await until(async () => {
-                    const frames = await collect(viewer, 1, next);
-                    next++;
-                    if (frames[0].format.preset === 'veryfast') return frames;
-                    viewer.send({ type: 'frame_ack' });
-                    return false;
-                }, 'same-socket encoder replacement', 20000);
-                assert.equal(changed[0].format.encoder, encoder);
-                assert.equal(changed[0].format.preset, 'veryfast', 'same-socket preset change restarts the encoder');
-                assert.equal(changed[0].format.keyframe, true, 'replacement encoder starts a decodable stream');
-                await decodedVideoColors(codec, changed);
-            }
-            tested.push(`${encoder}/${preset}`);
         } finally {
-            viewer?.socket.destroy();
-            await pause(200);
+            viewer.socket.destroy();
             await paint(0x00ff00);
         }
     }
-    if (process.env.NATIVE_REMOTE_CODECS_ONLY === '1') {
-        assert.ok(tested.length, 'FFmpeg must provide at least one supported CPU encoder for the codec-only smoke');
-    }
-    if (capabilities.codecs.some(value => value.encoder === 'libx264')) {
-        let invalid;
-        try {
-            invalid = await desktopSocket(base, cookie, { ...config, codec: 'h264', encoder: 'libx264', preset: 'not-a-valid-preset' });
-            const error = await until(() => invalid.messages.filter(message => message.opcode === 1)
-                .map(message => JSON.parse(message.payload.toString())).find(value => value.error), 'invalid preset rejection');
-            assert.match(error.error, /preset/i);
-            assert.equal(invalid.messages.some(message => message.opcode === 2), false, 'invalid preset never starts a video stream');
-        } finally { invalid?.socket.destroy(); await pause(200); }
-    }
-    // Explicitly restore the remembered browser selection before the original
-    // JPEG damage/backpressure checks, including FFmpeg builds without x264.
-    let recovered;
-    try {
-        recovered = await desktopSocket(base, cookie, { ...config, codec: 'jpeg', encoder: 'auto', preset: 'auto' });
-        const frames = await collect(recovered, 1);
-        assert.equal(frames[0].format.codec, 'jpeg', 'JPEG reconnect recovers after encoder selection');
-        const rgb = await frameColor(frames[0].packet);
-        assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `JPEG recovery shows actual desktop: ${rgb}`);
-    } finally { recovered?.socket.destroy(); await pause(200); }
-    if (process.env.NATIVE_REMOTE_WEBCODECS === '1') {
-        const response = await fetch(base + '/monitor', { headers: { cookie }, signal: AbortSignal.timeout(10000) });
-        assert.equal(response.status, 200, 'fresh binary serves its embedded remote client');
-        await require('./remote_webcodecs_smoke.cjs')(browserSamples, capabilities, await response.text());
-    }
-    return tested;
 }
 
 async function verifyLiveResize(binary) {
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-remote-resize-'));
     let server, viewer, serverOutput = '';
     try {
+        const frameColor = makeFrameColor(temporary);
         const home = path.join(temporary, 'home'), helpers = path.join(temporary, 'helpers');
         await fs.mkdir(home); await fs.mkdir(helpers);
         const dimensions = path.join(temporary, 'dimensions');
-        async function resize(width) {
-            await fs.writeFile(dimensions + '.new', `${width} 64`);
+        async function resize(width, green = 255) {
+            await fs.writeFile(dimensions + '.new', `${width} 64 ${green}`);
             await fs.rename(dimensions + '.new', dimensions);
         }
         await resize(64);
         // Supply deterministic capture bytes without accessing a real compositor
-        // or display. The server still runs its real persistent FFmpeg encoder.
+        // or display. The server still runs its real JPEG encoder.
         await fs.writeFile(path.join(helpers, 'grim'), `#!${process.execPath}
 const fs = require('node:fs');
-const [width, height] = fs.readFileSync(process.env.WINMNG_RESIZE_DIMENSIONS, 'utf8').trim().split(/\\s+/).map(Number);
+const [width, height, green] = fs.readFileSync(process.env.WINMNG_RESIZE_DIMENSIONS, 'utf8').trim().split(/\\s+/).map(Number);
 const pixels = Buffer.alloc(width * height * 3);
-for (let at = 0; at < pixels.length; at += 3) pixels[at + 1] = 255;
+for (let at = 0; at < pixels.length; at += 3) pixels[at + 1] = green;
 process.stdout.write(Buffer.concat([Buffer.from('P6\\n' + width + ' ' + height + '\\n255\\n'), pixels]));
 `, { mode: 0o755 });
         const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: helpers + path.delimiter + process.env.PATH,
@@ -462,47 +532,27 @@ process.stdout.write(Buffer.concat([Buffer.from('P6\\n' + width + ' ' + height +
         assert.ok([302, 303].includes(login.status));
         const cookie = login.headers.get('set-cookie').split(';')[0];
         const capabilities = await (await fetch(base + '/api/rdp/capabilities', { headers: { cookie } })).json();
-        assert.ok(capabilities.codecs.some(info => info.encoder === 'libx264'), 'resize smoke requires FFmpeg libx264');
-        viewer = await desktopSocket(base, cookie, { backend: 'wayland', codec: 'h264', encoder: 'libx264',
-            preset: 'superfast', fps: 10, scale: 1, quality: 70, monitor: 1, frame_ack: true });
-        let consumed = 0;
-        async function nextFrame() {
-            return until(() => {
-                if (viewer.errors.length) throw viewer.errors[0];
-                const frames = videoFrames(viewer);
-                return frames.length > consumed ? frames[consumed++] : false;
-            }, 'live resize frame');
-        }
+        verifyJpegCapabilities(capabilities);
+        viewer = await desktopSocket(base, cookie, { backend: 'wayland', codec: 'jpeg',
+            fps: 10, scale: 1, quality: 70, monitor: 1, frame_ack: true, frame_window: 1 });
         const acknowledge = () => viewer.send({ type: 'frame_ack' });
-        const initial = [];
-        for (let at = 0; at < 3; at++) {
-            initial.push(await nextFrame());
-            if (at < 2) acknowledge();
+        for (const [index, width] of [64, 65, 64, 64, 64].entries()) {
+            const green = index % 2 ? 80 : 255;
+            if (index) { await resize(width, green); acknowledge(); }
+            const frame = await until(() => jpegFrames(viewer)[index], 'live resize JPEG ' + index);
+            assert.deepEqual(frame.rect, [0, 0, width, 64], 'JPEG keeps the visible capture dimensions');
+            const rgb = frameColor(frame.packet);
+            assert.ok(Math.abs(rgb[1] - green) < 15 && rgb[0] < 15 && rgb[2] < 15, `current green fixture: ${rgb}`);
         }
-        assert.equal(initial[0].format.keyframe, true);
-        assert.ok(initial.slice(1).some(frame => !frame.format.keyframe), 'initial stream retains delta frames');
-        await decodedVideoColors('h264', initial);
-        await resize(65); acknowledge();
-        let odd;
-        for (let at = 0; at < 10; at++) {
-            const frame = await nextFrame();
-            if (frame.format.codec === 'jpeg' && frame.packet.readInt32LE(8) === 65) { odd = frame; break; }
-            acknowledge();
-        }
-        assert.ok(odd, 'odd capture width falls back to JPEG on the same socket');
-        const rgb = await frameColor(odd.packet);
-        assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `odd JPEG retains green fixture: ${rgb}`);
-        await resize(64); acknowledge();
-        let resumed;
-        for (let at = 0; at < 10; at++) {
-            const frame = await nextFrame();
-            if (frame.format.codec === 'h264' && frame.packet.readInt32LE(8) === 64) { resumed = frame; break; }
-            acknowledge();
-        }
-        assert.ok(resumed, 'even capture width resumes H.264 on the same socket');
-        assert.equal(resumed.format.keyframe, true, 'resumed video must start with a keyframe after JPEG reset the browser decoder');
-        await decodedVideoColors('h264', [resumed]);
-        console.log('Live capture resize smoke passed: real H.264 key/delta, 64→65 JPEG→64 H.264 fresh keyframe, independent FFmpeg decode on one socket.');
+        const sizes = viewer.messages.filter(message => message.opcode === 1).map(message => JSON.parse(message.payload))
+            .filter(message => message.type === 'desktop_size').map(message => [message.width, message.height]);
+        assert.deepEqual(sizes, [[64, 64], [65, 64], [64, 64]], 'announce only actual desktop size changes');
+        await fs.unlink(dimensions);
+        acknowledge();
+        const failure = await until(() => viewer.messages.filter(item => item.opcode === 1)
+            .map(item => JSON.parse(item.payload)).find(message => message.error), 'capture interruption');
+        assert.equal(failure.code, 'capture_error');
+        console.log('Live JPEG resize 64→65→64, same-size updates and capture error classification passed.');
     } catch (error) {
         throw new Error(`${error.message}\nResize manager output:\n${serverOutput}`, { cause: error });
     } finally {
@@ -522,13 +572,14 @@ async function main() {
     const viaRelay = process.env.NATIVE_REMOTE_RELAY === '1';
     const events = [];
     try {
+        const frameColor = makeFrameColor(temporary);
         const home = path.join(temporary, 'home'), stubs = path.join(temporary, 'helpers');
         await fs.mkdir(home); await fs.mkdir(stubs);
         const source = path.join(temporary, 'fixture.c'), executable = path.join(temporary, 'fixture');
         await fs.writeFile(source, fixtureSource);
         await run('cc', ['-O2', source, '-o', executable, '-lX11']);
         const trace = path.join(temporary, 'legacy-helper.log');
-        for (const name of ['xdotool', 'xclip']) {
+        for (const name of ['xdotool', 'xclip', 'ffmpeg']) {
             await fs.writeFile(path.join(stubs, name), '#!/bin/sh\nprintf "%s\\n" "$0" >> "$WINMNG_LEGACY_HELPER_LOG"\nexit 97\n', { mode: 0o755 });
         }
         let xvfbOutput = '';
@@ -590,15 +641,21 @@ async function main() {
             return JSON.parse(text);
         }
         const codecCapabilities = await request('/api/rdp/capabilities');
-        const paintMark = events.length; fixture.stdin.write('PAINT 00ff00\n');
-        await until(() => events.slice(paintMark).some(event => event.kind === 'painted' && event.color === 0x00ff00), 'codec fixture green desktop');
-        const testedCodecs = await verifyCodecs(base, cookie, codecCapabilities, async color => {
+        verifyJpegCapabilities(codecCapabilities);
+        const paint = async (color, operation = 'PAINT') => {
             const mark = events.length;
-            fixture.stdin.write('PAINT ' + color.toString(16).padStart(6, '0') + '\n');
-            await until(() => events.slice(mark).some(event => event.kind === 'painted' && event.color === color), 'codec desktop repaint');
-        });
+            fixture.stdin.write(operation + ' ' + color.toString(16).padStart(6, '0') + '\n');
+            await until(() => events.slice(mark).some(event => event.kind === 'painted' && event.color === color), 'fixture desktop repaint');
+        };
+        if (['1', 'ack'].includes(process.env.NATIVE_REMOTE_BENCH)) {
+            return await benchmarkScrolling(base, cookie, paint, frameColor, process.env.NATIVE_REMOTE_BENCH === 'ack');
+        }
+        await paint(0x00ff00);
+        await verifyFrameWindow(base, cookie, codecCapabilities, paint, frameColor);
+        await verifyJpeg(base, cookie, paint, frameColor);
+        assert.equal(await fs.readFile(trace, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }), '', 'no invocation of external capture/encoding helpers');
+        console.log(`Native X11 JPEG smoke passed ${viaRelay ? 'through outbound relay' : 'directly'} with legacy requests, damage rectangles, idle suppression and fresh pixels after delayed ACKs.`);
         if (process.env.NATIVE_REMOTE_CODECS_ONLY === '1') {
-            console.log(`Native X11 codec smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}: ${testedCodecs.join(', ')}, independent FFmpeg decode, key/delta frames, actual encoder/preset metadata, same-socket preset replacement, invalid preset rejection and JPEG recovery.`);
             return;
         }
         const monitors = await request('/api/monitor/list');
@@ -657,7 +714,7 @@ async function main() {
         const socketJson = () => desktop.messages.filter(message => message.opcode === 1).map(message => JSON.parse(message.payload.toString()));
         const capabilities = await until(() => socketJson().find(message => message.type === 'capabilities'), 'desktop protocol capabilities');
         assert.equal(capabilities.input_ws, true); assert.equal(capabilities.frame_ack, true);
-        await until(() => desktop.messages.some(message => message.opcode === 2), 'actual X11 desktop frame');
+        await until(() => jpegFrames(desktop).length, 'actual X11 desktop frame');
         mark = events.length;
         desktop.send({ type: 'input', id: 1, data: { action: 'text', text: typed, monitor: 1, session_id: null } });
         const acknowledged = await until(() => socketJson().find(message => message.type === 'input_ack' && message.id === 1), 'WebSocket Unicode input acknowledgement');
@@ -666,7 +723,7 @@ async function main() {
         desktop.send({ type: 'input', id: 2, data: { action: 'mousemove', x_percent: .8, y_percent: .2, monitor: 1, session_id: null } });
         await until(() => socketJson().some(message => message.type === 'input_ack' && message.id === 2 && message.ok), 'WebSocket pointer input acknowledgement');
         await pause(250);
-        assert.equal(desktop.messages.filter(message => message.opcode === 2).length, 1, 'frame delivery waits for browser decode acknowledgement');
+        assert.equal(jpegFrames(desktop).length, 1, 'frame delivery waits for browser decode acknowledgement');
         // A slow browser must receive the current desktop when ready, rather
         // than a frame prefetched before its most recent input was processed.
         for (const color of [0xff0000, 0x00ff00]) {
@@ -677,9 +734,9 @@ async function main() {
         }
         const resumedAt = performance.now();
         desktop.send({ type: 'frame_ack' });
-        await until(() => desktop.messages.filter(message => message.opcode === 2).length >= 2, 'second desktop frame after acknowledgement');
+        const resumed = await until(() => jpegFrames(desktop)[1], 'second desktop frame after acknowledgement');
         const resumedMs = performance.now() - resumedAt;
-        const rgb = await frameColor(desktop.messages.filter(message => message.opcode === 2)[1].payload);
+        const rgb = frameColor(resumed.packet);
         assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `resumed frame must show latest green desktop, RGB ${rgb}`);
         assert.ok(resumedMs < 1000, `desktop resumes within one second: ${resumedMs.toFixed(1)} ms`);
         assert.equal(capabilities.input_ws_path, '/ws/rdp/input', 'video advertises an independent control connection');
@@ -692,7 +749,7 @@ async function main() {
         // frame remains unacknowledged. Every resumed image must be current.
         const slowFrames = [];
         for (const [index, color] of [0x0000ff, 0xff0000, 0x00ff00, 0x0000ff].entries()) {
-            const framesBefore = desktop.messages.filter(message => message.opcode === 2).length;
+            const framesBefore = jpegFrames(desktop).length;
             mark = events.length;
             fixture.stdin.write('PAINT ' + color.toString(16) + '\n');
             await until(() => events.slice(mark).some(event => event.kind === 'painted' && event.color === color), 'slow viewer desktop repaint');
@@ -704,12 +761,12 @@ async function main() {
             await until(() => events.slice(mark).some(event => event.kind === 'motion' && Math.abs(event.x - x * 640) <= 2 && Math.abs(event.y - y * 480) <= 2), 'current pointer reaches isolated X11 desktop', 1500);
             assert.ok(inputMs < 500, `input remains responsive during slow video: ${inputMs.toFixed(1)} ms`);
             await pause(Math.max(0, 1000 - (performance.now() - began)));
-            assert.equal(desktop.messages.filter(message => message.opcode === 2).length, framesBefore, 'video stays bounded until frame acknowledgement');
+            assert.equal(jpegFrames(desktop).length, framesBefore, 'video stays bounded until frame acknowledgement');
             const readyAt = performance.now();
             desktop.send({ type: 'frame_ack' });
-            await until(() => desktop.messages.filter(message => message.opcode === 2).length > framesBefore, 'slow viewer receives next changed frame', 2000);
+            const frame = await until(() => jpegFrames(desktop)[framesBefore], 'slow viewer receives next changed frame', 2000);
             const frameMs = performance.now() - readyAt;
-            const pixels = await frameColor(desktop.messages.filter(message => message.opcode === 2)[framesBefore].payload);
+            const pixels = frameColor(frame.packet);
             const expected = [(color >> 16) & 255, (color >> 8) & 255, color & 255];
             assert.ok(pixels.every((channel, i) => Math.abs(channel - expected[i]) < 60), `slow viewer gets current paint ${expected}, actual RGB ${pixels}`);
             slowFrames.push({ inputMs: Math.round(inputMs), frameMs: Math.round(frameMs) });
@@ -727,7 +784,7 @@ async function main() {
         const secondJson = () => secondDesktop.messages.filter(message => message.opcode === 1).map(message => JSON.parse(message.payload.toString()));
         const secondCapabilities = await until(() => secondJson().find(message => message.type === 'capabilities'), 'second concurrent desktop capabilities');
         assert.equal(secondCapabilities.input_ws, true);
-        await until(() => secondDesktop.messages.some(message => message.opcode === 2), 'second concurrent browser receives actual X11 desktop');
+        await until(() => jpegFrames(secondDesktop).length, 'second concurrent browser receives actual X11 desktop');
         secondControl = await desktopSocket(base, secondCookie, { backend: 'x11', monitor: 1 }, secondCapabilities.input_ws_path);
         const secondControlJson = () => secondControl.messages.filter(message => message.opcode === 1).map(message => JSON.parse(message.payload.toString()));
         await until(() => secondControlJson().some(message => message.type === 'capabilities'), 'second concurrent control connection');
@@ -739,14 +796,14 @@ async function main() {
             until(() => secondControlJson().some(message => message.type === 'input_ack' && message.id === 301 && message.ok), 'second browser controls alongside first browser'),
         ]);
         await until(() => [0xff0d, 0xff1b].every(keysym => events.slice(mark).some(event => event.kind === 'key' && event.keysym === keysym)), 'both concurrent browsers reach actual X11 display');
-        const concurrentFrames = [desktop, secondDesktop].map(viewer => viewer.messages.filter(message => message.opcode === 2).length);
+        const concurrentFrames = [desktop, secondDesktop].map(viewer => jpegFrames(viewer).length);
         mark = events.length;
         fixture.stdin.write('PAINT ffff00\n');
         await until(() => events.slice(mark).some(event => event.kind === 'painted' && event.color === 0xffff00), 'shared desktop repaint for both browsers');
         for (const viewer of [desktop, secondDesktop]) viewer.send({ type: 'frame_ack' });
         await Promise.all([desktop, secondDesktop].map(async (viewer, index) => {
-            await until(() => viewer.messages.filter(message => message.opcode === 2).length > concurrentFrames[index], `concurrent browser ${index + 1} receives new desktop`);
-            const pixels = await frameColor(viewer.messages.filter(message => message.opcode === 2)[concurrentFrames[index]].payload);
+            const frame = await until(() => jpegFrames(viewer)[concurrentFrames[index]], `concurrent browser ${index + 1} receives new desktop`);
+            const pixels = frameColor(frame.packet);
             assert.ok(pixels[0] > 180 && pixels[1] > 180 && pixels[2] < 60, `concurrent browser ${index + 1} sees current yellow desktop: ${pixels}`);
         }));
         mark = events.length;
@@ -759,12 +816,12 @@ async function main() {
         control.send({ type: 'input', id: 303, data: { action: 'key', key: 'Return', monitor: 1 } });
         await until(() => controlJson().some(message => message.type === 'input_ack' && message.id === 303 && message.ok), 'remaining browser keeps control after other disconnects');
         await until(() => events.slice(mark).some(event => event.kind === 'key' && event.keysym === 0xff0d), 'remaining browser still reaches actual X11 display');
-        const survivingFrames = desktop.messages.filter(message => message.opcode === 2).length;
+        const survivingFrames = jpegFrames(desktop).length;
         fixture.stdin.write('PAINT 00ffff\n');
         await until(() => events.slice(mark).some(event => event.kind === 'painted' && event.color === 0x00ffff), 'desktop repaint after second browser disconnects');
         desktop.send({ type: 'frame_ack' });
-        await until(() => desktop.messages.filter(message => message.opcode === 2).length > survivingFrames, 'remaining browser keeps streaming after other disconnects');
-        const survivingPixels = await frameColor(desktop.messages.filter(message => message.opcode === 2)[survivingFrames].payload);
+        const surviving = await until(() => jpegFrames(desktop)[survivingFrames], 'remaining browser keeps streaming after other disconnects');
+        const survivingPixels = frameColor(surviving.packet);
         assert.ok(survivingPixels[0] < 60 && survivingPixels[1] > 180 && survivingPixels[2] > 180, `remaining browser sees current cyan desktop: ${survivingPixels}`);
 
         desktop.send({ type: 'frame_ack' });
@@ -784,8 +841,8 @@ async function main() {
         fixture.stdin.write('NOISE 12345\n');
         await until(() => events.some(event => event.kind === 'noise'), 'high entropy X11 frame');
         blockedVideo = await desktopSocket(base, cookie, { backend: 'x11', fps: 30, scale: 1, quality: 100, monitor: 1, frame_ack: false });
-        await until(() => blockedVideo.messages.some(message => message.opcode === 2), 'large actual desktop frame');
-        const noisyBytes = blockedVideo.messages.find(message => message.opcode === 2).payload.length;
+        const noisy = await until(() => jpegFrames(blockedVideo)[0], 'large actual desktop frame');
+        const noisyBytes = noisy.packet.length;
         assert.ok(noisyBytes > 128 * 1024, `high-entropy frame fills network buffers (${noisyBytes} bytes)`);
         blockedVideo.socket.pause();
         const senderPort = new URL(base).port, receiverPort = blockedVideo.socket.localPort;
@@ -822,16 +879,16 @@ async function main() {
         assert.ok(blockedMs >= 5900, `video read stalled beyond five seconds (${blockedMs.toFixed(0)} ms)`);
         assert.ok(await videoSendQueue() > 0, 'video TCP sender remains backpressured throughout input test');
         assert.ok(!blockedVideo.messages.some(message => message.opcode === 8), 'stalled video connection was not closed');
-        const receivedBefore = blockedVideo.messages.filter(message => message.opcode === 2).length;
+        const receivedBefore = jpegFrames(blockedVideo).length;
         mark = events.length; fixture.stdin.write('PAINT ff00ff\n');
         await until(() => events.slice(mark).some(event => event.kind === 'painted' && event.color === 0xff00ff), 'new paint during actual TCP stall');
         blockedVideo.socket.resume();
-        await until(() => blockedVideo.messages.filter(message => message.opcode === 2).length > receivedBefore, 'same video socket resumes after slow network', 10000);
+        await until(() => jpegFrames(blockedVideo).length > receivedBefore, 'same video socket resumes after slow network', 10000);
         let examined = receivedBefore;
-        await until(async () => {
-            const packets = blockedVideo.messages.filter(message => message.opcode === 2);
-            while (examined < packets.length) {
-                const pixels = await frameColor(packets[examined++].payload);
+        await until(() => {
+            const frames = jpegFrames(blockedVideo);
+            while (examined < frames.length) {
+                const pixels = frameColor(frames[examined++].packet);
                 if (pixels[0] > 180 && pixels[1] < 60 && pixels[2] > 180) return true;
             }
             return false;

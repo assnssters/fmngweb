@@ -43,8 +43,7 @@ async function main() {
             } else if (pathname.startsWith('/api/')) {
                 apiRequests.push(request.url);
                 const value = pathname === '/api/monitor/list' ? []
-                    : pathname === '/api/rdp/settings' ? { backend: 'auto', allow_input: true, fps: 25, quality: 70, scale: 0.7 }
-                        : pathname === '/api/rdp/capabilities' ? { platform: 'test' } : {};
+                    : pathname === '/api/rdp/settings' ? { backend: 'auto', allow_input: true, fps: 25, quality: 70, scale: 0.7 } : {};
                 response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
             } else { response.writeHead(200, { 'content-type': 'text/html' }).end(html); }
         });
@@ -116,10 +115,31 @@ async function main() {
             const textareaFocus=HTMLTextAreaElement.prototype.focus;
             HTMLTextAreaElement.prototype.focus=function(...args){if(this.id==='hidden-input')window.__imeFocus.push({...window.__lastInputGesture,active:navigator.userActivation.isActive,editable:!this.readOnly});return textareaFocus.apply(this,args);};
             window.__remoteActions=[];const nativeFetch=fetch.bind(window);
+            const savedConfig=location.search.startsWith('?saved=');
+            window.displayRequests=0;
             window.fetch=(input,options)=>{
                 const url=new URL(typeof input==='string'?input:input.url,location.href);
+                if(savedConfig && url.pathname==='/api/monitor/list') {
+                    window.displayRequests++;
+                    return new Promise(resolve=>{window.finishDisplays=()=>resolve(new Response('[{"monitor":1},{"monitor":2}]'));});
+                }
+                if(location.search==='?display-error' && url.pathname==='/api/monitor/list' && !window.retryDisplays)
+                    return Promise.resolve(new Response('{"error":"Display service unavailable"}', {status:503}));
                 if(url.pathname==='/api/monitor/action'){window.__remoteActions.push(JSON.parse(options.body));return Promise.resolve(new Response('{}',{headers:{'content-type':'application/json'}}));}
                 return nativeFetch(input,options);
+            };
+            window.streamStarts=0;
+            window.WebSocket=class {
+                constructor(){
+                    window.streamStarts++;this.readyState=0;this.sent=[];this.pixels=[];
+                    window.openStream=()=>{this.readyState=1;this.onopen?.();};
+                }
+                send(data){
+                    const message=JSON.parse(data);
+                    this.sent.push(message);
+                    if(message.type==='frame_ack') this.pixels.push([ctx.getImageData(0,0,1,1).data[0],ctx.getImageData(10,10,1,1).data[0]]);
+                }
+                close(){if (this.readyState!==3) {this.readyState=3;this.onclose?.();}}
             };
         })();` });
         const url = `http://127.0.0.1:${server.address().port}/monitor`;
@@ -158,6 +178,9 @@ async function main() {
         assert.equal(await evaluate('document.querySelectorAll(".quick-tabs").length'), 0, 'header has no duplicate navigation row');
         assert.equal(await evaluate('hiddenInput.readOnly'), false, 'the remote IME target stays editable before user activation');
         assert.equal(await evaluate('!rdpRunning && document.getElementById("loading-txt").style.display!=="none"'), true, 'keyboard activation is tested while no display is available');
+        assert.equal(await evaluate(`WinMNGSettings.set({language:'vi'}); document.getElementById('loading-txt').textContent`), 'Chưa có màn hình. Hãy mở desktop trên máy này.');
+        assert.equal(await evaluate(`document.querySelector('label[for="setting-quality"] span').textContent`), 'Chất lượng JPEG');
+        await evaluate(`WinMNGSettings.set({language:'en'});true`);
         await tap('#keyboard-btn');
         assert.equal(await evaluate('document.activeElement===hiddenInput && !hiddenInput.readOnly && remoteKeyboard.isOpen()'), true, 'trusted tap focuses editable input synchronously');
         assert.deepEqual(await evaluate('__imeFocus'), [{ type: 'pointerup', trusted: true, active: true, editable: true }], 'real browser focus runs within the trusted touch release that grants Android keyboard activation');
@@ -174,22 +197,15 @@ async function main() {
         await tap('#keyboard-btn');
         assert.equal(await evaluate('__imeFocus.length'), 2, 'one subsequent touch release refocuses once');
         await evaluate('__testViewport.resize(390,500);true'); await settle();
-        await evaluate(`(() => {
-            const renderer=createDesktopFrameRenderer(canvas,ctx,()=>true,()=>{});
-            renderer.push(JSON.stringify({error:'Capture unavailable for keyboard regression'}));
-            renderer.stop();
-        })()`);
-        const rawFrame = await evaluate(`(() => {
-            const target=document.createElement('canvas'),context=target.getContext('2d');let acks=0,failed=false;
-            const renderer=createDesktopFrameRenderer(target,context,'no-preference',()=>true,()=>{failed=true},()=>acks++);
-            renderer.push(JSON.stringify({type:'desktop_size',width:2,height:1}));
-            renderer.push(JSON.stringify({type:'desktop_format',codec:'raw'}));
-            const packet=new ArrayBuffer(24),view=new DataView(packet);
-            [0,0,2,1].forEach((n,i)=>view.setInt32(i*4,n,true));
-            new Uint8Array(packet,16).set([3,2,1,255,6,5,4,255]);renderer.push(packet);
-            const result={pixels:[...context.getImageData(0,0,2,1).data],acks,failed};renderer.stop();return result;
-        })()`);
-        assert.deepEqual(rawFrame, { pixels: [3,2,1,255,6,5,4,255], acks: 1, failed: false }, 'raw RGBA frame reaches the canvas and ACK follows rendering');
+        assert.equal(await evaluate(`(async () => {
+            const displays=document.getElementById('setting-monitor');
+            displays.append(new Option('Test display','local:1'));
+            await startWebSocketRDP(getCurrentCfg());openStream();
+            wsConn.onmessage({data:JSON.stringify({code:'capture_error',error:'Capture unavailable for keyboard regression'})});
+            const error=loading.textContent;
+            displays.replaceChildren();await startWebSocketRDP(getCurrentCfg());
+            return error;
+        })()`), 'Capture unavailable for keyboard regression');
         assert.equal(await evaluate('document.activeElement===hiddenInput && remoteKeyboard.isOpen()'), true, 'capture failure preserves the requested IME and its input focus');
         await evaluate('canvas.width=1600;canvas.height=900;setZoom(1);document.getElementById("loading-txt").style.display="none";true'); await settle();
         if (process.env.REMOTE_SCREENSHOT) { const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(process.env.REMOTE_SCREENSHOT,Buffer.from(shot.data,'base64')); }
@@ -270,6 +286,9 @@ async function main() {
         await evaluate('toggleSettingsModalRDP();true'); await settle();
         assert.equal(await evaluate('document.getElementById("rdp-settings-modal").contains(document.activeElement)'), true, 'settings receive focus');
         assert.equal(await evaluate('document.getElementById("setting-backend")===null'), true, 'no capture backend selector is offered');
+        assert.equal(await evaluate('document.querySelectorAll("#setting-codec,#setting-encoder,#setting-preset,#setting-decoder,#rdp-codec-status").length'), 0, 'JPEG has no format selectors');
+        assert.equal(await evaluate(`document.querySelector('label[for="setting-quality"] span').textContent`), 'JPEG quality');
+        assert.equal(await evaluate('document.querySelector(".rdp-display-row span").getClientRects().length'), 1, 'empty display list has a visible label');
         await evaluate(`const settings=document.getElementById('rdp-settings-modal');settings.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',isComposing:true}));settings.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',keyCode:229}));true`);
         assert.equal(await evaluate('document.getElementById("rdp-settings-modal").style.display'), 'flex', 'IME Escape and keyCode 229 keep settings open');
         assert.equal(await evaluate('document.querySelectorAll("#rdp-session-controls,#rdp-log-modal,#setting-startup,#setting-session-type").length'), 0, 'all virtual desktop creation and startup log UI is removed');
@@ -329,6 +348,8 @@ async function main() {
         await tap('#fs-btn');
         await until(() => evaluate('document.fullscreenElement===document.getElementById("page-content") && document.fullscreenElement.contains(hiddenInput)'), 'actual remote fullscreen');
         await evaluate('__testViewport.resize(390,844);true'); await settle();
+        await evaluate(`document.getElementById('toggle-keybar-btn').dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, detail:1}));true`);
+        assert.equal(await evaluate('remoteKeybar.hidden'), false, 'fullscreen must ignore the same tap retargeted to the adjacent button');
         const fullCanvasHeight=await evaluate('canvas.getBoundingClientRect().height');
         await tap('#keyboard-btn');
         assert.equal(await evaluate('document.activeElement===hiddenInput && remoteKeyboard.isOpen()'), true, 'fullscreen keyboard focuses the input inside the fullscreen element');
@@ -354,10 +375,73 @@ async function main() {
         assert.deepEqual(await evaluate('__imeFocus'), [{ type: 'click', trusted: true, active: true, editable: true }], 'physical mouse focuses the editable IME target in its trusted click');
         await call('Input.insertText', { text: 'Desktop tiếng Việt 👩🏽‍💻' });
         await until(() => evaluate('__remoteActions.some(action=>action.action==="text"&&action.text==="Desktop tiếng Việt 👩🏽‍💻")'), 'desktop Unicode input without a captured screen');
+        // Drive the full settings and draw path with an isolated desktop that appears after startup.
+        await evaluate(`(async () => {
+            const original = window.fetch;
+            window.fetch = (path, options) => path === '/api/monitor/list'
+                ? Promise.resolve(new Response('[{"monitor":1,"label":"Display 1"}]')) : original(path, options);
+            await refreshDisplays(document.querySelector('.rdp-display-row button'));
+            openStream();
+            wsConn.onmessage({data:JSON.stringify({ type:'capabilities', frame_ack:true, frame_window:2 })});
+            wsConn.onmessage({data:JSON.stringify({ type:'desktop_size', width:17, height:19 })});
+            async function packet(x,y,w,h,color) {
+                const source=document.createElement('canvas');source.width=w;source.height=h;
+                const paint=source.getContext('2d');paint.fillStyle=color;paint.fillRect(0,0,w,h);
+                const jpeg=await new Promise(resolve=>source.toBlob(resolve,'image/jpeg'));
+                const data=new ArrayBuffer(16+jpeg.size),view=new DataView(data);
+                [x,y,w,h].forEach((n,i)=>view.setInt32(i*4,n,true));
+                new Uint8Array(data,16).set(new Uint8Array(await jpeg.arrayBuffer()));
+                return data;
+            }
+            const packets=await Promise.all([packet(0,0,17,19,'white'),packet(7,8,6,5,'black')]);
+            for(const data of packets){
+                wsConn.onmessage({data:JSON.stringify({type:'desktop_format',codec:'jpeg',encoder:'builtin',preset:'auto'})});
+                wsConn.onmessage({data});
+            }
+            return true;
+        })()`);
+        await until(() => evaluate('wsConn.sent.length === 3 && document.getElementById("rdp-stream-stats").textContent.includes("FPS")'), 'two JPEG ACKs and rendered stream statistics');
+        assert.deepEqual(await evaluate('wsConn.sent.map(m=>m.type || m.frame_window)'), [2, 'frame_ack', 'frame_ack']);
+        assert.deepEqual(await evaluate('wsConn.pixels'), [[255,255],[255,0]], 'ACKs follow the full JPEG and the offset patch in order');
+        assert.match(await evaluate('document.getElementById("rdp-stream-stats").textContent'), /17×19 · JPEG · \d+ FPS · [\d.]+ Mb\/s/);
+        await evaluate(`document.querySelector('[data-profile="smooth"]').click();true`);
+        assert.deepEqual(await evaluate('[wsConn.sent.at(-1).fps, document.querySelector(".rdp-profiles [aria-pressed=true]").dataset.profile]'), [60, 'smooth']);
+        await evaluate(`const fps = document.getElementById('setting-fps'); fps.value=120; fps.dispatchEvent(new Event('change'));true`);
+        assert.equal(await evaluate('wsConn.sent.at(-1).fps'), 120);
+        await evaluate(`document.querySelector('#setting-monitor').replaceChildren(); startWebSocketRDP(getCurrentCfg())`);
+        assert.equal(await evaluate('document.getElementById("rdp-stream-stats").textContent'), '');
+        for (const codec of ['raw', 'h264', 'jpeg']) {
+            const saved = {codec,encoder:'h264_nvenc',preset:'p6',decoder:'prefer-hardware',monitorKey:'local:2',clipC2S:true,resolution:'1280x720'};
+            await evaluate(`localStorage.setItem(RDP_STORAGE_KEY,${JSON.stringify(JSON.stringify(saved))});true`);
+            await call('Page.navigate', {url:url+'?saved='+codec});
+            await until(() => evaluate(`location.search==='?saved=${codec}' && !!window.finishDisplays`), 'saved display discovery');
+            assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem(RDP_STORAGE_KEY))'),
+                {codec:'jpeg',monitorKey:'local:2',clipC2S:true,resolution:'1280x720'}, 'migrate stale choices while preserving local settings');
+            assert.equal(await evaluate('document.querySelector("#setting-clip-c2s").checked'), true);
+            await evaluate(`toggleSettingsModalRDP();setStreamProfile('smooth')`);
+            assert.equal(await evaluate('displayRequests'), 1, 'opening Settings reuses initial display discovery');
+            assert.equal(await evaluate('streamStarts'), 0, 'wait for the selected monitor');
+            await evaluate('finishDisplays();true');
+            await until(() => evaluate('!!window.openStream && !document.querySelector(".rdp-display-row button").disabled'), 'saved display starts a JPEG stream');
+            await evaluate(`document.querySelector('#setting-resolution').value='854x480';updateRDPConfig('resolution')`);
+            await evaluate('openStream();true');
+            assert.equal(await evaluate('streamStarts'), 1);
+            assert.deepEqual(await evaluate('wsConn.sent'), [{codec:'jpeg',encoder:'builtin',preset:'auto',monitor:2,session_id:null,
+                fps:60,quality:65,scale:0.7,resolution:'854x480',frame_ack:true,frame_window:2}], 'the first handshake uses the latest profile and resolution');
+            assert.equal(await evaluate('JSON.parse(localStorage.getItem(RDP_STORAGE_KEY)).monitorKey'), 'local:2');
+        }
+        await evaluate(`localStorage.removeItem(RDP_STORAGE_KEY);true`);
+        await call('Page.navigate', {url: url+'?display-error'});
+        await until(() => evaluate('rdpSwitchToken > 0 && !rdpRunning && loading.textContent === "Could not load displays."'), 'display discovery failure overlay');
+        assert.deepEqual(await evaluate('[document.querySelector(".rdp-display-row span").textContent, document.querySelector("#rdp-settings-status").textContent]'), ['Could not load displays.', 'Display service unavailable']);
+        await evaluate('window.retryDisplays=true;toggleSettingsModalRDP();true');
+        await until(() => evaluate('loading.textContent.startsWith("No displays available.")'), 'successful retry with no displays');
+        assert.deepEqual(await evaluate('[document.querySelector(".rdp-display-row span").textContent, document.querySelector("#rdp-settings-status").textContent]'), ['No displays found', '']);
         assert.deepEqual(errors, [], errors.join('\n'));
+        assert.equal(apiRequests.some(url => /^\/api\/rdp\/(capabilities|codecs)/.test(url)), false, 'JPEG startup and settings skip codec discovery');
         assert.equal(apiRequests.some(url => /[?&]backend=/.test(url)), false, 'display discovery uses automatic capture');
         assert.equal(apiRequests.some(url => url.startsWith('/api/rdp/sessions')), false, 'page initialization and settings never call removed desktop session APIs');
-        console.log('Remote controls source Chromium smoke passed: trusted touch and desktop IME activation with Unicode input even without displays or after capture failure, one toggle per tap, translucent draggable sidebar with five controls, compact shortcut overlay, fullscreen keyboard geometry, aligned Up/Down, removed desktop creation, themed dialogs/focus, sticky shortcuts, held-key cleanup, keyboard resize, rotation and zoom. Android OS keyboard itself requires a device.');
+        console.log('Remote controls source Chromium smoke passed for JPEG frames, delta pixels, ACKs, stats, settings migration, IME focus, touch controls, keyboard layout, rotation and zoom.');
     } finally {
         await fixtures?.cleanup();
         socket?.close();

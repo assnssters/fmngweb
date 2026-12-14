@@ -1149,7 +1149,7 @@ mod ui_tests {
             ("shell", "shell.html", "Console"),
             ("monitor", "monitor.html", "Monitor"),
             ("modules", "app_modules.html", "Module Store"),
-            ("modules", "app_module_detail.html", "Module Store"),
+            ("modules", "app_module_detail.html", "Module"),
             ("settings", "settings.html", "Settings"),
         ] {
             if !builtins::enabled(feature) {

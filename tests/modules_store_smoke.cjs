@@ -91,6 +91,52 @@ async function main() {
             ] }] };
         await fs.writeFile(path.join(repository, 'index.json'), JSON.stringify(catalog));
         await fs.writeFile(path.join(repository, 'worker'), JSON.stringify(catalog));
+        const noIndexDirectory = path.join(repository, 'no-index');
+        const sourceEntry = "bin/chạy 'thử' #%25.cjs";
+        const sourceGUI = "gui/giao diện 'mới' #%25.html";
+        const sourceExtra = "assets/dữ liệu 'thêm' #%25.txt";
+        const sourceManifest = version => ({
+            id: 'no_index_module', name: 'Module không cần index.json', version,
+            entry: sourceEntry, runtime: 'node',
+            gui: { kind: 'html', file: sourceGUI, embed_shell: false },
+            files: [sourceExtra, 'data/ghi chú.txt', 'module_config.json'],
+            config: { message: 'default' },
+            ui: { actions: [{ id: 'run', label: 'Run source entry', program: 'node', args: [sourceEntry] }] }
+        });
+        async function writeSourceFile(name, bytes) {
+            const target = path.join(noIndexDirectory, name);
+            await fs.mkdir(path.dirname(target), { recursive: true });
+            await fs.writeFile(target, bytes);
+        }
+        await Promise.all([
+            writeSourceFile('manifest.json', JSON.stringify(sourceManifest('1.0.0'))),
+            writeSourceFile(sourceEntry, "console.log('sidecar entry · Tiếng Việt 😀');\n"),
+            writeSourceFile(sourceGUI, '<p>GUI riêng · Tiếng Việt 😀</p>'),
+            writeSourceFile(sourceExtra, 'Tài nguyên bổ sung · #%25'),
+            writeSourceFile('data/ghi chú.txt', 'source default data'),
+            writeSourceFile('module_config.json', '{"message":"source default"}')
+        ]);
+        for (const [name, index] of [['invalid-index', '{broken'], ['invalid-shape', '{"modules":{}}']]) {
+            const folder = path.join(repository, name);
+            await fs.mkdir(folder);
+            await fs.writeFile(path.join(folder, 'index.json'), index);
+            await fs.writeFile(path.join(folder, 'manifest.json'), JSON.stringify(manifest('1.0.0', 'must_not_fallback')));
+        }
+        await fs.mkdir(path.join(repository, 'empty'));
+        const defaultGUIFolder = path.join(repository, 'default-gui');
+        await fs.mkdir(defaultGUIFolder);
+        await fs.writeFile(path.join(defaultGUIFolder, 'manifest.json'), JSON.stringify({ id: 'default_gui_module', version: '1.0.0', gui: { kind: 'html' } }));
+        await fs.writeFile(path.join(defaultGUIFolder, 'gui.html'), '<p>Default GUI sidecar</p>');
+        const dottedFolder = path.join(repository, 'repo.v1');
+        await fs.mkdir(dottedFolder);
+        await fs.writeFile(path.join(dottedFolder, 'manifest.json'), JSON.stringify({ id: 'dotted_module', version: '1.0.0', html: '<p>Dotted directory</p>' }));
+        const qemuFolder = path.join(repository, 'qemu-source');
+        await fs.mkdir(qemuFolder);
+        for (const name of ['manifest.json', 'gui.html']) await fs.copyFile(path.join(__dirname, '..', 'modules', 'qemu', name), path.join(qemuFolder, name));
+        const collectionFolder = path.join(repository, 'collection', 'modules');
+        await fs.mkdir(path.join(collectionFolder, 'qemu'), { recursive: true });
+        await fs.copyFile(path.join(__dirname, '..', 'modules', 'index.json'), path.join(collectionFolder, 'index.json'));
+        for (const name of ['manifest.json', 'gui.html']) await fs.copyFile(path.join(qemuFolder, name), path.join(collectionFolder, 'qemu', name));
         const repositoryServer = spawn(process.env.PYTHON || 'python3',
             ['-u', '-m', 'http.server', '0', '--bind', '127.0.0.1', '--directory', repository],
             { cwd: temporary, stdio: 'pipe' });
@@ -132,12 +178,84 @@ async function main() {
         assert.deepEqual((await api('/api/modules/list')).modules, [], 'fresh binary creates no example modules');
         const rootCatalog = await browse(repo);
         assert.equal(rootCatalog.name, catalog.name);
+        assert.equal(rootCatalog.modules[0].id, id, 'index catalog takes priority over sibling manifest');
         assert.equal(rootCatalog.modules[0].name, title);
         assert.equal(rootCatalog.modules[0].installed_version, null);
         assert.ok(rootCatalog.modules[0].versions.some(version => version.version === '1.0.0'));
         assert.equal((await browse(repo + 'worker')).modules[0].id, id, 'extensionless worker URL');
         assert.equal((await browse(repo + 'worker?channel=stable')).modules[0].id, id, 'worker query URL');
         assert.equal((await browse(repo + 'index.json')).modules[0].id, id, 'direct catalog URL');
+        const noIndexURL = repo + 'no-index/';
+        const noIndexCatalog = await browse(noIndexURL);
+        assert.equal(noIndexCatalog.modules[0].id, 'no_index_module', 'directory without index resolves its manifest');
+        assert.equal(noIndexCatalog.source, noIndexURL + 'manifest.json');
+        assert.equal((await browse(noIndexURL.slice(0, -1))).source, noIndexCatalog.source, 'directory without trailing slash');
+        assert.equal((await browse(noIndexURL + 'index.json')).source, noIndexCatalog.source, 'explicit missing index resolves sibling manifest');
+        assert.equal((await browse(repo + 'repo.v1')).source, repo + 'repo.v1/manifest.json', 'redirected dotted directory without trailing slash');
+        await api('/api/modules/store/catalog', { url: repo + 'invalid-index/' }, 400);
+        await api('/api/modules/store/catalog', { url: repo + 'invalid-shape/' }, 400);
+        const absent = await api('/api/modules/store/catalog', { url: repo + 'empty/' }, 400);
+        assert.match(absent.error, /index\.json|manifest\.json/i, 'missing repository describes supported files');
+        const sourceInstall = (version, expected_version, status = 200) => api('/api/modules/store/install',
+            { url: noIndexURL, id: 'no_index_module', version, expected_version }, status);
+        await sourceInstall('1.0.0', null);
+        const installedSource = path.join(data, 'modules', 'no_index_module');
+        assert.equal(await fs.readFile(path.join(installedSource, sourceEntry), 'utf8'), "console.log('sidecar entry · Tiếng Việt 😀');\n");
+        assert.equal(await fs.readFile(path.join(installedSource, sourceExtra), 'utf8'), 'Tài nguyên bổ sung · #%25');
+        assert.equal((await api('/api/modules/gui_fragment?id=no_index_module')).fragment, '<p>GUI riêng · Tiếng Việt 😀</p>');
+        assert.match((await api('/api/modules/action', { id: 'no_index_module', action_id: 'run' })).stdout, /sidecar entry · Tiếng Việt 😀/);
+        const sourceConfig = '{\n  "message": "Giữ cấu hình source 😀"\n}\n';
+        await fs.writeFile(path.join(installedSource, 'module_config.json'), sourceConfig);
+        await fs.writeFile(path.join(installedSource, 'data', 'ghi chú.txt'), 'Giữ dữ liệu source');
+        await writeSourceFile('manifest.json', JSON.stringify(sourceManifest('2.0.0')));
+        await writeSourceFile(sourceGUI, '<p>GUI source phiên bản hai</p>');
+        await writeSourceFile(sourceExtra, 'Tài nguyên phiên bản hai');
+        await sourceInstall('2.0.0', '1.0.0');
+        assert.equal((await api('/api/modules/gui_fragment?id=no_index_module')).fragment, '<p>GUI source phiên bản hai</p>');
+        assert.equal(await fs.readFile(path.join(installedSource, sourceExtra), 'utf8'), 'Tài nguyên phiên bản hai');
+        assert.equal(await fs.readFile(path.join(installedSource, 'module_config.json'), 'utf8'), sourceConfig);
+        assert.equal(await fs.readFile(path.join(installedSource, 'data', 'ghi chú.txt'), 'utf8'), 'Giữ dữ liệu source');
+        await writeSourceFile('manifest.json', JSON.stringify({ ...sourceManifest('3.0.0'), gui: { kind: 'html', file: 'missing-gui.html' } }));
+        await sourceInstall('3.0.0', '2.0.0', 400);
+        assert.equal((await api('/api/modules/detail?id=no_index_module')).manifest.version, '2.0.0', 'missing sidecar leaves installed version intact');
+        assert.equal((await api('/api/modules/gui_fragment?id=no_index_module')).fragment, '<p>GUI source phiên bản hai</p>');
+        assert.equal(await fs.readFile(path.join(installedSource, 'module_config.json'), 'utf8'), sourceConfig);
+        await api('/api/modules/delete', { id: 'no_index_module' });
+        await sourceInstall('3.0.0', null, 400);
+        await assert.rejects(fs.stat(installedSource), { code: 'ENOENT' }, 'missing sidecar never leaves a partial new installation');
+        await api('/api/modules/store/install', { url: repo + 'default-gui/', id: 'default_gui_module', version: '1.0.0', expected_version: null });
+        assert.equal((await api('/api/modules/gui_fragment?id=default_gui_module')).fragment, '<p>Default GUI sidecar</p>');
+        await api('/api/modules/delete', { id: 'default_gui_module' });
+        const qemuSource = await browse(repo + 'qemu-source/');
+        assert.deepEqual(qemuSource.modules.map(item => item.id), ['qemu']);
+        await api('/api/modules/store/install', { url: qemuSource.source, id: 'qemu', version: qemuSource.modules[0].versions[0].version, expected_version: null });
+        const qemuGUI = await fs.readFile(path.join(qemuFolder, 'gui.html'), 'utf8');
+        assert.equal((await api('/api/modules/gui_fragment?id=qemu')).fragment, qemuGUI, 'maintained QEMU installs from source directory without index');
+        await api('/api/modules/delete', { id: 'qemu' });
+        const collection = await browse(repo + 'collection/');
+        assert.deepEqual(collection.modules.map(item => item.id), ['qemu'], 'source repository root resolves modules/index.json without including demo');
+        assert.equal((await browse(repo + 'collection/modules/')).source, collection.source);
+        await api('/api/modules/store/install', { url: collection.source, id: 'qemu', version: collection.modules[0].versions[0].version, expected_version: null });
+        assert.equal((await api('/api/modules/gui_fragment?id=qemu')).fragment, qemuGUI, 'catalog JSON release downloads declared QEMU GUI');
+        await api('/api/modules/delete', { id: 'qemu' });
+        const unsafeFolder = path.join(repository, 'unsafe');
+        await fs.mkdir(unsafeFolder);
+        for (const fields of [
+            { entry: '../escape.cjs' }, { entry: '/absolute.cjs' },
+            { gui: { file: '../escape.html' } }, { gui: { file: 'https://example.invalid/gui.html' } },
+            { files: ['../escape.txt'] }, { files: ['/absolute.txt'] },
+            { files: ['C:\\escape.txt'] }, { files: ['https://example.invalid/escape.txt'] },
+            { files: ['manifest.json'] }, { files: ['.store.json'] },
+            { files: ['MANIFEST.JSON/child.txt'] }, { files: ['.STORE.JSON/child.txt'] },
+            { files: ['file.txt', 'FILE.txt'] }, { files: ['folder', 'folder/file.txt'] },
+            { entry: 1 }, { gui: { file: 1 } }, { files: {} }, { files: [1] },
+            { files: Array.from({ length: 65 }, (_, index) => 'extra-' + index + '.txt') }
+        ]) {
+            await fs.writeFile(path.join(unsafeFolder, 'manifest.json'), JSON.stringify({ id: 'unsafe_module', version: '1.0.0', ...fields }));
+            await api('/api/modules/store/install', { url: repo + 'unsafe/manifest.json', id: 'unsafe_module', version: '1.0.0', expected_version: null }, 400);
+            await assert.rejects(fs.stat(path.join(data, 'modules', 'unsafe_module')), { code: 'ENOENT' });
+        }
+        await assert.rejects(fs.stat(path.join(data, 'modules', 'escape.txt')), { code: 'ENOENT' });
         await api('/api/modules/store/catalog', { url: 'file:///etc/passwd' }, 400);
         await api('/api/modules/store/catalog', { url: repo + 'broken.json' }, 400);
         await api('/api/modules/store/catalog', { url: repo + 'oversized.json' }, 400);
@@ -197,7 +315,7 @@ async function main() {
         for (const [name, bytes] of protectedFiles) assert.deepEqual(await fs.readFile(path.join(data, name)), bytes, name + ' unchanged');
         await until(async () => !(await fs.readdir(path.join(data, 'modules'))).some(name => name.startsWith('.import-') || name.startsWith('.stage-') || name.startsWith('.previous-')), 'package staging cleanup');
         await until(async () => !(await fs.readdir(path.join(data, '.runtime'))).some(name => name.startsWith('module-store-')), 'downloaded package cleanup');
-        console.log('Module store: Python static root/catalog/worker/direct manifest, authenticated install/update, version conflicts, hash/ID rollback, data preservation and uninstall passed.');
+        console.log('Module store: catalog/worker/direct and no-index source repositories, Unicode sidecars, QEMU source collection, authenticated install/update, missing-file/path rollback, version conflicts, hash/ID checks, data preservation and uninstall passed.');
     } catch (error) { console.error(output, repositoryOutput); throw error; }
     finally {
         for (const child of children.reverse()) await stop(child);

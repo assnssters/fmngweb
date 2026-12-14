@@ -102,9 +102,10 @@ async function main() {
         // Capture input at the HTTP boundary; never inject into the host desktop.
         // An empty monitor list prevents capturing any host display during smoke.
         await call('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
-            const nativeFetch=window.fetch.bind(window); window.__remoteActions=[];
+            const nativeFetch=window.fetch.bind(window); window.__remoteActions=[]; window.__formatRequests=[];
             window.fetch=(input,options)=>{
                 const url=new URL(typeof input==='string'?input:input.url,location.href);
+                if(['/api/rdp/capabilities','/api/rdp/codecs'].includes(url.pathname)) window.__formatRequests.push(url.pathname);
                 if(url.pathname==='/api/monitor/list') return Promise.resolve(new Response('[]',{headers:{'content-type':'application/json'}}));
                 if(url.pathname==='/api/monitor/action') {window.__remoteActions.push(JSON.parse(options.body));return Promise.resolve(new Response('{}',{headers:{'content-type':'application/json'}}));}
                 return nativeFetch(input,options);
@@ -114,12 +115,22 @@ async function main() {
         await until(() => evaluate('!!document.querySelector("input[name=password]")'), 'login form');
         await evaluate('document.querySelector("input[name=password]").value="remote-smoke-password";document.querySelector("form").requestSubmit();true');
         await until(() => evaluate('location.pathname==="/"'), 'login');
+        await evaluate(`localStorage.setItem('rdp_config_v2', JSON.stringify({codec:'raw',encoder:'auto',decoder:'prefer-hardware',preset:'auto',clipC2S:true}));true`);
         await call('Page.navigate', { url: base + '/monitor' });
         await until(() => evaluate('typeof createDesktopTouchController==="function" && !!document.getElementById("view-controls-btn")'), 'embedded remote client');
         // Settings and monitor discovery finish asynchronously after the page
         // script exists. Wait for the intercepted empty monitor list to reach
         // its idle state before replacing that overlay with our canvas fixture.
         await until(() => evaluate('rdpSwitchToken > 0 && !rdpRunning && document.getElementById("loading-txt").textContent === remoteText("No displays available. Start a desktop on this machine.")'), 'isolated monitor discovery settled');
+        assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem(RDP_STORAGE_KEY))'), {codec:'jpeg',clipC2S:true}, 'old Raw preferences migrate even on a host without displays');
+        assert.deepEqual(await evaluate('__formatRequests'), [], 'embedded viewer skips codec discovery');
+        assert.equal(await evaluate('document.querySelectorAll("#setting-codec,#setting-encoder,#setting-preset,#setting-decoder").length'), 0);
+        assert.deepEqual(await evaluate('(({codec,encoder,preset})=>[codec,encoder,preset])(getCurrentCfg())'), ['jpeg','builtin','auto']);
+        // The fresh manager starts in View only. Use the real toggle only after
+        // the empty display list and intercepted input endpoint are in place.
+        assert.equal(await evaluate('remoteInputEnabled'), false);
+        await evaluate('document.getElementById("setting-view-only").click()');
+        await until(() => evaluate('remoteInputEnabled && !document.getElementById("setting-view-only").disabled'), 'control enabled on the isolated manager');
         await evaluate(`(() => {
             canvas.width=1600;canvas.height=900;
             ctx.fillStyle='#182438';ctx.fillRect(0,0,1600,900);
@@ -344,6 +355,12 @@ async function main() {
         assert.ok(boxes.dock.y >= boxes.v.y - 1 && boxes.dock.bottom <= boxes.keys.y + 1, 'short screen clamps and scrolls the sidebar above shortcut keys');
         assert.ok(boxes.keys.y >= boxes.v.y - 1 && boxes.keys.bottom <= boxes.v.bottom + 1, 'both shortcut rows remain inside a 180px tall viewport');
         assert.ok(boxes.pageWidth <= boxes.windowWidth + 1, 'small viewport keeps the page within screen width');
+        // Back/forward cache restores an existing document after pagehide has
+        // closed all sockets. Simulate that lifecycle even when CDP disables caching.
+        await evaluate(`window.__beforeRestore=true;
+            window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}));
+            window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));true`);
+        await until(() => evaluate('!window.__beforeRestore && !leavingRemote && !initialDiscovery && remoteInputEnabled && rdpSwitchToken>0'), 'Remote restarts discovery and restores confirmed controls after cached navigation', 5000);
         assert.deepEqual(errors, [], errors.join('\n'));
         console.log(`Remote Chromium smoke passed: transparent draggable edge sidebar, collapse, keybar overlay/bottom pointer visibility, relative cursor, tap clicks, zoomed scroll, smooth pinch/wheel, anchor, Fit, rotation and 24 input events at 80 ms RTT in ${Math.round(inputPipeline.elapsed)} ms (eight in flight); slow pointer converged in ${Math.round(slowPointer.elapsed)} ms with ${slowPointer.sent} transmitted positions.`);
     } finally {

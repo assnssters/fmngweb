@@ -17,7 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -29,13 +29,15 @@ mod remote_gpu;
 #[cfg(not(windows))]
 #[path = "remote_linux.rs"]
 mod remote_linux;
-#[path = "remote_codec.rs"]
-mod remote_codec;
 const MAX_CAPTURE_PIXELS: u64 = 8_388_608;
 const MAX_JPEG_BYTES: usize = 24 * 1024 * 1024;
-const MAX_DESKTOP_PACKET: usize = MAX_CAPTURE_PIXELS as usize * 4 + 16;
+// Keep the format message before each rectangle for older viewers.
+const JPEG_FORMAT: &str = r#"{"type":"desktop_format","codec":"jpeg","encoder":"builtin","preset":"auto"}"#;
 const MAX_TEXT_BYTES: usize = 4096;
 const FRAME_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const FRAME_ACK_WINDOW: usize = 2;
+const MAX_CAPTURES: usize = 4;
+const CAPTURE_BUSY: &str = "All four desktop capture slots are in use";
 static STOPPING: AtomicBool = AtomicBool::new(false);
 fn blocking_send<T>(tx: &mpsc::Sender<T>, mut item: T) -> Result<(), ()> {
     loop {
@@ -68,6 +70,7 @@ pub struct RemoteState {
     selected: Mutex<HashMap<String, (CaptureConfig, Instant)>>,
     tokens: Mutex<HashMap<u32, String>>,
     captures: Arc<Semaphore>,
+    capture_waiters: Semaphore,
     input_streams: Arc<Semaphore>,
     desktop_operations: Arc<Semaphore>,
     audio_streams: Arc<Semaphore>,
@@ -93,7 +96,8 @@ impl RemoteState {
         Self {
             selected: Mutex::new(HashMap::new()),
             tokens: Mutex::new(HashMap::new()),
-            captures: Arc::new(Semaphore::new(2)),
+            captures: Arc::new(Semaphore::new(MAX_CAPTURES)),
+            capture_waiters: Semaphore::new(MAX_CAPTURES),
             input_streams: Arc::new(Semaphore::new(8)),
             desktop_operations: Arc::new(Semaphore::new(8)),
             audio_streams: Arc::new(Semaphore::new(2)),
@@ -166,15 +170,14 @@ struct CaptureConfig {
     quality: u8,
     monitor: usize,
     scale: f64,
+    resolution: Option<(u32, u32)>,
     session_id: Option<u32>,
     backend: String,
     #[cfg(not(windows))]
     environment: remote_linux::DesktopEnvironment,
     allow_input: bool,
     frame_ack: bool,
-    codec: String,
-    encoder: String,
-    preset: String,
+    frame_window: usize,
 }
 impl Default for CaptureConfig {
     fn default() -> Self {
@@ -183,15 +186,14 @@ impl Default for CaptureConfig {
             quality: 70,
             monitor: 1,
             scale: 0.7,
+            resolution: None,
             session_id: None,
             backend: "auto".into(),
             #[cfg(not(windows))]
             environment: remote_linux::DesktopEnvironment::default(),
             allow_input: false,
             frame_ack: false,
-            codec: "jpeg".into(),
-            encoder: "auto".into(),
-            preset: "auto".into(),
+            frame_window: 1,
         }
     }
 }
@@ -199,35 +201,22 @@ fn number(v: &Value) -> Option<f64> {
     v.as_f64()
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
 }
+fn capture_scale(width: u32, height: u32, scale: f64, resolution: Option<(u32, u32)>) -> f64 {
+    match resolution {
+        Some((w, h)) => (w as f64 / width as f64).min(h as f64 / height as f64).min(1.),
+        None => scale,
+    }
+}
 impl CaptureConfig {
     fn update(&mut self, v: &Value) {
-        if let Some(codec) = v.get("codec").and_then(Value::as_str)
-            && matches!(codec, "jpeg" | "raw" | "h264" | "h265" | "av1")
-            && self.codec != codec
-        {
-            self.codec = codec.into();
-            self.encoder = "auto".into();
-            self.preset = "auto".into();
-        }
-        // Keep these strings bounded before resolving against the encoder's
-        // allowlist. They are never interpreted as command-line fragments.
-        if let Some(encoder) = v.get("encoder").and_then(Value::as_str)
-            && !encoder.is_empty() && encoder.len() <= 64
-            && self.encoder != encoder
-        {
-            self.encoder = encoder.into();
-            self.preset = "auto".into();
-        }
-        if let Some(preset) = v.get("preset").and_then(Value::as_str)
-            && !preset.is_empty() && preset.len() <= 64
-        {
-            self.preset = preset.into();
-        }
         if let Some(ack) = v.get("frame_ack").and_then(Value::as_bool) {
             self.frame_ack = ack;
         }
+        if let Some(window) = v.get("frame_window").and_then(Value::as_u64) {
+            self.frame_window = window.clamp(1, FRAME_ACK_WINDOW as u64) as usize;
+        }
         if let Some(n) = v.get("fps").and_then(number).filter(|n| n.is_finite()) {
-            self.fps = n.clamp(1., 60.) as u32
+            self.fps = n.clamp(1., config::MAX_REMOTE_FPS as f64) as u32
         }
         if let Some(n) = v.get("quality").and_then(number).filter(|n| n.is_finite()) {
             self.quality = n.clamp(10., 100.) as u8
@@ -238,6 +227,16 @@ impl CaptureConfig {
         if let Some(n) = v.get("scale").and_then(number).filter(|n| n.is_finite()) {
             self.scale = n.clamp(0.1, 1.)
         }
+        if let Some(resolution) = v.get("resolution").and_then(Value::as_str) {
+            self.resolution = match resolution {
+                "1920x1080" => Some((1920, 1080)),
+                "1600x900" => Some((1600, 900)),
+                "1366x768" => Some((1366, 768)),
+                "1280x720" => Some((1280, 720)),
+                "854x480" => Some((854, 480)),
+                _ => None,
+            };
+        }
         if let Some(s) = v.get("session_id") {
             self.session_id = s
                 .as_u64()
@@ -246,7 +245,8 @@ impl CaptureConfig {
         }
     }
     fn json(&self) -> Value {
-        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"backend":self.backend,"session_id":self.session_id,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"codec":self.codec,"encoder":self.encoder,"preset":self.preset})
+        let resolution = self.resolution.map_or_else(|| "auto".into(), |(w, h)| format!("{w}x{h}"));
+        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"resolution":resolution,"backend":self.backend,"session_id":self.session_id,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"frame_window":self.frame_window,"codec":"jpeg","encoder":"builtin","preset":"auto"})
     }
 }
 fn capture_config(state: &RemoteState) -> CaptureConfig {
@@ -257,10 +257,11 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         .map(|c| c.clone())
         .unwrap_or(fallback);
     CaptureConfig {
-        fps: c.fps.clamp(1, 60),
+        fps: c.fps.clamp(1, config::MAX_REMOTE_FPS),
         quality: c.quality.clamp(10, 100),
         monitor: 1,
         scale: c.scale.clamp(0.1, 1.0),
+        resolution: None,
         session_id: None,
         #[cfg(not(windows))]
         environment: remote_linux::DesktopEnvironment {
@@ -270,9 +271,7 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         backend: c.backend,
         allow_input: c.allow_input,
         frame_ack: false,
-        codec: "jpeg".into(),
-        encoder: "auto".into(),
-        preset: "auto".into(),
+        frame_window: 1,
     }
 }
 fn remember(state: &RemoteState, key: &str, cfg: &CaptureConfig) {
@@ -664,8 +663,23 @@ fn socket_input_worker(
     (input_tx, ack_rx)
 }
 
+async fn stream_permit(state: &RemoteState) -> Option<OwnedSemaphorePermit> {
+    if let Ok(permit) = state.captures.clone().try_acquire_owned() {
+        return Some(permit);
+    }
+    // A reconnect can beat the previous capture worker's cleanup.
+    // Bound both the wait and the number of waiting sockets.
+    let _waiter = state.capture_waiters.try_acquire().ok()?;
+    tokio::time::timeout(Duration::from_millis(500), state.captures.clone().acquire_owned())
+        .await.ok()?.ok()
+}
+
 async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String, local_only: bool) {
     let mut cfg = selection_for_key(&state, &key);
+    // Flow control belongs to this socket. A second tab may be an older client.
+    cfg.frame_ack = false;
+    cfg.frame_window = 1;
+    cfg.resolution = None;
     if let Ok(Some(Ok(Message::Text(t)))) =
         tokio::time::timeout(Duration::from_secs(3), socket.recv()).await
         && let Ok(v) = serde_json::from_str::<Value>(&t)
@@ -676,12 +690,11 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
             cfg.allow_input = v["allow_input"].as_bool().unwrap_or(false);
         }
     }
-    remember(&state, &key, &cfg);
-    let Ok(permit) = state.captures.clone().try_acquire_owned() else {
+    let Some(permit) = stream_permit(&state).await else {
         let _ = send_socket(
             &mut socket,
             Message::Text(
-                json!({"error":"Maximum two desktop captures at once"})
+                json!({"error":CAPTURE_BUSY,"code":"capture_busy"})
                     .to_string()
                     .into(),
             ),
@@ -689,6 +702,7 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
         .await;
         return;
     };
+    remember(&state, &key, &cfg);
     if !local_only
         && let Some(sid) = cfg
             .session_id
@@ -698,10 +712,11 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
         return;
     }
     let frame_ack = cfg.frame_ack;
+    let window = if frame_ack { cfg.frame_window } else { 1 };
     if send_socket(
         &mut socket,
         Message::Text(
-            json!({"type":"capabilities","input_ws":true,"input_ack":true,"input_ws_path":"/ws/rdp/input","frame_ack":frame_ack})
+            json!({"type":"capabilities","input_ws":true,"input_ack":true,"input_ws_path":"/ws/rdp/input","frame_ack":frame_ack,"frame_window":window})
                 .to_string()
                 .into(),
         ),
@@ -712,37 +727,36 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
         return;
     }
     let (config_tx, config_rx) = watch::channel(cfg);
-    let (frames_tx, mut frames_rx) = mpsc::channel::<Result<DesktopFrame, String>>(1);
-    let capture_ready = Arc::new(AtomicBool::new(true));
-    let producer_ready = capture_ready.clone();
+    let (frames_tx, mut frames_rx) = mpsc::channel(window);
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        capture_loop(config_rx, frames_tx, producer_ready);
+        capture_loop(config_rx, frames_tx, window);
     });
     // One sequential worker keeps keys and button transitions in order while
     // the socket remains free to receive acknowledgements and configuration.
     let (input_tx, mut ack_rx) = socket_input_worker(state.clone(), local_only, None);
-    let mut awaiting_frame: Option<Instant> = None;
+    // One permit follows a frame through encoding, the channel, the socket and
+    // browser decode. Only the send time and permit are retained after sending.
+    let mut awaiting = VecDeque::<(Instant, OwnedSemaphorePermit)>::with_capacity(window);
     loop {
-        let deadline = awaiting_frame.unwrap_or_else(Instant::now) + FRAME_STALL_TIMEOUT;
+        let deadline = awaiting.front().map_or_else(Instant::now, |entry| entry.0) + FRAME_STALL_TIMEOUT;
         tokio::select! {
-            frame=frames_rx.recv(), if awaiting_frame.is_none()=>match frame {
+            frame=frames_rx.recv()=>match frame {
                 Some(Ok(frame))=>{
                     if let Some((width,height))=frame.size
                         && send_socket(&mut socket,Message::Text(json!({"type":"desktop_size","width":width,"height":height}).to_string().into())).await.is_err(){break}
-                    if send_socket(&mut socket,Message::Text(frame.format.to_string().into())).await.is_err(){break}
+                    if send_socket(&mut socket,Message::Text(JPEG_FORMAT.into())).await.is_err(){break}
                     if send_socket(&mut socket,Message::Binary(frame.packet.into())).await.is_err(){break}
-                    if frame_ack { awaiting_frame=Some(Instant::now()); }
-                    else { capture_ready.store(true,Ordering::Release); }
+                    if frame_ack { awaiting.push_back((Instant::now(), frame.credit)); }
                 },
-                Some(Err(e))=>{let _=send_socket(&mut socket,Message::Text(json!({"error":e}).to_string().into())).await;break},None=>break},
+                Some(Err((code,e)))=>{let _=send_socket(&mut socket,Message::Text(json!({"error":e,"code":code}).to_string().into())).await;break},None=>break},
             ack=ack_rx.recv()=>if let Some(ack)=ack
                 && send_socket(&mut socket,Message::Text(ack.to_string().into())).await.is_err(){break},
-            _=tokio::time::sleep_until(deadline.into()), if awaiting_frame.is_some()=>break,
+            _=tokio::time::sleep_until(deadline.into()), if !awaiting.is_empty()=>break,
             input=socket.recv()=>match input {
                 Some(Ok(Message::Text(t)))=>if let Ok(v)=serde_json::from_str::<Value>(&t){
                     match v["type"].as_str() {
-                        Some("frame_ack")=>if awaiting_frame.take().is_some(){capture_ready.store(true,Ordering::Release);},
+                        Some("frame_ack")=>{ awaiting.pop_front(); },
                         Some("input")=>{
                             let cfg=config_tx.borrow().clone();
                             let id=v["id"].as_u64().unwrap_or(0);
@@ -800,7 +814,7 @@ async fn proxy_socket(
     let max_message_size = if input_only {
         64 * 1024
     } else {
-        MAX_DESKTOP_PACKET
+        MAX_JPEG_BYTES
     };
     let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(max_message_size))
@@ -854,7 +868,7 @@ async fn proxy_socket(
                                 if send_socket(&mut socket,Message::Text(input_ack(v["id"].as_u64().unwrap_or(0),Err(error)).to_string().into())).await.is_err(){break}
                                 continue;
                             }
-                        } else {
+                        } else if v["type"].as_str()!=Some("frame_ack") {
                             current.update(&v);
                             if current.session_id!=Some(sid){break}
                             remember(&state,&key,&current);
@@ -877,15 +891,12 @@ async fn proxy_socket(
 }
 fn capture_loop(
     mut config: watch::Receiver<CaptureConfig>,
-    tx: mpsc::Sender<Result<DesktopFrame, String>>,
-    capture_ready: Arc<AtomicBool>,
+    tx: mpsc::Sender<Result<DesktopFrame, (&'static str, String)>>,
+    window: usize,
 ) {
+    let capture_credits = Arc::new(Semaphore::new(window));
     let mut capturer = None;
     let mut current = None;
-    let mut encoder: Option<remote_codec::Encoder> = None;
-    let mut encoding = None;
-    let mut encoder_size = (0, 0);
-    let stream_start = Instant::now();
     let mut previous = Vec::new();
     let mut last_full = Instant::now();
     let mut last_size = (0, 0);
@@ -894,146 +905,81 @@ fn capture_loop(
             break;
         }
         let cfg = config.borrow_and_update().clone();
-        let tick = Instant::now();
-        let identity = (cfg.monitor, cfg.scale.to_bits(), cfg.fps, cfg.quality, cfg.codec.clone(), cfg.encoder.clone(), cfg.preset.clone());
+        let source = (cfg.monitor, cfg.scale.to_bits(), cfg.resolution);
+        let identity = (source, cfg.fps, cfg.quality);
         if current.as_ref() != Some(&identity) {
-            capturer = None;
-            encoder = None;
-            encoding = None;
+            if current.as_ref().is_none_or(|old| old.0 != source) { capturer = None; }
             previous.clear();
             current = Some(identity);
         }
         if capturer.is_none() {
             #[cfg(not(windows))]
-            let result = remote_linux::Capturer::new_backend_in_fps(
+            let result = remote_linux::Capturer::new_backend_in(
                 cfg.monitor,
                 cfg.scale,
                 &cfg.backend,
                 &cfg.environment,
-                cfg.fps,
+                cfg.resolution,
             );
             #[cfg(windows)]
-            let result = platform::Capturer::new_backend(cfg.monitor, cfg.scale, &cfg.backend);
+            let result = platform::Capturer::new(cfg.monitor, cfg.scale, cfg.resolution);
             match result {
                 Ok(c) => capturer = Some(c),
                 Err(e) => {
-                    let _ = blocking_send(&tx, Err(e));
+                    let _ = blocking_send(&tx, Err(("capture_error", e)));
                     break;
                 }
             }
         }
         let cap = capturer.as_mut().unwrap();
+        // Wait on the ACK instead of polling. Capture only after the wakeup,
+        // so the next frame reflects the current desktop even after a stall.
+        let credit = match capture_credits.clone().try_acquire_owned() {
+            Ok(credit) => credit,
+            Err(_) => {
+                let ready = tokio::runtime::Handle::current().block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = tx.closed() => None,
+                        _ = config.changed() => None,
+                        permit = capture_credits.clone().acquire_owned() => permit.ok(),
+                    }
+                });
+                let Some(credit) = ready else { continue; };
+                credit
+            }
+        };
+        let tick = Instant::now();
         let (pixels, width, height) = match cap.frame() {
             Ok(f) => f,
             Err(e) => {
-                let _ = blocking_send(&tx, Err(e));
+                let _ = blocking_send(&tx, Err(("capture_error", e)));
                 break;
             }
         };
-        if !capture_ready.load(Ordering::Acquire) {
-            // Keep draining the native source, but only encode after the last
-            // frame was delivered/decoded. Prefetching here would leave an old
-            // frame queued throughout a slow round trip. Keep the last sent
-            // pixels so the next delta includes every intervening change.
-            if let Some(wait) =
-                Duration::from_secs_f64(1. / cfg.fps as f64).checked_sub(tick.elapsed())
-            {
-                std::thread::sleep(wait);
-            }
-            continue;
-        }
-        // YUV420 encoders require even dimensions. Fractional scaling can
-        // legitimately produce an odd edge; keep the stream usable by
-        // falling back to the built-in JPEG damage path for that frame size.
-        if let Some(codec) = remote_codec::Codec::parse(&cfg.codec)
-            .filter(|_| width.is_multiple_of(2) && height.is_multiple_of(2))
-        {
-            if encoder_size != (width, height) {
-                encoder = None;
-                encoder_size = (width, height);
-            }
-            if encoder.is_none() {
-                let selected = match remote_codec::resolve(codec, &cfg.encoder, &cfg.preset) {
-                    Ok(selected) => selected,
-                    Err(error) => { let _ = blocking_send(&tx, Err(error)); break; }
-                };
-                match remote_codec::Encoder::new(codec, width, height, cfg.fps, cfg.quality, &cfg.encoder, &cfg.preset) {
-                    Ok(value) => { encoder = Some(value); encoding = Some(selected); },
-                    Err(error) => { let _ = blocking_send(&tx, Err(error)); break; }
-                }
-            }
-            let video = encoder.as_mut().unwrap();
-            let packet = video.poll().and_then(|pending| {
-                if pending.is_some() { return Ok(pending); }
-                // A length-delimited output packet completes without feeding
-                // another picture. Keep at most one input in the encoder so
-                // asynchronous output cannot prefetch a stale picture across
-                // a slow browser acknowledgement. Native capture still drains.
-                if video.has_pending_input() { return Ok(None); }
-                video.submit(pixels, stream_start.elapsed().as_micros() as u64)?;
-                video.poll()
-            });
-            match packet {
-                Ok(Some(frame)) => {
-                    let mut packet = Vec::with_capacity(16 + frame.data.len());
-                    for n in [0, 0, width, height] { packet.extend_from_slice(&(n as i32).to_le_bytes()); }
-                    packet.extend_from_slice(&frame.data);
-                    let (info, preset) = encoding.as_ref().unwrap();
-                    let format = json!({"type":"desktop_format","codec":codec.name(),"codec_string":frame.codec_string,"keyframe":frame.keyframe,"timestamp_us":frame.timestamp_us,"encoder":info.encoder,"preset":preset});
-                    let size = (last_size != (width, height)).then_some((width, height));
-                    capture_ready.store(false, Ordering::Release);
-                    match tx.try_send(Ok(DesktopFrame { packet, size, format })) {
-                        Ok(()) => last_size = (width, height),
-                        // Dropping an inter frame would break decoding. This
-                        // producer sends only after the previous ACK, so a
-                        // full queue indicates a failed transport invariant.
-                        Err(_) => break,
-                    }
-                }
-                Ok(None) => {}
-                Err(error) => { let _ = blocking_send(&tx, Err(error)); break; }
-            }
-            if let Some(wait) = Duration::from_secs_f64(1. / cfg.fps as f64).checked_sub(tick.elapsed()) {
-                std::thread::sleep(wait);
-            }
-            continue;
-        }
-        // Odd capture sizes temporarily use JPEG. Its format metadata closes
-        // the browser's video decoder, so discard any buffered inter frames
-        // and start a new keyframe when capture returns to an even size.
-        encoder = None;
-        encoding = None;
-        encoder_size = (0, 0);
         let force = previous.len() != pixels.len()
             || last_size != (width, height)
             || last_full.elapsed() >= Duration::from_secs(10);
         if let Some(rect) = damage_rect(pixels, &previous, width, height, force) {
-            let wire_codec = if cfg.codec == "raw" { "raw" } else { "jpeg" };
-            let packet = if wire_codec == "raw" { encode_raw_rect(pixels, width, rect) }
-                else { encode_rect(pixels, width, rect, cfg.quality) };
-            match packet {
+            match encode_rect(pixels, width, rect, cfg.quality) {
                 Ok(packet) => {
                     let size = (last_size != (width, height)).then_some((width, height));
-                    capture_ready.store(false, Ordering::Release);
-                    let format = json!({"type":"desktop_format","codec":wire_codec,"encoder":"builtin","preset":"auto"});
-                    match tx.try_send(Ok(DesktopFrame { packet, size, format })) {
-                        Ok(()) => {
-                            last_size = (width, height);
-                            previous.clear();
-                            previous.extend_from_slice(pixels);
-                            if force {
-                                last_full = Instant::now();
-                            }
+                    if tx.try_send(Ok(DesktopFrame { packet, size, credit })).is_err() { break; }
+                    last_size = (width, height);
+                    if force {
+                        previous.clear();
+                        previous.extend_from_slice(pixels);
+                        last_full = Instant::now();
+                    } else {
+                        for y in rect.y..rect.y + rect.height {
+                            let start = ((y * width + rect.x) * 4) as usize;
+                            let end = start + rect.width as usize * 4;
+                            previous[start..end].copy_from_slice(&pixels[start..end]);
                         }
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            capture_ready.store(true, Ordering::Release);
-                            previous.clear();
-                        }
-                        Err(mpsc::error::TrySendError::Closed(_)) => break,
                     }
                 }
                 Err(e) => {
-                    let _ = blocking_send(&tx, Err(e));
+                    let _ = blocking_send(&tx, Err(("encoder_error", e)));
                     break;
                 }
             }
@@ -1045,9 +991,9 @@ fn capture_loop(
     }
 }
 struct DesktopFrame {
+    credit: OwnedSemaphorePermit,
     packet: Vec<u8>,
     size: Option<(u32, u32)>,
-    format: Value,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Rect {
@@ -1079,25 +1025,24 @@ fn damage_rect(
         });
     }
     let (mut minx, mut miny, mut maxx, mut maxy) = (width, height, 0, 0);
-    let mut changed = false;
     for y in 0..height {
         let start = (y * width * 4) as usize;
         let end = start + (width * 4) as usize;
         if current[start..end] == previous[start..end] {
             continue;
         }
-        for x in 0..width {
-            let i = start + (x * 4) as usize;
-            if current[i..i + 3] != previous[i..i + 3] {
-                changed = true;
-                minx = minx.min(x);
-                maxx = maxx.max(x);
-                miny = miny.min(y);
-                maxy = maxy.max(y)
-            }
-        }
+        // Only the outermost changed pixels can expand the damage rectangle.
+        // The fourth byte is padding on some capture providers.
+        let mut row = current[start..end].as_chunks::<4>().0.iter()
+            .zip(previous[start..end].as_chunks::<4>().0);
+        let Some(left) = row.position(|(a,b)| a[..3] != b[..3]) else { continue; };
+        let right = row.rposition(|(a,b)| a[..3] != b[..3]).map_or(left, |i| left + 1 + i);
+        minx = minx.min(left as u32);
+        maxx = maxx.max(right as u32);
+        miny = miny.min(y);
+        maxy = y;
     }
-    changed.then_some(Rect {
+    (miny < height).then_some(Rect {
         x: minx,
         y: miny,
         width: maxx.saturating_sub(minx) + 1,
@@ -1134,26 +1079,6 @@ impl jpeg_encoder::ImageBuffer for BgraView<'_> {
     }
 }
 struct CappedJpeg<'a>(&'a mut Vec<u8>);
-fn encode_raw_rect(pixels: &[u8], stride: u32, r: Rect) -> Result<Vec<u8>, String> {
-    let row_bytes = stride as usize * 4;
-    if row_bytes == 0 || r.width == 0 || r.height == 0
-        || r.width as u64 * r.height as u64 > MAX_CAPTURE_PIXELS
-        || !pixels.len().is_multiple_of(row_bytes)
-        || r.x.checked_add(r.width).is_none_or(|end| end > stride)
-        || r.y.checked_add(r.height).is_none_or(|end| end as usize > pixels.len() / row_bytes)
-    { return Err("Invalid raw desktop rectangle".into()); }
-    let mut packet = Vec::with_capacity(16 + r.width as usize * r.height as usize * 4);
-    for n in [r.x, r.y, r.width, r.height] { packet.extend_from_slice(&(n as i32).to_le_bytes()); }
-    for y in r.y..r.y + r.height {
-        let start = y as usize * row_bytes + r.x as usize * 4;
-        let row = &pixels[start..start + r.width as usize * 4];
-        for bgra in row.as_chunks::<4>().0 {
-            // Capture alpha is platform dependent; desktop pixels are opaque.
-            packet.extend_from_slice(&[bgra[2], bgra[1], bgra[0], 255]);
-        }
-    }
-    Ok(packet)
-}
 impl std::io::Write for CappedJpeg<'_> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if self.0.len().saturating_add(bytes.len()) > MAX_JPEG_BYTES {
@@ -1221,7 +1146,7 @@ async fn screenshot_for_state(
     let permit = state.captures.clone().try_acquire_owned().map_err(|_| {
         err(
             StatusCode::TOO_MANY_REQUESTS,
-            "Maximum two desktop captures at once",
+            CAPTURE_BUSY,
         )
     })?;
     let cfg = selection(&state, &headers);
@@ -1275,9 +1200,10 @@ async fn local_screenshot(
             cfg.scale,
             &cfg.backend,
             &cfg.environment,
+            None,
         )?;
         #[cfg(windows)]
-        let mut c = platform::Capturer::new_backend(cfg.monitor, cfg.scale, &cfg.backend)?;
+        let mut c = platform::Capturer::new(cfg.monitor, cfg.scale, None)?;
         let (pixels, w, h) = c.frame()?;
         encode_rect(
             pixels,
@@ -1552,7 +1478,7 @@ async fn update_rdp_settings(
         if !n.is_finite() {
             return Err(err(StatusCode::BAD_REQUEST, "fps must be finite"));
         }
-        cfg.remote_desktop.fps = n.clamp(1., 60.) as u32;
+        cfg.remote_desktop.fps = n.clamp(1., config::MAX_REMOTE_FPS as f64) as u32;
     }
     if let Some(n) = value.get("quality").and_then(number) {
         if !n.is_finite() {
@@ -1609,12 +1535,8 @@ async fn rdp_capabilities(
         };
         value["input_ws"] = json!(true);
         value["frame_ack"] = json!(true);
-        let mut codecs = vec![
-            json!({"codec":"jpeg","encoder":"builtin","codec_string":"","hardware":false,"device":"cpu","presets":[],"default_preset":"auto"}),
-            json!({"codec":"raw","encoder":"builtin","codec_string":"","hardware":false,"device":"cpu","presets":[],"default_preset":"auto"}),
-        ];
-        codecs.extend(remote_codec::available().into_iter().map(|info| json!(info)));
-        value["codecs"] = json!(codecs);
+        value["frame_window"] = json!(FRAME_ACK_WINDOW);
+        value["codecs"] = json!([{"codec":"jpeg","encoder":"builtin","codec_string":"","hardware":false,"device":"cpu","presets":[],"default_preset":"auto"}]);
         value
     }).await.map_err(|e| desktop_error(e.to_string()))?;
     Ok(Json(value))
@@ -1904,7 +1826,7 @@ async fn agent_screenshot(
     let permit = state.captures.clone().try_acquire_owned().map_err(|_| {
         err(
             StatusCode::TOO_MANY_REQUESTS,
-            "Maximum two desktop captures at once",
+            CAPTURE_BUSY,
         )
     })?;
     local_screenshot(cfg, Some(permit)).await
@@ -2239,7 +2161,7 @@ mod platform {
         height: u32,
     }
     impl Capturer {
-        pub fn new(index: usize, scale: f64) -> Result<Self, String> {
+        pub fn new(index: usize, scale: f64, resolution: Option<(u32, u32)>) -> Result<Self, String> {
             let monitors = monitors()?;
             let monitor = *monitors
                 .get(index.saturating_sub(1))
@@ -2250,6 +2172,7 @@ mod platform {
             {
                 return Err("Display exceeds the 32 megapixel capture limit".into());
             }
+            let scale = capture_scale(monitor.width, monitor.height, scale, resolution);
             let width = ((monitor.width as f64 * scale).round() as u32).max(1);
             let height = ((monitor.height as f64 * scale).round() as u32).max(1);
             if width as u64 * height as u64 > MAX_CAPTURE_PIXELS {
@@ -2305,9 +2228,6 @@ mod platform {
                 }
             }
             Ok(c)
-        }
-        pub fn new_backend(index: usize, scale: f64, _backend: &str) -> Result<Self, String> {
-            Self::new(index, scale)
         }
         pub fn frame(&mut self) -> Result<(&[u8], u32, u32), String> {
             let m = self.monitor;
@@ -2720,6 +2640,8 @@ mod platform {
     }
     struct Audio {
         device: Handle,
+        // WinMM retains each header pointer while the queue is being filled.
+        #[allow(clippy::vec_box)]
         headers: Vec<Box<WaveHeader>>,
         _buffers: Vec<Vec<u8>>,
     }
@@ -2902,52 +2824,47 @@ mod tests {
         assert_eq!(&out[out.len() - 2..], &[0xff, 0xd9]);
     }
     #[test]
-    fn raw_frame_is_rgba_and_keeps_damage_coordinates() {
-        let pixels = [
-            1, 2, 3, 4, 5, 6, 7, 8,
-            9, 10, 11, 12, 13, 14, 15, 16,
-        ];
-        let out = encode_raw_rect(&pixels, 2, Rect { x: 1, y: 0, width: 1, height: 2 }).unwrap();
-        for (i, n) in [1i32, 0, 1, 2].iter().enumerate() { assert_eq!(&out[i * 4..i * 4 + 4], &n.to_le_bytes()); }
-        assert_eq!(&out[16..], &[7, 6, 5, 255, 15, 14, 13, 255]);
-        assert!(encode_raw_rect(&pixels, 2, Rect { x: 2, y: 0, width: 1, height: 1 }).is_err());
-    }
-    #[test]
     fn capture_config_bounds_and_session() {
         let mut c = CaptureConfig::default();
         c.update(&json!({"fps":1000,"quality":"2","scale":0,"monitor":-8,"session_id":42}));
-        assert_eq!(c.fps, 60);
+        assert_eq!(c.fps, config::MAX_REMOTE_FPS);
         assert_eq!(c.quality, 10);
         assert_eq!(c.monitor, 1);
         assert_eq!(c.scale, 0.1);
         assert_eq!(c.session_id, Some(42));
         c.update(&json!({"session_id":null}));
         assert_eq!(c.session_id, None);
-        c.update(&json!({"codec":"av1"}));
-        assert_eq!(c.codec, "av1");
-        c.update(&json!({"codec":"../invalid"}));
-        assert_eq!(c.codec, "av1");
     }
     #[test]
-    fn encoder_settings_are_bounded_and_reset_between_codec_families() {
+    fn capture_resolution_fits_native_aspect_and_survives_agent_forwarding() {
         let mut c = CaptureConfig::default();
-        c.update(&json!({"codec":"h264","encoder":"libx264","preset":"slow"}));
-        assert_eq!(c.json()["encoder"], "libx264");
-        assert_eq!(c.json()["preset"], "slow");
-        c.update(&json!({"fps":30}));
-        assert_eq!(c.preset, "slow");
-        c.update(&json!({"encoder":"h264_nvenc"}));
-        assert_eq!(c.preset, "auto");
-        c.update(&json!({"preset":"p3"}));
-        c.update(&json!({"encoder":"x".repeat(65),"preset":"y".repeat(65)}));
-        assert_eq!(c.encoder, "h264_nvenc");
-        assert_eq!(c.preset, "p3");
-        c.update(&json!({"codec":"av1"}));
-        assert_eq!(c.encoder, "auto");
-        assert_eq!(c.preset, "auto");
-        c.update(&json!({"codec":"h265","encoder":"libx265","preset":"medium"}));
-        assert_eq!(c.encoder, "libx265");
-        assert_eq!(c.preset, "medium");
+        assert_eq!(c.frame_window, 1);
+        c.update(&json!({"resolution":"1280x720", "frame_ack":true, "frame_window":999,"fps":100}));
+        let mut agent = CaptureConfig::default();
+        agent.update(&c.json());
+        assert_eq!(agent.frame_window, 2);
+        assert_eq!(agent.fps, 100);
+        assert_eq!(capture_scale(1920, 1080, 0.7, agent.resolution), 2. / 3.);
+        assert_eq!(capture_scale(1200, 1600, 0.7, agent.resolution), 0.45);
+        assert_eq!(capture_scale(640, 480, 0.7, agent.resolution), 1.);
+        agent.update(&json!({"resolution":"auto", "frame_window":0}));
+        assert_eq!(capture_scale(640, 480, 0.7, agent.resolution), 0.7);
+        assert_eq!(agent.frame_window, 1);
+    }
+    #[test]
+    fn old_viewer_preferences_use_jpeg_and_keep_capture_settings() {
+        let mut c = CaptureConfig::default();
+        c.update(&json!({"fps":30,"quality":81,"frame_ack":true,"frame_window":2}));
+        for codec in ["raw", "h264", "h265", "av1", "unknown"] {
+            c.update(&json!({"codec":codec,"encoder":"legacy","preset":"balanced"}));
+            let forwarded = c.json();
+            assert_eq!(forwarded["codec"], "jpeg");
+            assert_eq!(forwarded["encoder"], "builtin");
+            assert_eq!(forwarded["preset"], "auto");
+            assert_eq!(forwarded["fps"], 30);
+            assert_eq!(forwarded["quality"], 81);
+            assert_eq!(forwarded["frame_window"], 2);
+        }
     }
     #[test]
     fn socket_actions_keep_the_connection_destination_and_pointer_type() {
@@ -3148,8 +3065,8 @@ mod tests {
             config::RemoteDesktopConfig::default(),
         ));
         // Occupy every capture slot: control connections must not acquire or
-        // wait for a video permit, even if both video streams are stalled.
-        let _captures = state.captures.clone().acquire_many_owned(2).await.unwrap();
+        // wait for a video permit, even if all video streams are stalled.
+        let _captures = state.captures.clone().acquire_many_owned(MAX_CAPTURES as u32).await.unwrap();
         let app = Router::new()
             .route(
                 "/input",
@@ -3381,7 +3298,7 @@ mod tests {
     #[tokio::test]
     async fn screenshot_uses_one_slot_and_releases_it_on_failure() {
         let state = Arc::new(RemoteState::new(Path::new(".")));
-        let held = state.captures.clone().try_acquire_many_owned(2).unwrap();
+        let held = state.captures.clone().try_acquire_many_owned(MAX_CAPTURES as u32).unwrap();
         let result = screenshot_for_state(state.clone(), HeaderMap::new()).await;
         assert!(matches!(
             result,
@@ -3389,7 +3306,7 @@ mod tests {
         ));
         assert_eq!(state.captures.available_permits(), 0);
         drop(held);
-        assert_eq!(state.captures.available_permits(), 2);
+        assert_eq!(state.captures.available_permits(), MAX_CAPTURES);
     }
     #[cfg(not(windows))]
     #[tokio::test]

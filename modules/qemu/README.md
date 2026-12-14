@@ -23,6 +23,12 @@ output files on an HTTP(S) static site or Worker. In **Module Store**, enter the
 repository URL (locally `http://127.0.0.1:8000/`) and choose **Install**. Local
 ZIP upload in the Store also accepts the generated archive.
 
+You can also serve this source directory directly over HTTP(S) and paste its URL
+into the Store. When index.json is absent, WinMNG discovers manifest.json and
+downloads gui.html alongside it. The repository root and modules/ are supported
+through the maintained modules/index.json catalog. Use the ZIP publisher above
+when the catalog hash must cover both manifest and GUI bytes.
+
 For a new release, change the source manifest version before publishing into a
 new directory. To offer several versions, keep the older ZIPs on the same host
 and merge their version entries into the published catalog. Preserve each ZIP's
@@ -38,6 +44,15 @@ build. `host` is first and the default CPU choice. With software emulation it
 maps to `max` (PowerPC uses `G4` or `power8`). Auto acceleration uses accessible
 KVM for native Linux guests, HVF on macOS, WHPX on Windows, or TCG software
 emulation; explicitly selecting another accelerator requires host/QEMU support.
+
+The module's **Configuration** tab also exposes every VM setting and the
+manifest actions. It remains usable if the optional HTML interface is missing;
+update the installed module from the Store or its ZIP to restore `gui.html`.
+Version 1.0.1 adds this configuration schema and can update a 1.0.0 installation
+without changing its saved settings or disks. It also connects the display
+through "/ws/modules/qemu", which uses the authenticated relay tunnel when
+accessing a manager through a relay. Update both manager and relay binaries
+when using this version through a relay.
 
 Configure RAM, core count, machine, CPU features, disk image and format/cache,
 ISO, kernel/initrd and kernel arguments as needed. File paths are native to the
@@ -75,6 +90,7 @@ The real runtime checks use disposable images and data roots:
 ```sh
 node tests/qemu_smoke.cjs ./target/release/winmng
 node tests/qemu_browser_smoke.cjs ./target/release/winmng
+node tests/qemu_browser_smoke.cjs ./target/release/winmng --relay
 ```
 
 These commands need local QEMU (and Chromium for the browser check). Startup

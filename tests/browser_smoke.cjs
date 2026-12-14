@@ -39,6 +39,10 @@ async function main() {
         await fs.copyFile(binary, standalone);
         await fs.chmod(standalone, 0o755);
         const env = { ...process.env, HOME: home, USERPROFILE: home };
+        // Exercise Vietnamese readline input with a minimal service environment.
+        if (process.platform === 'linux') {
+            for (const key of ['LANG', 'LC_ALL', 'LC_CTYPE']) delete env[key];
+        }
         const setup = spawn(standalone, ['--setpass', 'password'], { cwd: isolated, env, stdio: 'pipe' });
         const [code] = await once(setup, 'exit');
         assert.equal(code, 0, 'password setup in isolated home');
@@ -314,11 +318,74 @@ async function main() {
         await navigate('/shell', 'typeof Terminal === "function" && typeof tabs !== "undefined" && Object.values(tabs).some(t => t.ws?.readyState === WebSocket.OPEN)');
         assert.equal(await evaluate('Object.values(tabs)[0].term.options.fontSize'), 18, 'terminal reads stored scale');
         await evaluate('WinMNGSettings.set({terminalScrollback:1,terminalTouchMouse:false});document.querySelector("[data-shell-create]").click();true');
-        await until(() => evaluate('Object.values(tabs).length === 2 && activeTerminal()?.ws?.readyState === WebSocket.OPEN'), 'new ordinary terminal tab');
+        await until(() => evaluate('Object.values(tabs).length === 2 && activeTerminal()?.controlled && activeTerminal().participants === 1'), 'new ordinary terminal tab');
         assert.deepEqual(await evaluate('({type:activeTerminal().type,scrollback:activeTerminal().term.options.scrollback,admin:/admin/i.test(activeTerminal().name)})'),
             {type:'user',scrollback:3500,admin:false}, 'new tabs use ordinary labels and fixed scrollback despite old preference values');
         await evaluate('closeTab(activeTabId);true');
         await until(() => evaluate('Object.values(tabs).length === 1 && activeTerminal()?.ws?.readyState === WebSocket.OPEN'), 'test terminal tab closes cleanly');
+        assert.equal(await evaluate('shellRequest("/api/shell/sessions").then(list => list.length)'), 1, 'sole owner closed the PTY');
+        // Simulate another participant creating a session after page load.
+        await evaluate(`(async () => {
+            const s=await shellRequest('/api/shell/sessions',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+            window.sharedId=s.id;
+            window.peer=new WebSocket(buildWsUrl('/ws/shell?sid='+sharedId));
+            await new Promise((resolve,reject)=>{ peer.onopen=resolve; peer.onerror=reject; });
+            return true;
+        })()`);
+        await tap('#tab-menu-toggle');
+        await until(() => evaluate('!!document.querySelector("#tabMenuList .join-session")?.offsetWidth'), 'discover shared session without reloading');
+        await tap('#tabMenuList .join-session');
+        await until(() => evaluate('activeTerminal()?.sid === sharedId && activeTerminal().participants === 2 && !activeTerminal().controlled'), 'join as a second writer');
+        await evaluate(`sendTerminalData(activeTerminal(), "printf '\\\\152oined-🎉\\\\n'\\r")`);
+        await until(() => terminalHas('joined-🎉'), 'guest can type immediately');
+        await tap('#tab-menu-toggle');
+        await until(() => evaluate('document.querySelector("#tabMenuList .active .close-tab-btn")?.innerText === "Leave"'), 'leave control');
+        await tap('#tabMenuList .active .close-tab-btn');
+        await until(() => evaluate('Object.keys(tabs).length === 1 && !!document.querySelector("#tabMenuList .join-session")?.offsetWidth'), 'left session remains available');
+        await tap('#tabMenuList .join-session');
+        await until(() => terminalHas('joined-🎉'), 'rejoining a shared PTY restores its output');
+        await evaluate('peer.close(); true');
+        await until(() => evaluate('activeTerminal()?.controlled && Object.keys(tabs).length === 2'), 'remaining participant takes over');
+        await evaluate(`sendTerminalData(activeTerminal(), "printf '\\\\162esume-🎉\\\\n'\\r")`);
+        await until(() => terminalHas('resume-🎉'), 'UTF-8 line before disconnect');
+        await evaluate('window.previousSocket=activeTerminal().ws; previousSocket.close(); true');
+        await until(() => evaluate('activeTerminal().ws !== previousSocket && activeTerminal().controlled'), 'reconnected to existing PTY');
+        const longLine = 'Tiếng Việt ' + 'data with spaces '.repeat(8) + '🎉';
+        await evaluate(`sendTerminalData(activeTerminal(), "printf '\\\\n${longLine}\\\\n\\\\n\\\\146inal-🎉\\\\n'; exit\\r")`);
+        await until(() => evaluate('activeTerminal()?.ended && document.getElementById("shell-control-state").textContent === "Session ended"'), 'natural exit stops reconnect attempts');
+        assert.ok(await terminalHas('final-🎉'), 'final PTY output remains readable');
+        assert.equal(await evaluate(`(() => {
+            const b=activeTerminal().term.buffer.active;
+            return Array.from({length:b.length},(_,i)=>b.getLine(i).translateToString(true)).filter(s=>s.includes('resume-🎉')).length;
+        })()`), 1, 'a transient disconnect does not duplicate scrollback');
+        // Capture writes inside the page so the smoke never changes the host clipboard.
+        await evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable:true, value:{
+            async writeText(text) { window.copiedText = text; }
+        }});true`);
+        await tap('[aria-controls="copyModal"]');
+        await until(() => evaluate('document.querySelector("#copyModal").open'), 'copy modal on ended tab');
+        const output = await evaluate('document.querySelector("#copyTextarea").value');
+        assert.ok(output.includes(longLine + '\n\nfinal-🎉'), 'wrapped text is joined while explicit newlines survive');
+        assert.equal(await evaluate('document.querySelector("#copySelection").disabled'), true);
+        await evaluate(`(() => {
+            const box=document.querySelector('#copyTextarea'), start=box.value.lastIndexOf('final-🎉');
+            box.setSelectionRange(start, start + 'final-🎉'.length);
+        })()`);
+        await until(() => evaluate('!document.querySelector("#copySelection").disabled'), 'selection action');
+        await tap('#copySelection');
+        await until(() => evaluate('window.copiedText === "final-🎉"'), 'copy selected Unicode only');
+        await tap('#copyModal footer .secondary');
+        await until(() => evaluate('window.copiedText === document.querySelector("#copyTextarea").value'), 'copy all text');
+        await evaluate('navigator.clipboard.writeText=async()=>{throw new Error("denied")};true');
+        await tap('#copySelection');
+        await until(() => evaluate('document.querySelector("#copyStatus").textContent.includes("Ctrl+C")'), 'manual copy fallback');
+        assert.equal(await evaluate('document.activeElement.value.slice(document.activeElement.selectionStart, document.activeElement.selectionEnd)'), 'final-🎉');
+        await call('Input.dispatchKeyEvent', {type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+        await call('Input.dispatchKeyEvent', {type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27});
+        await until(() => evaluate('!document.querySelector("#copyModal").open && !document.querySelector("#copyTextarea").value'), 'close and discard snapshot');
+        await evaluate('delete navigator.clipboard');
+        await evaluate('closeTab(activeTabId)');
+        console.log('Shell discovery, guest input, leave/rejoin, promotion, reconnect, retained final output, copying wrapped lines, selection and manual fallback passed.');
         await evaluate('WinMNGSettings.set({terminalFontSize:14}); true');
         await until(() => evaluate('Object.values(tabs)[0].term.options.fontSize === 14'), 'terminal scale changes live');
         const mobile = await evaluate('const t=Object.values(tabs)[0]; focusTerminal(t,true); ({readOnly:t.term.textarea.readOnly})');

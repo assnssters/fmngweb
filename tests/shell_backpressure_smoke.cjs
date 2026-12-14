@@ -79,7 +79,7 @@ async function main() {
     if (process.platform === 'win32') throw new Error('This smoke requires a POSIX shell and head/tr');
     const binary = path.resolve(process.argv[2] || './target/release/winmng');
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-shell-flow-'));
-    let server, socket;
+    let server, socket, stalled;
     try {
         const env = { ...process.env, HOME: temporary, USERPROFILE: temporary, SHELL: '/bin/sh' };
         const setup = spawn(binary, ['--root', temporary, '--setpass', 'temporary-smoke-password'], { env, stdio: 'pipe' });
@@ -146,10 +146,42 @@ async function main() {
         socket.send("printf '\\162esponsive-flow\\n'\r");
         await until(() => output.includes('responsive-flow'), 'Ctrl+C remains responsive while output is stalled');
         assert.equal(closes, 0);
+        // A second device that stops acknowledging output must not freeze the
+        // foreground reader or delay the next interactive command for everyone.
+        stalled = new ShellSocket(base.replace(/^http/, 'ws') + '/ws/shell?sid=' + id + '&output_ack=true&control=true', cookie);
+        let stalledBytes = 0, catchingUp = false, finalReplay = '';
+        const starts = [];
+        stalled.on('message', ({ data }) => {
+            if (typeof data === 'string') {
+                if (!catchingUp) stalledBytes += Buffer.byteLength(data);
+                else {
+                    finalReplay += data;
+                    stalled.send('\x02ack:' + Buffer.byteLength(data));
+                }
+            } else if (Buffer.from(data).subarray(0, 4).toString() === 'WMC1') {
+                const state = JSON.parse(Buffer.from(data).subarray(4).toString());
+                if (state.output_start != null) starts.push(state.output_start);
+            }
+        });
+        await until(() => stalledBytes >= 65536, 'second viewer fills its output window');
+        output = '';
+        const began = performance.now();
+        socket.send("head -c 1048576 /dev/zero | tr '\\000' z; printf '\\nshared-done\\n'\r");
+        await until(() => output.includes('shared-done'), 'foreground reader during a stalled peer', 3000);
+        assert.ok(output.includes('z'.repeat(1048576)), 'the active reader sees the entire burst');
+        assert.ok(stalledBytes <= 80000, `stalled peer bounded to one replay, got ${stalledBytes}`);
+        assert.equal(closes, 0, 'healthy socket remains connected');
+        console.log(`Active reader received 1 MiB in ${Math.round(performance.now() - began)} ms with another viewer stalled.`);
         output = '';
         socket.send("printf '\\145xit-flow\\n'; exit\r");
         await until(() => closes === 1, 'session exit after final output');
         assert.ok(output.includes('exit-flow'), 'final PTY output reaches the renderer before close');
+        catchingUp = true;
+        stalled.send('\x02ack:' + stalledBytes);
+        await until(() => stalled.readyState === 3, 'lagging renderer receives final replay and closes');
+        assert.ok(finalReplay.includes('exit-flow'), 'a slow participant still receives the end of the session');
+        assert.ok(starts.length === 2 && starts[1] > starts[0] + stalledBytes, 'gap is explicitly signalled before replay');
+        assert.equal(Buffer.byteLength(finalReplay), 80000, 'bounded final replay');
         const legacyCreate = await fetch(base + '/api/shell/sessions', { method: 'POST',
             headers: { cookie, 'content-type': 'application/json' }, body: '{}' });
         const legacy = await legacyCreate.json();
@@ -164,6 +196,7 @@ async function main() {
         await until(() => legacyOutput.includes('legacy-flow'), 'legacy clients work without output ACK');
         console.log(`Terminal flow control passed: ${heldBytes} bytes queued during a 500 ms parser stall; 2 MiB replayed losslessly; Ctrl+C stayed responsive.`);
     } finally {
+        stalled?.close();
         socket?.close();
         if (server && server.exitCode === null) {
             server.kill('SIGTERM');

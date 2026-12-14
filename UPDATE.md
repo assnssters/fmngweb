@@ -1,5 +1,262 @@
 # Nhật ký cập nhật
 
+## Remote chỉ dùng JPEG để rút ngắn thời gian build — 2026-12-14
+
+- `Cargo.toml` và `Cargo.lock` bỏ `nanocodec`, `rusty_h264-encoder` và
+  `rusty_h264-common`. Tắt `loader` của MiniJinja vì các template được nhúng
+  và đăng ký trực tiếp. Tắt `xattr` của `tar` vì File Manager tự ghi từng
+  tệp khi giải nén. Cây phụ thuộc build và chạy trên Linux x64 musl giảm
+  từ 183 xuống 169 gói nếu tính cả `winmng`, mỗi phiên bản tính một lần.
+- Bỏ `remote_cpu.rs`, `remote_codec.rs`, mã chuyển đổi Raw và phần chọn
+  bộ mã hoá ngoài. `backend.rs` luôn gửi JPEG sau header vùng ảnh 16 byte.
+  Giữ `desktop_format` cho trình duyệt cũ và chỉ công bố JPEG ở API
+  capabilities. `WINMNG_FFMPEG=1` chỉ còn cho chụp DRM/KMS trên Linux.
+- `monitor.html` bỏ lựa chọn codec, encoder, preset, Raw, WebCodecs và
+  MediaSource. Cấu hình cũ chuyển sang JPEG, giữ tuỳ chọn màn hình, tốc độ,
+  tỷ lệ, chất lượng, độ phân giải và clipboard. Trình duyệt xác nhận sau khi
+  vẽ từng ảnh, giới hạn mỗi gói ở 24 MiB và tối đa hai khung chờ xác nhận.
+- Đã đo build Linux x64 musl `--release --locked --offline` với thư mục
+  target trống, các gói đã tải sẵn, giữ ThinLTO và strip symbols. Lần build
+  này mất 3 phút 08 giây. Sau khi sửa giới hạn gói trong HTML nhúng, build
+  lại với cache mất 1 phút 51 giây. Chưa đo build sạch bản cũ cùng điều kiện.
+- Bản static PIE `./winmng` giảm từ 28.117.896 xuống 11.086.440 byte (60,6%).
+  Đã thay tiến trình thử ở cổng 8767 bằng đúng binary release, giữ nguyên
+  cấu hình tạm và xác nhận trang đăng nhập, CSS, JS trả HTTP 200.
+- Đạt `cargo fmt`, Clippy Linux và Windows GNU, 150 test Rust gồm TAR.GZ,
+  270 test Node và kiểm tra kiểu Linux ARM64 musl. Đã chạy độc lập, kiểm tra
+  trang nhúng, Shell và Remote trong Chrome Linux. Chưa chạy trên Windows
+  hoặc ARM64.
+- `tests/native_remote_smoke.cjs` dùng libjpeg riêng để kiểm tra ảnh, không
+  liên kết thư viện đó vào `winmng`. X11 trực tiếp và qua relay đều đạt với
+  bốn luồng chụp, khung chỉ chứa vùng thay đổi, ACK bị giữ và điều khiển khi
+  luồng ảnh nghẽn 6 giây. Nguồn `grim` mô phỏng đổi chiều rộng 64→65→64.
+  Chrome nhận đúng màu và xác nhận từng ảnh ở 641×481 với cấu hình cũ
+  H.264, H.265, AV1 và Raw. Máy chủ X11 không gọi FFmpeg.
+
+## Remote giữ H.264 khi kết nối lại, thêm AV1 và H.265 trên CPU — 2026-12-14
+
+- Đã tái hiện trong Chrome việc `monitor.html` chuyển từ H.264 sang JPEG rồi
+  lưu đè cấu hình ngay sau một lần lỗi giải mã. Bản sửa xin lại khung đầu,
+  sau đó thử mỗi chế độ giải mã tương thích còn lại một lần. Khi phải dùng
+  JPEG tạm thời, các thay đổi như FPS vẫn giữ codec, encoder và preset video
+  đã lưu. Tải lại trang sẽ thử lại codec đó.
+- `backend.rs` phân biệt `capture_error` và `encoder_error`. Lỗi chụp hoặc hết
+  chỗ chụp không làm đổi codec. `tests/remote_webcodecs_smoke.cjs` kiểm tra
+  hai lỗi giải mã liên tiếp và một lần ngắt chụp trên trang Remote nhúng.
+  Bốn lần kết nối đều dùng H.264 và hiển thị đúng ảnh mới. Khi mô phỏng lỗi
+  kéo dài đến hết các lựa chọn, tải lại trang khôi phục H.264 `balanced`.
+- `remote_cpu.rs` báo rõ H.264 không đảo thứ tự ảnh và chỉ cần bộ đệm một ảnh.
+  `tests/native_remote_smoke.cjs` kiểm tra SPS bằng `trace_headers`, giải mã
+  qua lần IDR định kỳ, thử chiều rộng 64→65→64 và ngắt nguồn chụp thật sự
+  trong môi trường thử nghiệm. Không cần FFmpeg để chạy máy chủ.
+- `remote_codec.rs` và `remote_cpu.rs` dùng `nanocodec` cho `rust-h265` và
+  `rust-av1`. Cả ba codec dùng chung bộ đệm I420, đệm cạnh lẻ, bỏ qua ảnh
+  không đổi và có preset `fast` hoặc `balanced`. AV1 và HEVC chỉ dùng một
+  lớp thời gian. WebCodecs và MediaSource đọc thông tin luồng theo kích thước
+  thực. Trình duyệt thiếu bộ giải mã vẫn hiện tên codec và lý do không chọn được.
+- Thử riêng khung chữ 640×480 ở các mức chất lượng 10, 70 và 100 cho cả ba
+  codec. Khi tăng chất lượng, dung lượng và PSNR độ sáng so với ảnh Raw đều
+  tăng. Các codec không có cùng thang chất lượng cảm nhận.
+- Đo trên bản release Linux x64 musl, Xvfb 640×480, 40 lần cuộn chữ trên
+  loopback, trần 60 FPS, chất lượng 70, preset `fast`, một khung chờ ACK.
+  Bảng ghi số byte dữ liệu ảnh, không tính header. Cột cuối là phép đo riêng
+  với `NATIVE_REMOTE_BENCH=ack`, bắt đầu tính sau khi giữ ACK 200 ms.
+
+  | Codec | Khung đầu | Trung bình mỗi cập nhật | Vẽ → WebSocket p50/p95 (ms) | ACK → WebSocket p50/p95 (ms) |
+  | --- | ---: | ---: | ---: | ---: |
+  | JPEG | 113.167 | 106.767 | 25,0 / 35,0 | 15,0 / 51,3 |
+  | H.264 | 116.501 | 2.609 | 19,0 / 31,4 | 9,7 / 16,1 |
+  | H.265 | 112.480 | 3.070 | 21,6 / 33,0 | 13,1 / 20,4 |
+  | AV1 | 126.263 | 3.167 | 21,2 / 32,0 | 11,3 / 17,2 |
+
+- Khi đặt `NATIVE_REMOTE_PRESET=balanced` cùng `NATIVE_REMOTE_BENCH=1`, AV1
+  dùng trung bình 1.333 byte/cập nhật (p50/p95 là 20,1/31,2 ms), H.265 dùng
+  2.020 byte (22,5/33,2 ms). H.264 `balanced` tốn 48.179 byte (86,7/220,2 ms)
+  trên mẫu này, nên ưu tiên `fast` cho H.264 khi cuộn văn bản.
+- X11 trực tiếp và qua relay đều đạt kiểm tra bốn luồng chụp, trả ảnh hiện
+  tại sau khi giữ ACK, đổi preset, dừng truyền khi ảnh đứng yên và giữ điều
+  khiển khi video bị nghẽn sáu giây. FFmpeg dùng riêng ở phía kiểm tra đã
+  giải mã cả ba định dạng. Không ghi nhận máy chủ gọi FFmpeg khi tắt tuỳ chọn.
+- Với MediaSource, sau khi đã hiện khung đầu, nếu có dữ liệu mà Chrome chưa
+  phát thì yêu cầu phát đúng khung sau 50 ms thay vì 150 ms. Chỉ xác nhận
+  khi trình duyệt đã hiển thị khung ứng với mốc thời gian yêu cầu.
+- `NATIVE_REMOTE_BENCH=browser` kiểm tra màu trên canvas của trang nhúng qua
+  40 lượt cuộn. Trên Chrome Linux, H.264 `fast` đạt p50/p95 từ lệnh vẽ X11 tới
+  canvas là 27/74 ms qua WebCodecs và 27/44 ms qua MediaSource. AV1 `balanced`
+  đạt 29/43 ms và 32/45 ms tương ứng. Chrome của máy thử thiếu bộ giải mã
+  HEVC nên chưa xác minh phát H.265 trong trình duyệt.
+- Đạt fmt, Clippy Linux và Windows GNU, 165 test Rust và 293 test Node.
+  Đã kiểm tra kiểu trên Linux ARM64 musl và riêng thư viện `nanocodec` trên
+  Windows MSVC x64/ARM64. Chưa chạy thực tế trên Windows hoặc điện thoại.
+- `./winmng` là bản static PIE 28.117.896 byte, chạy độc lập với Remote,
+  Shell, CSS và JS nhúng đúng mã nguồn. Binary từ Cargo, bản đã chép và
+  tiến trình trên cổng 8767 khớp SHA-256. Trang đăng nhập, CSS và JS trả
+  HTTP 200. Cấu hình tạm giữ nguyên. Đã thử Shell chia sẻ với 12 đăng nhập,
+  chuyển quyền điều khiển, kết nối lại và thu hồi đủ 128 chỗ.
+
+## Remote chụp X11 và mã hoá H.264 trực tiếp trên CPU — 2026-12-14
+
+- `remote_linux.rs` và `remote_x11_capture.rs` chụp ảnh theo yêu cầu qua X11,
+  đọc thẳng vào bộ đệm ảnh hoặc hai dòng khi thu nhỏ. Hỗ trợ Xauthority,
+  nhiều màn hình, con trỏ XFIXES và giới hạn thời gian mở/đọc kết nối.
+- `remote_h264.rs` dùng `rusty_h264` trong binary cho Linux và Windows.
+  Preset `fast` là mặc định, `balanced` ưu tiên nén. Dùng lại các mặt phẳng
+  I420, chỉ chuyển màu các cặp dòng thay đổi và bỏ qua ảnh trùng trước khi
+  mã hoá. Không chờ khung tương lai. Đệm cạnh lẻ và giữ kích thước hiển thị.
+- `backend.rs` đợi ACK bằng semaphore, lấy ảnh mới khi có chỗ và không khởi
+  tạo lại kết nối chụp khi chỉ đổi FPS. `remote_codec.rs` ưu tiên `rust-h264`
+  và nhận cả lựa chọn libx264 cũ. Chỉ dò bộ mã hoá ngoài và bật chụp DRM
+  qua FFmpeg khi đặt `WINMNG_FFMPEG=1`.
+- `monitor.html` hiển thị **H.264 · CPU** tại mục mã hoá. Trước đây server
+  lọc encoder qua FFmpeg, sau đó trình duyệt lọc tiếp qua WebCodecs. Nay
+  trình duyệt thử MediaSource nếu thiếu WebCodecs, kể cả trên HTTP qua IP.
+  Máy xem không có bộ giải mã phù hợp sẽ thấy lý do chuyển sang JPEG.
+- `tests/native_remote_smoke.cjs` đo 40 lần cuộn văn bản trong Xvfb 640×480,
+  trần 60 FPS, chất lượng 70, trên loopback. Với `NATIVE_REMOTE_BENCH=1`,
+  H.264 dùng trung bình 2.609 byte mỗi lần cập nhật so với JPEG 106.767 byte
+  (giảm 97,6%). Khung đầu tương ứng 116.497 và 113.167 byte. Từ lệnh vẽ đến
+  khi nhận đủ gói H.264, trung vị 20,3 ms và p95 28,4 ms. Kết quả chỉ áp
+  dụng cho mẫu này, không tính header, không so khớp chất lượng cảm nhận.
+- Với `NATIVE_REMOTE_BENCH=ack`, giữ ACK thêm 200 ms mỗi lần rồi đo từ lúc
+  gửi ACK tới khi nhận gói. H.264 bản cũ dùng FFmpeg và libx264 mất 26,3 ms
+  trung vị, p95 58,4 ms và trung bình 71.328 byte. Bản Rust đạt 11,7 ms,
+  p95 16,0 ms và 2.609 byte. Kiểm tra dấu màu sau khi giải mã từng ảnh.
+- `NATIVE_REMOTE_BENCH=browser` mở trang Remote nhúng trong Chrome Linux,
+  kiểm tra 40 lượt cuộn từ lệnh vẽ X11 đến lúc đọc đúng điểm ảnh trên canvas.
+  WebCodecs đạt trung vị 23 ms và p95 33 ms. Khi tắt `VideoDecoder` để thử
+  MediaSource, các số đo tương ứng là 26 ms và 35 ms ở lượt chạy cuối.
+  Máy chủ thử nghiệm dùng đường dẫn chặn và ghi nhận mọi lần gọi FFmpeg.
+  Không có lần gọi nào. Công cụ kiểm tra dùng FFmpeg riêng để giải mã đối chiếu.
+- X11 trực tiếp và qua relay đều chạy được bốn luồng chụp. Khi desktop đứng
+  yên, H.264 không gửi lại ảnh. Hai lần đổi vùng 32×32 trên nền đơn sắc tốn
+  133 và 29 byte sau ảnh đầu 1.712 byte. Đã kiểm tra đổi preset, đổi chiều
+  rộng 64→65→64, chặn TCP video 6 giây và điều khiển trên kết nối riêng.
+- Đạt fmt, Clippy trên Linux và Windows GNU, 164 test Rust và 285 test Node.
+  Một bài PTY hết thời gian khi chạy đồng thời với build, cả bộ đạt khi chạy
+  lại với hai luồng test. Đã kiểm tra kiểu Linux ARM64 musl và riêng thư viện
+  mã hoá cho Windows MSVC x64/ARM64. Chưa chạy Windows hay điện thoại thật.
+- Release Linux x64 musl static PIE 11.840.360 byte đã chạy độc lập. Kiểm tra
+  HTML Remote/Shell, CSS và JS nhúng khớp mã nguồn. Tiến trình xem thử trên
+  cổng 8767 khớp SHA-256 với `./winmng` và bản Cargo. Trang đăng nhập, CSS,
+  `settings.js` và `navigation.js` trả HTTP 200, cấu hình tạm giữ nguyên.
+
+## Shell nhập chung và Remote Desktop phản hồi nhanh hơn — 2026-12-14
+
+- `src/features/shell/backend.rs` cho phép mọi kết nối đã đăng nhập cùng gõ
+  vào một PTY. Bỏ trần 8 kết nối mỗi tab, giữ 128 kết nối chung và 32 PTY.
+  Một luồng ghi riêng mỗi PTY nhận tối đa 16 gói chờ, ghi liền từng gói để
+  giữ nguyên UTF-8. Máy đang dán vẫn đọc được tiến độ và có thể rời phiên.
+- `shell.html` thêm **Tham gia**, **Rời**, số kết nối và **Vừa với máy này**.
+  Một máy đặt kích thước, trả lời truy vấn xterm và có quyền kết thúc phiên.
+  Khi máy này rời đi, máy tham gia sớm nhất còn lại tiếp quản. Đóng thông thường
+  kiểm lại số kết nối dưới khóa để bảo vệ người vừa vào. Kết thúc cho tất cả
+  cần xác nhận. Sửa lỗi đóng nhanh xterm và lỗi gõ Telex khi Linux thiếu locale.
+- `WMC1` bổ sung `shared_input`, `participants`, `output_start`. Dùng
+  `output_from` để nối lại theo byte, tránh lặp đầu ra. Máy đọc chậm có thể
+  nhận lại tối đa 80.000 byte UTF-8 trên cùng kết nối, kể cả phần cuối sau khi
+  PTY thoát. Nếu có khoảng trống, báo cho người dùng và thoát chế độ bắt chuột
+  hoặc màn hình phụ trước khi vẽ tiếp. Giữ màn hình cuối để đọc và sao chép.
+- Hộp **Chọn văn bản** trong Shell hỗ trợ sáng/tối và sao chép cả nội dung hoặc
+  vùng chọn. Ghép các dòng bị ngắt theo chiều rộng xterm và giữ xuống dòng thật.
+  Nếu trình duyệt chặn clipboard, giữ vùng chọn để sao chép thủ công.
+- `src/features/monitor/`, `src/config.rs` nâng lên 4 luồng chụp đồng thời,
+  cho đặt 1–120 FPS, giữ tỷ lệ và không phóng lớn khi chọn độ phân giải tối đa.
+  Hai khung JPEG/video có thể chờ xác nhận. Raw giữ một khung cả khi đổi từ
+  JPEG trên cùng socket. Client cũ mặc định một khung. Tái sử dụng bộ đệm X11,
+  đọc tiếp khi chờ ACK, giảm sao chép vùng thay đổi và đợi pipe FFmpeg bằng poll.
+- `monitor.html` thêm ba cấu hình nhanh, FPS và băng thông thực đo, tìm lại
+  màn hình, thông báo kết nối và điều chỉnh chất lượng trên luồng hiện tại.
+  JPEG/Raw khởi động song song với dò codec. Chờ kiểm tra cấu hình video đã lưu,
+  bỏ kết quả dò cũ và giới hạn thời gian chờ WebCodecs. Phân biệt lỗi tải danh
+  sách với máy chưa có màn hình. Dùng giá trị FPS, tỷ lệ, chất lượng và độ phân
+  giải mới nhất nếu người dùng đổi trong lúc mở WebSocket. Tải lại Remote khi
+  trình duyệt khôi phục trang đã đóng socket từ bộ nhớ đệm lịch sử.
+  `static/settings.js` giới hạn thời gian tải/lưu và tránh ghi đè lựa chọn
+  **Chỉ xem** mới bằng phản hồi cũ.
+- Kiểm tra cục bộ đạt fmt, Clippy `-D warnings`, 159 test Rust và 281 test Node.
+  Thử Shell với 12 lượt đăng nhập độc lập cùng gửi tổng cộng 288 KiB vào một
+  PTY. Các bài thử dán 48 KiB khi PTY chưa đọc, thu hồi 128 kết nối, nhận đủ
+  2 MiB đầu ra và ngắt bằng Ctrl+C đều đạt.
+- Chromium trên Linux đã kiểm tra tham gia lại, nối lại sau khi mất kết nối,
+  sao chép dòng dài và vùng chọn, Telex, `htop`, **Chỉ xem**, cử chỉ và khôi
+  phục Remote sau khi mô phỏng Quay lại. Kiểm tra bố cục ở 6 chiều rộng từ
+  320 đến 1280 px với giao diện sáng/tối, tiếng Việt và tiếng Anh.
+- Trên X11 cục bộ, 4 luồng chụp chạy đồng thời. Sau khi tiếp tục xác nhận khung
+  hình, máy xem nhận ảnh mới sau 25 ms trực tiếp và 52 ms qua relay. Độ trễ
+  thao tác p95 tương ứng là 4,6 và 4,9 ms (24 mẫu mỗi đường). Khi chặn luồng
+  hình TCP trong 6.025 ms, thao tác vẫn đến sau 25–27 ms ở cả hai đường.
+  Đây là kết quả đo trên máy thử. FPS thực tế phụ thuộc phần cứng và mạng.
+- FFmpeg giải mã được H.264, H.265 và AV1. Chromium WebCodecs đã chạy H.264
+  và AV1, trình duyệt thử nghiệm không hỗ trợ H.265. Windows GNU mới kiểm
+  tra kiểu. Chưa chạy Windows/ConPTY, GPU và bàn phím Android trên máy thật.
+- Release Linux x64 musl static PIE đã bỏ symbol, 11.123.304 byte. Bài thử
+  chạy độc lập đạt. HTML Shell/Remote, `style.css` và `settings.js` nhúng
+  khớp từng byte với mã nguồn. Khởi động lại `./winmng` trên cổng 8767 bằng
+  thư mục dữ liệu tạm cũ, xác nhận cấu hình giữ nguyên, tiến trình khớp bản
+  release và trang đăng nhập cùng các tệp CSS/JS trả HTTP 200.
+
+## Tab module cố định, cấu hình QEMU và màn hình relay 404 — 2026-12-13
+
+- Module là liên kết tab cố định trong drawer, giữ thứ tự từ server; bỏ
+  tay nắm kéo/sắp xếp, nút gỡ cạnh tab, nút thêm tab trùng Store và nút
+  quay về Modules. Store vẫn là tab riêng; gỡ trong Store/Cấu hình. Giữ
+  chỉnh chiều rộng drawer, nhãn Unicode và đường dẫn trực tiếp/relay.
+- `app_module_detail.html`: mở GUI riêng, giữ iframe khi chuyển tab;
+  đồng bộ draft giữa GUI/Cấu hình để giá trị cũ không ghi đè thay đổi.
+  Backend báo GUI thiếu/quá lớn/đường dẫn lỗi trước khi mở iframe; tự mở
+  Cấu hình với hướng dẫn sửa gói. Manifest cũ thiếu schema vẫn chỉnh được
+  tối đa 256 giá trị primitive đã lưu, giữ null/object. Thêm GUI route alias
+  `/module_store/{id}/gui_frame`, giữ route/API cũ.
+- QEMU 1.0.1 và catalog: đủ 19 trường CPU/RAM/đĩa/thiết bị trong manifest.
+  GUI dùng `/ws/modules/qemu`, relay cho phép endpoint giới hạn này; URL
+  WS cũ được chuẩn hóa khi chuyển HTML. Bản cũ tái hiện HTTP404 ở handshake,
+  bản mới hiển thị VM và nhận phím qua outbound relay. Không nhúng/tự cài module.
+- QEMU GUI gộp paste/IME thành gói tối đa 32 KiB, giới hạn 4096 ký tự;
+  tránh burst làm đầy hàng đợi tunnel và ngắt màn hình. Flush đồng bộ giữ
+  thứ tự và không gửi dữ liệu cũ vào socket mới. GUI 1.0.0 cần cập nhật gói
+  để nhận sửa paste; kiểm URL cũ dùng GUI mới với URL được thay trong dữ liệu tạm.
+- Kiểm cục bộ: fmt, Clippy -D warnings, 157 test Rust tuần tự, 260 test
+  Node; build release GNU/x64 musl. Standalone và Store API cả hai đạt;
+  Chromium Store GNU trực tiếp/relay và musl trực tiếp đạt, gồm QEMU GUI,
+  lưu RAM, GUI thiếu vẫn sửa cấu hình. Đã xem ảnh tab/GUI/Cấu hình.
+- QEMU thật: GNU kiểm TCG x86_64/aarch64/ppc/ppc64, auth/giới hạn viewer/
+  cleanup. Chromium GNU trực tiếp/relay/URL WS cũ và musl relay đạt framebuffer,
+  phím đổi màu guest, pointer, IME ASCII, reconnect/fullscreen và tắt VM.
+  Browser dùng asset thật qua file fixture/bridge tới HTTP/WS có xác thực;
+  chưa kiểm Android vật lý, Windows/ARM manager runtime hay tăng tốc GPU.
+- Chép musl static PIE stripped ra `./winmng` ngoài Git, restart preview
+  cùng root tạm `/tmp/fmngweb-build-preview-g6Py8I/data`, PID 1484656 tại
+  `http://127.0.0.1:8767`. Login/CSS/navigation HTTP200, hash release/copy/
+  process trùng nhau; config/password/ID tạm giữ nguyên, không đổi dữ liệu thật.
+
+## Module Store: repo thiếu index.json và file GUI đi kèm — 2026-12-13
+
+- `src/features/modules/store.rs`: thư mục HTTP/GitHub root/tree thử
+  `index.json`, `manifest.json`, rồi `modules/index.json` khi file trước
+  trả 404/410; catalog lỗi vẫn báo lỗi. URL index thiếu cũng thử manifest
+  cùng thư mục. Theo base cuối sau redirect, kể cả thư mục có dấu chấm.
+- JSON package tải entry, GUI ngoài/default gui.html và danh sách `files`
+  trước khi swap; encode tên Unicode/dấu nháy/#/% đúng, giới hạn 64 file
+  và tổng 128 MiB, chặn traversal/metadata/path xung đột. Entry Unix có
+  quyền chạy. File thiếu hủy cài/cập nhật và dọn stage, giữ config/data.
+- Thêm `modules/index.json` chỉ liệt kê QEMU nguồn, tải đủ gui.html; không
+  nhúng hoặc tự cài module. README chung/module/QEMU ghi cách dùng nguồn,
+  giới hạn và SHA JSON chỉ kiểm manifest; ZIP hash bao gồm toàn bộ gói.
+- Hai agent kiểm độc lập và bổ sung regression API/Chromium. Release cũ
+  thất bại đúng tại repo không index; GNU và x64 musl mới đạt store API
+  (QEMU nguồn, GUI byte-for-byte, action, update/rollback/cleanup), standalone;
+  GNU đạt ZIP package và Chromium Store trực tiếp/relay, musl đạt Chromium
+  trực tiếp. Fmt, Clippy -D warnings, 156 test Rust tuần tự và 252 test
+  Node đều đạt; hai release đã build/chạy. Musl static PIE stripped.
+- Chép musl mới ra ./winmng ngoài Git, restart preview cùng root tạm
+  `/tmp/fmngweb-build-preview-g6Py8I/data`, HTTP200 tại
+  `http://127.0.0.1:8767`, PID 2887520. Hash process/release/copy khớp,
+  config/auth/identity tạm giữ nguyên. Repo thử tạm tại
+  `http://127.0.0.1:35641/qemu/`: index404, manifest/GUI200.
+- Browser dùng client nhúng thật qua fixture file và bridge HTTP có xác
+  thực; chưa kiểm Android/Windows/ARM runtime hoặc repo GitHub bên ngoài.
+  Không dùng dữ liệu thật hay thay đổi server cũ ở cổng 8765.
+
 ## Review độc lập: theme/ngôn ngữ trang login — 2026-12-13
 
 - Chỉ review dòng dash đầu UTODO về theme sáng/tối và vị trí ngôn ngữ

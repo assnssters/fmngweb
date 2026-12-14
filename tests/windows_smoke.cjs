@@ -122,10 +122,11 @@ async function main() {
         async function connect(id) {
             const socket = new ShellSocket(base.replace(/^http/, 'ws') + '/ws/shell?sid=' + encodeURIComponent(id) + '&output_ack=true&control=true', cookie);
             sockets.push(socket);
-            // ConPTY may query cursor position during attachment, as a real
-            // xterm client would answer before CMD starts reading commands.
+            // Only the grid controller should answer ConPTY's cursor query.
+            // A joining participant also receives the query in the replay.
             let probe = '';
             socket.onOutput = text => {
+                if (!socket.state?.controlled) return;
                 probe += text;
                 while (probe.includes('\x1b[6n')) {
                     socket.send('\x1b[1;1R');
@@ -139,11 +140,14 @@ async function main() {
         }
         const id = await create();
         const owner = await connect(id);
-        const viewer = await connect(id);
+        const peer = await connect(id);
+        await until(() => owner.state.participants === 2 && peer.state.participants === 2, 'both clients see each other');
+        assert.ok(owner.state.shared_input && peer.state.shared_input);
         assert.equal(owner.state.controlled, true);
-        assert.equal(viewer.state.controlled, false);
+        assert.equal(peer.state.controlled, false);
+        assert.equal(peer.state.controller_key, null);
         owner.send('\x01101;31');
-        await until(() => owner.state.cols === 101 && viewer.state.rows === 31, 'ConPTY resize acknowledgement');
+        await until(() => owner.state.cols === 101 && peer.state.rows === 31, 'ConPTY resize acknowledgement');
         owner.send('@echo off\r');
         owner.send('chcp 65001 >nul\r');
         owner.send('cd>terminal-cwd.txt\r');
@@ -155,22 +159,26 @@ async function main() {
         await until(() => fs.readFile(unicodeFile, 'utf8').then(text => text.includes('😀'), () => false), 'UTF-8 ConPTY input reaches CMD');
         assert.equal((await fs.readFile(unicodeFile, 'utf8')).trim(), 'Tiếng Việt 😀');
         owner.send('type unicode-input.txt\r');
-        await until(() => viewer.output.includes('Tiếng Việt 😀'), 'UTF-8 ConPTY output reaches read-only viewer');
-        viewer.send('echo forbidden>viewer-write.txt\r');
+        await until(() => peer.output.includes('Tiếng Việt 😀'), 'UTF-8 ConPTY output reaches both clients');
+        peer.send('\x0171;21');
+        peer.send('echo shared>peer-write.txt\r', 2);
         owner.send('echo complete>owner-barrier.txt\r');
         await until(() => fs.stat(path.join(terminalHome, 'owner-barrier.txt')).then(() => true, () => false), 'controller command completes');
-        viewer.send('\x02control:take');
-        await until(() => viewer.state.controlled && !owner.state.controlled, 'Windows terminal takeover');
-        assert.equal(await fs.stat(path.join(terminalHome, 'viewer-write.txt')).then(() => true, () => false), false, 'viewer input before takeover never reaches CMD');
-        viewer.send('echo takeover>takeover.txt\r');
-        await until(() => fs.stat(path.join(terminalHome, 'takeover.txt')).then(() => true, () => false), 'new controller executes CMD');
+        await until(() => fs.readFile(path.join(terminalHome, 'peer-write.txt'), 'utf8').then(text => text.trim() === 'shared', () => false), 'binary input reaches CMD before takeover');
+        peer.send('\x02control:take');
+        await until(() => peer.state.controlled && !owner.state.controlled, 'Windows terminal takeover');
+        assert.equal(peer.state.cols, 101, 'peer could not resize before takeover');
+        peer.send('\x01107;35');
+        await until(() => owner.state.cols === 107 && owner.state.rows === 35, 'new controller resizes ConPTY');
+        owner.send('echo takeover>takeover.txt\r');
+        await until(() => fs.stat(path.join(terminalHome, 'takeover.txt')).then(() => true, () => false), 'former controller still executes CMD');
 
         const pidFile = path.join(terminalHome, 'descendant.pid');
         const script = `$PID | Set-Content -LiteralPath '${pidFile.replaceAll("'", "''")}' -Encoding UTF8; while ($true) { Start-Sleep -Seconds 1 }`;
-        viewer.send('powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + Buffer.from(script, 'utf16le').toString('base64') + '\r');
+        peer.send('powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + Buffer.from(script, 'utf16le').toString('base64') + '\r');
         descendant = await until(() => fs.readFile(pidFile, 'utf8').then(text => Number(text.replace(/^\uFEFF/, '').trim()), () => 0), 'terminal descendant PID');
         assert.ok(Number.isInteger(descendant) && descendant > 0 && alive(descendant));
-        await json('/api/shell/sessions/' + id + '?controller_key=' + encodeURIComponent(viewer.state.controller_key), undefined, 'DELETE');
+        await json('/api/shell/sessions/' + id + '?controller_key=' + encodeURIComponent(peer.state.controller_key), undefined, 'DELETE');
         sessions.delete(id);
         await until(() => !alive(descendant), 'deleting terminal terminates its Windows descendants');
         descendant = undefined;
@@ -191,7 +199,7 @@ async function main() {
         server.kill();
         await until(() => server.exitCode !== null || server.signalCode !== null, 'launcher exits');
         await until(() => fetch(base + '/login', { signal: AbortSignal.timeout(1000) }).then(() => false, () => true), 'stopping launcher also closes the manager listener');
-        console.log('Windows native smoke passed: standalone Unicode paths, UTF-8 file CRUD/download/ranges, CMD execution, ConPTY Unicode/resize/ownership/takeover, descendant cleanup, repeated session exit and launcher shutdown.');
+        console.log('Windows native smoke passed: standalone Unicode paths, UTF-8 file CRUD/download/ranges, CMD execution, ConPTY shared input/Unicode/resize/takeover, descendant cleanup, repeated session exit and launcher shutdown.');
     } catch (error) {
         throw new Error(error.message + '\nServer output:\n' + logs, { cause: error });
     } finally {

@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const { test } = require('node:test');
 const { sourcePath } = require('./source_paths.cjs');
 const html = fs.readFileSync(sourcePath('app_module_detail.html'), 'utf8');
-const source = html.slice(html.indexOf('  function renderFields()'), html.indexOf('  function applyGuiConfig()'));
+const source = html.slice(html.indexOf('  function renderFields()'), html.indexOf('  function applyGuiConfig('));
 const deferred = () => { let resolve; const promise = new Promise(yes => { resolve = yes; }); return {promise,resolve}; };
 
 function fieldsEnvironment(fields, config = {}, platform = 'linux') {

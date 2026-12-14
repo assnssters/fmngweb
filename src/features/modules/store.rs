@@ -57,9 +57,17 @@ fn repository_url(text: &str) -> Result<reqwest::Url> {
             .collect();
         if parts.len() == 2 {
             return http_url(&format!(
-                "https://raw.githubusercontent.com/{}/{}/HEAD/index.json",
+                "https://raw.githubusercontent.com/{}/{}/HEAD/",
                 parts[0],
                 parts[1].trim_end_matches(".git")
+            ));
+        }
+        if parts.len() >= 4 && parts[2] == "tree" {
+            return http_url(&format!(
+                "https://raw.githubusercontent.com/{}/{}/{}/",
+                parts[0],
+                parts[1],
+                parts[3..].join("/")
             ));
         }
         if parts.len() >= 5 && parts[2] == "blob" {
@@ -197,16 +205,20 @@ fn parse_catalog(source: reqwest::Url, value: Value) -> Result<Catalog> {
         modules,
     })
 }
-async fn fetch_bytes(
+async fn fetch_document(
     client: &reqwest::Client,
     url: reqwest::Url,
     limit: u64,
-) -> Result<(reqwest::Url, Vec<u8>)> {
+) -> Result<Option<(reqwest::Url, Vec<u8>)>> {
     let mut response = client
         .get(url)
         .send()
         .await
-        .map_err(|e| bad(format!("repository fetch failed: {e}")))?
+        .map_err(|e| bad(format!("repository fetch failed: {e}")))?;
+    if matches!(response.status().as_u16(), 404 | 410) {
+        return Ok(None);
+    }
+    response = response
         .error_for_status()
         .map_err(|e| bad(format!("repository fetch failed: {e}")))?;
     let source = http_url(response.url().as_str())?;
@@ -224,7 +236,7 @@ async fn fetch_bytes(
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok((source, bytes))
+    Ok(Some((source, bytes)))
 }
 async fn load_catalog(state: &ModulesState, text: &str) -> Result<Catalog> {
     let _permit = CATALOG_REQUESTS
@@ -232,30 +244,43 @@ async fn load_catalog(state: &ModulesState, text: &str) -> Result<Catalog> {
         .map_err(|_| conflict("Too many repository requests; retry shortly"))?;
     let url = repository_url(text)?;
     tokio::time::timeout(Duration::from_secs(30), async {
-        let original = fetch_bytes(&state.client, url.clone(), MAX_CATALOG_BYTES).await;
-        if let Ok((source, bytes)) = original.as_ref()
-            && let Ok(value) = serde_json::from_slice(bytes)
-        {
-            return parse_catalog(source.clone(), value);
-        }
-        if url.path().ends_with('/') || !url.path().rsplit('/').next().unwrap_or("").contains('.') {
-            let mut directory = url.clone();
-            if !directory.path().ends_with('/') {
-                directory.set_path(&format!("{}/", directory.path()));
-            }
-            let index = directory
-                .join("index.json")
-                .map_err(|_| bad("invalid repository URL"))?;
-            let (source, bytes) = fetch_bytes(&state.client, index, MAX_CATALOG_BYTES).await?;
-            return parse_catalog(
-                source,
-                serde_json::from_slice(&bytes).map_err(|_| bad("repository is not valid JSON"))?,
-            );
-        }
+        let filename = url.path().rsplit('/').next().unwrap_or("");
+        let mut directory_url = filename.is_empty() || !filename.contains('.');
+        let mut directory = url.clone();
+        let original = fetch_document(&state.client, url.clone(), MAX_CATALOG_BYTES).await;
         match original {
-            Err(error) => Err(error),
-            Ok(_) => Err(bad("repository is not valid JSON")),
+            Ok(Some((source, bytes))) => {
+                directory_url |= source.path().ends_with('/');
+                match serde_json::from_slice(&bytes) {
+                    Ok(value) => return parse_catalog(source, value),
+                    Err(_) if directory_url => directory = source, // Listing, never scraped.
+                    Err(_) => return Err(bad("repository is not valid JSON")),
+                }
+            }
+            Err(error) if !directory_url => return Err(error),
+            Ok(None) if !directory_url && filename != "index.json" => {
+                return Err(bad("repository document was not found"));
+            }
+            _ => {}
         }
+        if directory_url && !directory.path().ends_with('/') {
+            directory.set_path(&format!("{}/", directory.path()));
+        }
+        for name in ["index.json", "manifest.json", "modules/index.json"] {
+            if !directory_url && name == "index.json" {
+                continue; // An explicitly requested index was already missing.
+            }
+            let candidate = directory.join(name).map_err(|_| bad("invalid repository URL"))?;
+            if let Some((source, bytes)) =
+                fetch_document(&state.client, candidate, MAX_CATALOG_BYTES).await?
+            {
+                return parse_catalog(
+                    source,
+                    serde_json::from_slice(&bytes).map_err(|_| bad("repository is not valid JSON"))?,
+                );
+            }
+        }
+        Err(bad("Repository has no index.json or manifest.json (also checked modules/index.json). Use a module directory or a published catalog URL."))
     })
     .await
     .map_err(|_| bad("repository fetch timed out"))?
@@ -405,7 +430,7 @@ fn check_version(
     }
     Ok(())
 }
-async fn download_package(s: &AppState, release: &Release) -> Result<TempFile> {
+async fn download_package(s: &AppState, release: &Release) -> Result<(TempFile, reqwest::Url)> {
     let runtime = s.root.join(".runtime");
     fs::create_dir_all(&runtime).await?;
     let temp = TempFile(runtime.join(format!("module-store-{}", crate::random_id())));
@@ -415,6 +440,7 @@ async fn download_package(s: &AppState, release: &Release) -> Result<TempFile> {
         .open(&temp.0)
         .await?;
     let mut hash = Sha256::new();
+    let mut source = release.url.clone();
     if let Some(manifest) = &release.inline {
         let bytes = serde_json::to_vec(manifest)?;
         hash.update(&bytes);
@@ -429,7 +455,7 @@ async fn download_package(s: &AppState, release: &Release) -> Result<TempFile> {
             .map_err(|e| bad(format!("package download failed: {e}")))?
             .error_for_status()
             .map_err(|e| bad(format!("package download failed: {e}")))?;
-        http_url(response.url().as_str())?;
+        source = http_url(response.url().as_str())?;
         if response
             .content_length()
             .is_some_and(|n| n > MAX_PACKAGE_BYTES)
@@ -459,14 +485,14 @@ async fn download_package(s: &AppState, release: &Release) -> Result<TempFile> {
     {
         return Err(bad("package SHA-256 mismatch"));
     }
-    Ok(temp)
+    Ok((temp, source))
 }
-fn stage_download(root: &FsPath, package: &FsPath) -> Result<StagedModule> {
+fn stage_download(root: &FsPath, package: &FsPath) -> Result<(StagedModule, bool)> {
     let mut header = [0; 2];
     let mut file = std::fs::File::open(package)?;
     let size = file.read(&mut header)?;
     if size == 2 && header == *b"PK" {
-        return stage_module(root, package);
+        return stage_module(root, package).map(|stage| (stage, false));
     }
     if file.metadata()?.len() > 1024 * 1024 {
         return Err(bad("JSON manifest exceeds 1 MiB limit"));
@@ -485,7 +511,147 @@ fn stage_download(root: &FsPath, package: &FsPath) -> Result<StagedModule> {
     };
     std::fs::create_dir(&stage.directory)?;
     std::fs::write(stage.directory.join("manifest.json"), bytes)?;
-    Ok(stage)
+    Ok((stage, true))
+}
+fn manifest_files(manifest: &Value) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    if let Some(entry) = manifest.get("entry") {
+        names.push(
+            entry
+                .as_str()
+                .ok_or_else(|| bad("manifest entry must be a string"))?,
+        );
+    }
+    let gui = &manifest["gui"];
+    if gui["html"]
+        .as_str()
+        .or_else(|| manifest["html"].as_str())
+        .is_none()
+    {
+        if let Some(file) = gui.get("file") {
+            names.push(
+                file.as_str()
+                    .ok_or_else(|| bad("gui.file must be a string"))?,
+            );
+        } else if gui["kind"]
+            .as_str()
+            .or_else(|| gui["type"].as_str())
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("html"))
+        {
+            names.push("gui.html");
+        }
+    }
+    if let Some(files) = manifest.get("files") {
+        let files = files
+            .as_array()
+            .ok_or_else(|| bad("manifest files must be an array of paths"))?;
+        if files.len() > 64 {
+            return Err(bad(
+                "JSON modules support at most 64 companion files; use a ZIP for larger packages",
+            ));
+        }
+        for file in files {
+            names.push(
+                file.as_str()
+                    .ok_or_else(|| bad("manifest files must be an array of paths"))?,
+            );
+        }
+    }
+    let mut paths: Vec<String> = Vec::new();
+    for name in names {
+        if name.len() > 4096
+            || name.split('/').any(|part| {
+                matches!(part, "." | "..") || part.len() > 255 || !portable_component(part)
+            })
+        {
+            return Err(bad(
+                "companion files must use relative paths inside the module directory",
+            ));
+        }
+        let key = name.to_lowercase();
+        if matches!(key.split('/').next(), Some("manifest.json" | ".store.json")) {
+            return Err(bad("companion file conflicts with module metadata"));
+        }
+        if paths.iter().any(|path| path == name) {
+            continue;
+        }
+        if paths.iter().any(|path| {
+            let previous = path.to_lowercase();
+            previous == key
+                || previous.starts_with(&format!("{key}/"))
+                || key.starts_with(&format!("{previous}/"))
+        }) {
+            return Err(bad("duplicate or conflicting companion file paths"));
+        }
+        paths.push(name.to_owned());
+        if paths.len() > 64 {
+            return Err(bad(
+                "JSON modules support at most 64 companion files; use a ZIP for larger packages",
+            ));
+        }
+    }
+    Ok(paths)
+}
+fn companion_url(source: &reqwest::Url, name: &str) -> Result<reqwest::Url> {
+    let mut url = source.join(".").map_err(|_| bad("invalid manifest URL"))?;
+    url.path_segments_mut()
+        .map_err(|_| bad("invalid manifest URL"))?
+        .pop_if_empty()
+        .extend(name.split('/'));
+    Ok(url)
+}
+async fn download_manifest_files(
+    client: &reqwest::Client,
+    source: &reqwest::Url,
+    stage: &StagedModule,
+    manifest: &Value,
+) -> Result<()> {
+    let paths = manifest_files(manifest)?;
+    let mut total = fs::metadata(stage.directory.join("manifest.json"))
+        .await?
+        .len();
+    for name in paths {
+        let url = companion_url(source, &name)?;
+        let mut response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| bad(format!("companion file download failed ({name}): {e}")))?
+            .error_for_status()
+            .map_err(|e| bad(format!("companion file download failed ({name}): {e}")))?;
+        http_url(response.url().as_str())?;
+        if response
+            .content_length()
+            .is_some_and(|size| size > MAX_PACKAGE_BYTES.saturating_sub(total))
+        {
+            return Err(bad("module and companion files exceed 128 MiB limit"));
+        }
+        let target = stage.directory.join(&name);
+        fs::create_dir_all(target.parent().unwrap()).await?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .await?;
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| bad(format!("companion file download failed ({name}): {e}")))?
+        {
+            total = total.saturating_add(chunk.len() as u64);
+            if total > MAX_PACKAGE_BYTES {
+                return Err(bad("module and companion files exceed 128 MiB limit"));
+            }
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        #[cfg(unix)]
+        if manifest["entry"].as_str() == Some(name.as_str()) {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).await?;
+        }
+    }
+    Ok(())
 }
 async fn install(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
     let source = v["url"]
@@ -516,12 +682,13 @@ async fn install(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json
     let current = installed_version(&s.modules, &id).await?;
     check_version(current.as_deref(), &expected, &selected, allow_downgrade)?;
     check_source(&s.modules, &id, &catalog.source, current.as_deref()).await?;
-    let temp = tokio::time::timeout(Duration::from_secs(600), download_package(&s, &release))
-        .await
-        .map_err(|_| bad("package download timed out"))??;
+    let (temp, package_source) =
+        tokio::time::timeout(Duration::from_secs(600), download_package(&s, &release))
+            .await
+            .map_err(|_| bad("package download timed out"))??;
     fs::create_dir_all(&s.modules.root).await?;
     let root = s.modules.root.clone();
-    let (stage, temp, slot) = tokio::task::spawn_blocking(move || {
+    let ((stage, json_package), temp, slot) = tokio::task::spawn_blocking(move || {
         Ok::<_, ApiError>((stage_download(&root, &temp.0)?, temp, slot))
     })
     .await
@@ -542,6 +709,14 @@ async fn install(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json
         return Err(bad(
             "package manifest version does not match the selected version",
         ));
+    }
+    if json_package {
+        tokio::time::timeout(
+            Duration::from_secs(600),
+            download_manifest_files(&s.modules.client, &package_source, &stage, &manifest),
+        )
+        .await
+        .map_err(|_| bad("companion file download timed out"))??;
     }
     let operation = s.modules.operation(&id)?;
     if s.modules.is_running(&id).await {
@@ -644,13 +819,67 @@ mod tests {
             repository_url("https://github.com/owner/repo")
                 .unwrap()
                 .as_str(),
-            "https://raw.githubusercontent.com/owner/repo/HEAD/index.json"
+            "https://raw.githubusercontent.com/owner/repo/HEAD/"
         );
         assert_eq!(
             repository_url("https://github.com/owner/repo/blob/main/store/catalog.json")
                 .unwrap()
                 .as_str(),
             "https://raw.githubusercontent.com/owner/repo/main/store/catalog.json"
+        );
+        assert_eq!(
+            repository_url("https://github.com/owner/repo/tree/main/modules/qemu")
+                .unwrap()
+                .as_str(),
+            "https://raw.githubusercontent.com/owner/repo/main/modules/qemu/"
+        );
+        assert_eq!(
+            repository_url("https://github.com/owner/repo.git/")
+                .unwrap()
+                .as_str(),
+            "https://raw.githubusercontent.com/owner/repo/HEAD/"
+        );
+    }
+    #[test]
+    fn companion_paths_are_bounded_confined_and_encoded_literally() {
+        let source = http_url("https://example.test/repo/manifest.json?token=unused").unwrap();
+        let name = "tài nguyên/gui ' #%25.html";
+        let manifest =
+            json!({"entry":"run.sh", "gui":{"file":name}, "files":["run.sh", "styles/main.css"]});
+        assert_eq!(
+            manifest_files(&manifest).unwrap(),
+            ["run.sh", name, "styles/main.css"]
+        );
+        assert_eq!(
+            companion_url(&source, name).unwrap().as_str(),
+            "https://example.test/repo/t%C3%A0i%20nguy%C3%AAn/gui%20'%20%23%2525.html"
+        );
+        for name in [
+            "",
+            "../escape",
+            "/absolute",
+            "a/../b",
+            "a/./b",
+            "C:/run",
+            "a\\b",
+            "manifest.json",
+            ".STORE.json",
+            "manifest.json/child",
+            ".store.json/child",
+        ] {
+            assert!(manifest_files(&json!({"files":[name]})).is_err(), "{name}");
+        }
+        assert!(manifest_files(&json!({"files":["a", "a/b"]})).is_err());
+        assert!(manifest_files(&json!({"files":["GUI.html", "gui.html"]})).is_err());
+        assert!(manifest_files(&json!({"files": vec!["a"; 65]})).is_err());
+        assert_eq!(
+            manifest_files(&json!({"gui":{"kind":"HTML"}})).unwrap(),
+            ["gui.html"]
+        );
+        assert!(
+            manifest_files(&json!({"html":"inline", "gui":{"file":"../unused"}}))
+                .unwrap()
+                .is_empty()
         );
     }
 }

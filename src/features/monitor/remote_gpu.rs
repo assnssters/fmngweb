@@ -90,7 +90,9 @@ pub fn capabilities() -> GpuCapabilities {
         let devices = drm_cards();
         let ffmpeg = ffmpeg_available();
         let available = ffmpeg && !devices.is_empty();
-        let detail = if available {
+        let detail = if !ffmpeg_enabled() {
+            "Optional FFmpeg DRM capture is disabled".into()
+        } else if available {
             "ffmpeg kmsgrab is available; DRM master or capture-session permission may still be required".into()
         } else if !ffmpeg {
             "GPU capture requires ffmpeg built with kmsgrab and image2pipe support".into()
@@ -139,10 +141,13 @@ pub fn capture_jpeg(config: &GpuCaptureConfig) -> Result<Vec<u8>, String> {
 /// Capture one GPU frame as BGRA pixels for the existing damage/JPEG encoder.
 /// The ffmpeg PPM muxer provides dimensions in a bounded header, avoiding a
 /// guessed monitor size and preserving support for fractional output scale.
-pub fn capture_bgra(config: &GpuCaptureConfig) -> Result<(Vec<u8>, u32, u32), String> {
+pub fn capture_bgra(
+    config: &GpuCaptureConfig,
+    resolution: Option<(u32, u32)>,
+) -> Result<(Vec<u8>, u32, u32), String> {
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = config;
+        let _ = (config, resolution);
         return Err("GPU DRM/KMS capture is only available on Linux; use the Windows native capture backend".into());
     }
     #[cfg(target_os = "linux")]
@@ -155,7 +160,7 @@ pub fn capture_bgra(config: &GpuCaptureConfig) -> Result<(Vec<u8>, u32, u32), St
         if !ffmpeg_available() {
             return Err("GPU capture requires ffmpeg with the kmsgrab demuxer".into());
         }
-        let rgb = run_ffmpeg_ppm(&device, config.scale)?;
+        let rgb = run_ffmpeg_ppm(&device, config.scale, resolution)?;
         let (rgb, width, height) = parse_ppm(&rgb)?;
         let expected = width
             .checked_mul(height)
@@ -222,13 +227,19 @@ fn drm_cards() -> Vec<String> {
 }
 
 #[cfg(target_os = "linux")]
+fn ffmpeg_enabled() -> bool {
+    std::env::var_os("WINMNG_FFMPEG").is_some_and(|v| v == "1")
+}
+
+#[cfg(target_os = "linux")]
 fn ffmpeg_available() -> bool {
-    Command::new("ffmpeg")
-        .args(["-hide_banner", "-version"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    ffmpeg_enabled()
+        && Command::new("ffmpeg")
+            .args(["-hide_banner", "-version"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
 }
 
 #[cfg(target_os = "linux")]
@@ -338,9 +349,17 @@ fn spawn_ffmpeg(device: &Path, scale: f64, quality: u8) -> io::Result<Child> {
 }
 
 #[cfg(target_os = "linux")]
-fn spawn_ffmpeg_ppm(device: &Path, scale: f64) -> io::Result<Child> {
+fn spawn_ffmpeg_ppm(
+    device: &Path,
+    scale: f64,
+    resolution: Option<(u32, u32)>,
+) -> io::Result<Child> {
+    let factor = resolution.map_or_else(
+        || format!("{scale:.6}"),
+        |(w, h)| format!("min(1,min({w}/iw,{h}/ih))"),
+    );
     let scale_filter = format!(
-        "hwdownload,format=bgr0,scale=trunc(iw*{scale:.6}/2)*2:trunc(ih*{scale:.6}/2)*2:flags=bilinear"
+        "hwdownload,format=bgr0,scale='trunc(iw*{factor}/2)*2':'trunc(ih*{factor}/2)*2':flags=bilinear"
     );
     Command::new("ffmpeg")
         .args([
@@ -427,8 +446,12 @@ fn run_ffmpeg(device: &Path, scale: f64, quality: u8) -> Result<Vec<u8>, String>
 }
 
 #[cfg(target_os = "linux")]
-fn run_ffmpeg_ppm(device: &Path, scale: f64) -> Result<Vec<u8>, String> {
-    let mut child = spawn_ffmpeg_ppm(device, scale)
+fn run_ffmpeg_ppm(
+    device: &Path,
+    scale: f64,
+    resolution: Option<(u32, u32)>,
+) -> Result<Vec<u8>, String> {
+    let mut child = spawn_ffmpeg_ppm(device, scale, resolution)
         .map_err(|error| format!("cannot start ffmpeg GPU capture: {error}"))?;
     let stdout = child
         .stdout

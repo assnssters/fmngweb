@@ -1,0 +1,13 @@
+{
+  "name": "WinMNG modules",
+  "modules": [
+    {
+      "id": "qemu",
+      "name": "QEMU Virtual Machines",
+      "description": "Run local QEMU virtual machines and control their display in a browser.",
+      "versions": [
+        { "version": "1.0.1", "manifest": "qemu/manifest.json" }
+      ]
+    }
+  ]
+}

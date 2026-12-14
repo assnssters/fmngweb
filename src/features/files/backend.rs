@@ -1,5 +1,5 @@
 //! File operations use streaming I/O; archive and directory work stays off the async executor.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::common::fs::stream_download;
 use crate::common::fs::{copy_path, download_with_range, open_regular_file};
 use crate::{ApiError, AppState};

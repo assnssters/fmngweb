@@ -850,7 +850,10 @@ async fn browser_upgrade(
     }
     let id = params.get("client_id").cloned().unwrap_or_default();
     let path = params.get("path").cloned().unwrap_or_default();
-    if !matches!(path.as_str(), "shell" | "metrics" | "rdp" | "rdp/input") {
+    if !matches!(
+        path.as_str(),
+        "shell" | "metrics" | "rdp" | "rdp/input" | "modules/qemu"
+    ) {
         return proxy_error(StatusCode::NOT_FOUND, "Unknown WebSocket endpoint");
     }
     let live = {
@@ -1031,6 +1034,14 @@ fn rewrite_cookie(id: &str, cookie: &str) -> String {
 fn rewrite_html(id: &str, html: &str) -> String {
     let base = format!("/winmng/{id}/web");
     let mut output = html.to_owned();
+    // Older external QEMU packages used an API-prefixed WebSocket URL.
+    // Normalize only that endpoint before the general HTTP URL rewrite.
+    for quote in [char::from(39), char::from(34), char::from(96)] {
+        output = output.replace(
+            &format!("{quote}/api/modules/qemu/ws?"),
+            &format!("{quote}/ws/modules/qemu?"),
+        );
+    }
     // Rewrite document resource attributes; leave protocol-relative external
     // resources and the client's existing buildWsUrl('/ws/...') intact.
     for attr in [
@@ -1059,6 +1070,7 @@ fn rewrite_html(id: &str, html: &str) -> String {
             "static/",
             "module_gui/",
             "app_modules",
+            "module_store",
             "monitor",
             "file_manager",
             "shell",
@@ -1902,11 +1914,23 @@ mod tests {
         assert!(!html.contains("/wsp/winmng/"));
         let navigation = rewrite_html(
             "abc",
-            "<script>window.location.href = '/app_modules/' + id;location.href='/app_modules';</script>",
+            "<script>window.location.href = '/app_modules/' + id;location.href='/app_modules';location.href='/module_store';const vm=new WebSocket('/ws/modules/qemu?id=qemu');</script>",
         );
         assert!(navigation.contains("'/winmng/abc/web/app_modules/' + id"));
         assert!(navigation.contains("location.href='/winmng/abc/web/app_modules'"));
+        assert!(navigation.contains("location.href='/winmng/abc/web/module_store'"));
+        assert!(navigation.contains("new WebSocket('/ws/modules/qemu?id=qemu')"));
         assert_eq!(html.matches("const base='/winmng/abc/web'").count(), 1);
+    }
+    #[test]
+    fn forwarding_keeps_old_qemu_interfaces_on_the_websocket_tunnel() {
+        let html = rewrite_html(
+            "abc",
+            "<head></head><script>const display=new URL('/api/modules/qemu/ws?id='+encodeURIComponent(id),location.href);fetch('/api/modules/qemu/status?id=qemu');</script>",
+        );
+        assert!(html.contains("new URL('/ws/modules/qemu?id='+encodeURIComponent(id)"));
+        assert!(html.contains("fetch('/winmng/abc/web/api/modules/qemu/status?id=qemu')"));
+        assert!(!html.contains("/web/api/modules/qemu/ws"));
     }
     #[test]
     fn forwarding_rewrites_escaped_template_urls_without_unescaping_user_html() {
@@ -2105,9 +2129,16 @@ mod tests {
             );
             response
         }
-        async fn local_ws(headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
+        async fn local_ws(
+            OriginalUri(uri): OriginalUri,
+            headers: HeaderMap,
+            ws: WebSocketUpgrade,
+        ) -> Response {
             if headers.get("cookie").and_then(|v| v.to_str().ok()) != Some("session=secret") {
                 return StatusCode::UNAUTHORIZED.into_response();
+            }
+            if uri.path() == "/ws/modules/qemu" {
+                assert_eq!(uri.query(), Some("id=qemu%2Etest"));
             }
             ws.on_upgrade(|mut socket| async move {
                 while let Some(Ok(message)) = socket.recv().await {
@@ -2129,6 +2160,7 @@ mod tests {
                     .route("/api/echo", axum::routing::post(local_echo))
                     .route("/api/path/{*path}", get(local_path))
                     .route("/ws/shell", get(local_ws))
+                    .route("/ws/modules/qemu", get(local_ws))
                     .layer(DefaultBodyLimit::disable()),
             )
             .await
@@ -2236,39 +2268,41 @@ mod tests {
         .unwrap();
         assert_eq!(total, chunks * CHUNK);
         assert!(total > V1_LIMIT);
-        let mut request =
-            format!("ws://127.0.0.1:{relay_port}/winmng/testclient/wsp/ws/shell?sid=test")
-                .into_client_request()
+        for endpoint in ["shell?sid=test", "modules/qemu?id=qemu%2Etest"] {
+            let mut request =
+                format!("ws://127.0.0.1:{relay_port}/winmng/testclient/wsp/ws/{endpoint}")
+                    .into_client_request()
+                    .unwrap();
+            request
+                .headers_mut()
+                .insert("cookie", HeaderValue::from_static("session=secret"));
+            request.headers_mut().insert(
+                "origin",
+                format!("http://127.0.0.1:{relay_port}").parse().unwrap(),
+            );
+            let (mut ws, _) = connect_async(request).await.unwrap();
+            ws.send(ClientMessage::Binary(Bytes::from_static(&[0, 255, 128, 1])))
+                .await
                 .unwrap();
-        request
-            .headers_mut()
-            .insert("cookie", HeaderValue::from_static("session=secret"));
-        request.headers_mut().insert(
-            "origin",
-            format!("http://127.0.0.1:{relay_port}").parse().unwrap(),
-        );
-        let (mut ws, _) = connect_async(request).await.unwrap();
-        ws.send(ClientMessage::Binary(Bytes::from_static(&[0, 255, 128, 1])))
-            .await
-            .unwrap();
-        let answer = tokio::time::timeout(Duration::from_secs(3), ws.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            answer,
-            ClientMessage::Binary(Bytes::from_static(&[0, 255, 128, 1]))
-        );
-        let unicode = "echo 'Tiếng Việt: ă â đ ê ô ơ ư 🦀'\r\n";
-        ws.send(ClientMessage::Text(unicode.into())).await.unwrap();
-        let answer = tokio::time::timeout(Duration::from_secs(3), ws.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert_eq!(answer, ClientMessage::Text(unicode.into()));
-        let _ = ws.close(None).await;
+            let answer = tokio::time::timeout(Duration::from_secs(3), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                answer,
+                ClientMessage::Binary(Bytes::from_static(&[0, 255, 128, 1]))
+            );
+            let unicode = "echo 'Tiếng Việt: ă â đ ê ô ơ ư 🦀'\r\n";
+            ws.send(ClientMessage::Text(unicode.into())).await.unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(3), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(answer, ClientMessage::Text(unicode.into()));
+            let _ = ws.close(None).await;
+        }
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 let clear = {

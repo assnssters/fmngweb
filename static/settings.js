@@ -32,7 +32,8 @@
             'settings.privateKey': 'File khóa riêng PEM',
             'settings.saveTransport': 'Lưu cấu hình kết nối',
             'settings.restartRequired': 'Đã lưu. Khởi động lại WinMNG để áp dụng cấu hình HTTP / HTTPS.',
-            'settings.saveFailed': 'Không lưu được tùy chọn.'
+            'settings.saveFailed': 'Không lưu được tùy chọn.',
+            'settings.remoteTimeout': 'Máy chủ chưa xác nhận cài đặt Remote. Hãy thử lại.'
         })
     };
 
@@ -68,7 +69,7 @@
         };
         return {
             backend: 'auto',
-            fps: number(value.fps, remoteDefaults.fps, 1, 60, true),
+            fps: number(value.fps, remoteDefaults.fps, 1, 120, true),
             quality: number(value.quality, remoteDefaults.quality, 10, 100, true),
             scale: number(value.scale, remoteDefaults.scale, 0.1, 1, false),
             allow_input: typeof value.allow_input === 'boolean' ? value.allow_input : remoteDefaults.allow_input
@@ -77,32 +78,46 @@
     function readRemote() {
         try { return normalizeRemote(JSON.parse(read(REMOTE_KEY) || '{}')); } catch (_) { return { ...remoteDefaults }; }
     }
+    let remoteRevision = 0;
     function writeRemote(value) {
+        remoteRevision++;
         const remote = normalizeRemote(value);
         const { backend: _, ...preferences } = remote;
         write(REMOTE_KEY, JSON.stringify(preferences));
         return remote;
     }
-    async function loadRemoteDesktop() {
-        let remote = readRemote();
-        if (typeof window.fetch !== 'function') return remote;
+    async function remoteRequest(options, timeout) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeout);
         try {
-            const response = await window.fetch('/api/rdp/settings', { credentials: 'same-origin' });
-            if (response.ok) remote = writeRemote(await response.json());
-        } catch (_) { /* disconnected relay: keep local safe settings */ }
-        return remote;
+            const response = await window.fetch('/api/rdp/settings', { ...options, credentials: 'same-origin', signal: controller.signal });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || t('settings.saveFailed', 'Could not save preferences.'));
+            return data;
+        } catch (error) {
+            if (controller.signal.aborted) throw new Error(t('settings.remoteTimeout', 'Remote settings were not confirmed in time. Please retry.'));
+            throw error;
+        } finally { clearTimeout(timer); }
+    }
+    async function loadRemoteDesktop() {
+        if (typeof window.fetch !== 'function') return readRemote();
+        const revision = ++remoteRevision;
+        try {
+            const value = await remoteRequest({}, 5000);
+            // A settings refresh may finish after the user has saved a new choice.
+            if (revision === remoteRevision) return writeRemote(value);
+        } catch (_) { /* A slow or disconnected relay can still use cached settings. */ }
+        return readRemote();
     }
     async function saveRemoteDesktop(value) {
         value = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
         const patch = {};
         Object.keys(remoteDefaults).forEach(key => { if (key !== 'backend' && Object.hasOwn(value, key)) patch[key] = value[key]; });
         if (typeof window.fetch !== 'function') return writeRemote({ ...readRemote(), ...patch });
-        const response = await window.fetch('/api/rdp/settings', {
-            method: 'PUT', credentials: 'same-origin',
+        const data = await remoteRequest({
+            method: 'PUT',
             headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch)
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error || t('settings.saveFailed', 'Could not save preferences.'));
+        }, 12000);
         return writeRemote(data);
     }
     async function serverRequest(method, http) {

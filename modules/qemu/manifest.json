@@ -1,10 +1,30 @@
 {
-  "id": "qemu", "name": "QEMU Virtual Machines", "version": "1.0.0",
+  "id": "qemu", "name": "QEMU Virtual Machines", "version": "1.0.1",
   "description": "Run local QEMU virtual machines and control their display in a browser.",
   "runtime": "builtin:qemu",
   "gui": { "kind": "html", "file": "gui.html", "embed_shell": false },
   "config": { "arch": "x86_64", "cpu": "host", "accel": "auto", "ram": 512, "cores": 2, "audio": false, "network": true, "usb": false, "virtio": true, "cache": "writeback", "disk_format": "qcow2" },
-  "ui": { "fields": [], "actions": [
+  "ui": { "fields": [
+    { "key": "arch", "label": "Architecture", "type": "text", "description": "x86_64, aarch64, ppc or ppc64." },
+    { "key": "machine", "label": "Machine", "type": "text", "description": "Leave empty for the architecture default; use Detect QEMU for available machines." },
+    { "key": "cpu", "label": "CPU", "type": "text", "description": "host uses native acceleration, or max under software emulation (PowerPC: G4 / power8)." },
+    { "key": "cpu_features", "label": "CPU features", "type": "text", "description": "Optional comma-separated QEMU CPU features, for example +sse4.2,-avx." },
+    { "key": "accel", "label": "Acceleration", "type": "text", "description": "auto, tcg, kvm, hvf, whpx, hax or mshv; hardware acceleration requires host support." },
+    { "key": "ram", "label": "RAM (MiB)", "type": "number", "description": "64 to 1048576 MiB." },
+    { "key": "cores", "label": "CPU cores", "type": "number", "description": "1 to 256 CPU cores." },
+    { "key": "vga", "label": "Graphics", "type": "text", "description": "Leave empty for the architecture default; common choices: std, virtio, virtio-gpu-pci, virgl, none." },
+    { "key": "audio", "label": "Audio on host", "type": "toggle" },
+    { "key": "network", "label": "User network", "type": "toggle" },
+    { "key": "usb", "label": "USB tablet", "type": "toggle" },
+    { "key": "virtio", "label": "Virtio disk / network", "type": "toggle" },
+    { "key": "disk", "label": "Disk image", "type": "file", "description": "Existing native path on the server, or a path inside this module." },
+    { "key": "disk_format", "label": "Disk format", "type": "text", "description": "qcow2 or raw." },
+    { "key": "cache", "label": "Disk cache", "type": "text", "description": "writeback, none, writethrough, directsync or unsafe." },
+    { "key": "cdrom", "label": "CD / ISO", "type": "file" },
+    { "key": "kernel", "label": "Kernel", "type": "file" },
+    { "key": "initrd", "label": "Initrd", "type": "file" },
+    { "key": "append", "label": "Kernel arguments", "type": "text", "description": "Used when a kernel is specified, for example console=tty0." }
+  ], "actions": [
     { "id": "detect", "label": "Detect QEMU", "kind": "qemu", "operation": "detect" },
     { "id": "start", "label": "Run virtual machine", "kind": "qemu", "operation": "start" },
     { "id": "stop", "label": "Power off virtual machine", "kind": "qemu", "operation": "stop" }

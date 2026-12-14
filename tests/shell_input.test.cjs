@@ -322,7 +322,7 @@ function sessionClient() {
         location:{ protocol:'http:', host:'localhost', pathname:'/shell' },
         document:{
             getElementById:id => id === 'shell-status' ? status : null,
-            querySelectorAll:() => [createButton]
+            querySelectorAll:selector => selector === '[data-shell-create]' ? [createButton] : []
         },
         window:{
             addEventListener(name, handler) { (events[name] ??= []).push(handler); },
@@ -335,6 +335,328 @@ function sessionClient() {
     client.updateTabMenu = () => {};
     return { client, scheduled, events, status, createButton, sockets };
 }
+
+// Drive the actual socket callbacks and mobile input bridge, with a synchronous
+// xterm resize notification as emitted by xterm.js (also for a remote resize).
+function connectedTab(mobile = false) {
+    const { client, sockets, scheduled } = sessionClient();
+    const sent = [], resizes = [], frames = [], requests = [];
+    const input = new Input(), status = {}, take = {};
+    const doc = client.document;
+    doc.activeElement = doc.body = {};
+    doc.getElementById = id => ({ 'shell-control-state':status, 'shell-take-control':take })[id] || null;
+    doc.documentElement = { style:{ setProperty() {} } };
+    doc.querySelector = () => null;
+    client.window.innerWidth = 800;
+    client.window.innerHeight = 500;
+    client.requestAnimationFrame = fn => { frames.push(fn); return fn; };
+    client.cancelAnimationFrame = fn => {
+        const index = frames.indexOf(fn);
+        if (index >= 0) frames.splice(index, 1);
+    };
+    client.fetch = async (url, options) => {
+        requests.push([options.method, url]);
+        return { ok:true, json:async () => ({}) };
+    };
+    input.readOnly = true;
+    input.focus = () => { doc.activeElement = input; };
+    input.blur = () => { doc.activeElement = doc.body; input.fire('blur'); };
+    const tab = {
+        id:'one', sid:'one', name:'Shell', controlled:null, mobileInputMode:mobile,
+        container:{ clientWidth:780, clientHeight:410, scrollLeft:0, scrollTop:0, classList:classes(),
+            querySelector:() => ({ clientWidth:tab.term.cols * 8, clientHeight:tab.term.rows * 16 }), remove() {} },
+        term:{ cols:80, rows:24, options:{ disableStdin:true }, textarea:{ readOnly:true },
+            buffer:{ active:{ type:'normal', cursorX:0, cursorY:0, baseY:0, viewportY:0 } },
+            modes:{ mouseTrackingMode:'vt200' }, focus() { doc.activeElement = this.textarea; },
+            resize(cols, rows) {
+                resizes.push([cols, rows]); this.cols = cols; this.rows = rows;
+                client.sendTerminalResize(tab, this);
+            }, dispose() {} },
+        fitAddon:{ fit() { if (tab.term.cols !== 90 || tab.term.rows !== 30) tab.term.resize(90, 30); } }
+    };
+    tab.inputBridge = client.createTerminalInputBridge(input, data => client.sendTerminalData(tab, data), { term:tab.term });
+    client.__tab = tab;
+    vm.runInContext('tabs = {one:__tab}; activeTabId = "one"', client);
+    client.connectWS('one');
+    const ws = sockets[0];
+    ws.send = data => sent.push(data);
+    ws.onopen();
+    function packet(state) {
+        const data = state ? 'WMC1' + JSON.stringify(state) : 'WMS1';
+        client.__bytes = Buffer.from(data);
+        ws.onmessage({ data:vm.runInContext('Uint8Array.from(__bytes).buffer', client) });
+        assert.equal(ws.readyState, 1, 'handshake processed without closing socket');
+    }
+    const render = () => { while (frames.length) frames.shift()(); };
+    return { client, tab, input, ws, packet, render, doc, status, take, requests, resizes, scheduled, sent };
+}
+
+const shared = { shared_input:true, participants:2, controlled:false, cols:100, rows:40 };
+const owner = { ...shared, controlled:true, controller_key:'owner+key' };
+
+test('only the grid owner answers ConPTY and other xterm queries, even when ownership moves', async () => {
+    const xterm = { self:{}, setTimeout, clearTimeout, performance, console };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../static/vendor/xterm.min.js'), 'utf8'), xterm);
+    function terminal(controlled) {
+        const term = new xterm.self.Terminal();
+        // The parser and paste pipeline run without a renderer. Paste clears
+        // the browser helper after emitting the user input event.
+        term._core.textarea = { value:'' };
+        const sent = [];
+        const tab = { term, controlled, sharedInput:true, ws:{ readyState:1, send:data => sent.push(data) } };
+        sandbox.setupTerminalData(tab);
+        return { tab, sent, write:data => new Promise(resolve => term.write(data, resolve)) };
+    }
+    const first = terminal(true), second = terminal(false);
+    try {
+        const queries = '\x1b[6n\x1b[?6n\x1b[5n\x1b[c\x1b[>c\x1b[?1$p\x1bP$qm\x1b\\';
+        await Promise.all([first.write(queries), second.write(queries)]);
+        assert.equal(first.sent[0], '\x1b[1;1R');
+        assert.equal(first.sent.length, 7);
+        assert.deepEqual(second.sent, []);
+        second.tab.term.paste('Tiếng Việt 🎉');
+        second.tab.term.paste('\x1b[1;1R');
+        assert.deepEqual(second.sent, ['Tiếng Việt 🎉', '\x1b[1;1R'], 'pasted data is never mistaken for a reply');
+        first.tab.controlled = false;
+        second.tab.controlled = true;
+        await Promise.all([first.write('\x1b[6n'), second.write('\x1b[6n')]);
+        assert.equal(first.sent.length, 7);
+        assert.deepEqual(second.sent.slice(2), ['\x1b[1;1R']);
+    } finally {
+        first.tab.term.dispose();
+        second.tab.term.dispose();
+    }
+});
+
+test('shared desktop accepts text, paste and binary mouse while only the grid owner sends resizes', () => {
+    const { client, tab, input, packet, render, doc, status, take, resizes, sent } = connectedTab();
+    assert.deepEqual(sent, [], 'no speculative resize on open');
+    assert.equal(client.sendTerminalData(tab, 'early'), false);
+    packet(shared);
+    packet();
+    assert.equal(doc.activeElement, tab.term.textarea);
+    assert.equal(input.readOnly, false);
+    assert.equal(tab.term.textarea.readOnly, false);
+    assert.equal(tab.term.options.disableStdin, false);
+    assert.match(status.textContent, /Shared input.*2 connected/);
+    assert.equal(take.textContent, 'Fit to this device');
+    assert.equal(take.hidden, false);
+    client.refreshMobileViewport();
+    render();
+    assert.deepEqual(resizes, [[100, 40]]);
+    assert.deepEqual(sent, [], 'remote resize must never echo back to the PTY');
+    client.sendTerminalData(tab, 'Việt 🎉\r');
+    client.sendTerminalMouse(tab, { x:200, y:10 }, 0);
+    assert.equal(sent.shift(), 'Việt 🎉\r');
+    assert.deepEqual([...sent.shift()], [27, 91, 77, 32, 232, 42]);
+    client.takeTerminalControl();
+    assert.deepEqual(sent.splice(0), ['\x02control:take']);
+    packet(owner);
+    render();
+    assert.deepEqual(sent.splice(0), ['\x0190;30']);
+    assert.equal(take.hidden, true);
+    packet({ ...owner, cols:90, rows:30, participants:3 });
+    render();
+    assert.match(status.textContent, /3 connected/);
+    packet(shared);
+    assert.equal(tab.controllerKey, '');
+    assert.equal(client.sendTerminalData(tab, 'still typing'), true);
+    assert.deepEqual(sent, ['still typing']);
+});
+
+test('shared mobile composition and focus survive joins, grid changes, takeover and release', () => {
+    const { client, tab, input, doc, packet, render, resizes, sent, scheduled } = connectedTab(true);
+    packet(shared);
+    assert.equal(doc.activeElement, doc.body, 'no automatic soft keyboard');
+    client.toggleKeyboard();
+    assert.equal(doc.activeElement, input);
+    assert.equal(tab.term.textarea.readOnly, true, 'only the mobile proxy is editable');
+    input.fire('compositionstart');
+    change(input, 'tie', 'insertCompositionText', { isComposing:true });
+    change(input, 'tiế', 'insertCompositionText', { isComposing:true });
+    packet({ ...shared, participants:3 });
+    assert.deepEqual(resizes, [[100, 40]], 'joining does not resize an unchanged grid');
+    packet({ ...shared, cols:110, rows:35 });
+    packet(owner);
+    render();
+    packet({ ...shared, available:true });
+    assert.equal(input.value, 'tiế');
+    assert.equal(doc.activeElement, input);
+    assert.deepEqual(sent, ['tie', '\x0190;30']);
+    change(input, 'tiếng', 'insertCompositionText', { isComposing:true });
+    input.fire('compositionend');
+    for (const fn of scheduled.values()) fn();
+    client.sendMobileKey('left');
+    change(input, '🎉', 'insertFromPaste');
+    input.fire('beforeinput', { inputType:'insertLineBreak' });
+    assert.deepEqual(sent.slice(2), ['\x7fếng', '\x1b[D', '🎉', '\r']);
+});
+
+test('a gap on the live socket leaves mouse and alternate-screen modes before replay, preserving scrollback', async () => {
+    const { tab, packet, ws, sent } = connectedTab();
+    const xterm = { self:{}, setTimeout, clearTimeout, performance, console };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../static/vendor/xterm.min.js'), 'utf8'), xterm);
+    const term = new xterm.self.Terminal({ cols:100, rows:40 });
+    tab.term = term;
+    const drain = () => new Promise(resolve => term.write('', resolve));
+    try {
+        packet({ ...shared, output_start:100 });
+        packet();
+        const initial = 'keep this line\r\n\x1b[?1049;1003;1006;2004;1h';
+        ws.onmessage({ data:initial });
+        await drain();
+        assert.equal(term.buffer.active.type, 'alternate');
+        assert.equal(term.modes.mouseTrackingMode, 'any');
+        assert.equal(tab.outputOffset, 100 + Buffer.byteLength(initial));
+        packet({ ...shared, output_start:90000 });
+        ws.onmessage({ data:'Việt 🎉' });
+        await drain();
+        assert.equal(term.buffer.active.type, 'normal');
+        assert.equal(term.modes.mouseTrackingMode, 'none');
+        assert.equal(term.modes.bracketedPasteMode, false);
+        assert.equal(term.modes.applicationCursorKeysMode, false);
+        const buffer = term.buffer.active;
+        const lines = Array.from({length:buffer.length}, (_, i) => buffer.getLine(i).translateToString(true));
+        assert.match(lines.join('\n'), /keep this line[\s\S]*Some output expired[\s\S]*Việt 🎉/);
+        assert.deepEqual(sent, [initial, 'Việt 🎉'].map(data => '\x02ack:' + Buffer.byteLength(data)));
+        assert.equal(tab.outputOffset, 90000 + Buffer.byteLength('Việt 🎉'));
+    } finally { term.dispose(); }
+});
+
+test('a smaller participant screen follows the cursor locally unless holding or reading history', () => {
+    const { client, tab, packet, render, sent } = connectedTab(true);
+    const { container, term } = tab;
+    container.clientWidth = 300;
+    container.clientHeight = 240;
+    packet(shared);
+    Object.assign(term.buffer.active, { cursorX:99, cursorY:39 });
+    render();
+    assert.equal(container.scrollLeft, 500);
+    assert.equal(container.scrollTop, 400);
+    Object.assign(term.buffer.active, { cursorX:1, cursorY:2 });
+    tab.scrollLocked = true;
+    client.followSharedCursor(tab);
+    render();
+    assert.equal(container.scrollTop, 400);
+    tab.scrollLocked = false;
+    term.buffer.active.baseY = 12;
+    client.followSharedCursor(tab);
+    render();
+    assert.equal(container.scrollTop, 400);
+    term.buffer.active.viewportY = 12;
+    client.followSharedCursor(tab);
+    render();
+    assert.equal(container.scrollLeft, 8);
+    assert.equal(container.scrollTop, 32);
+    assert.deepEqual(sent, []);
+    packet(owner);
+    render();
+    assert.equal(container.scrollLeft, 0);
+    assert.equal(container.scrollTop, 0);
+});
+
+test('legacy WMC1 keeps exclusive input and WMS1-only connections still fit locally', () => {
+    const { client, tab, packet, render, status, take, sent } = connectedTab();
+    packet({ controlled:false, cols:110, rows:32 });
+    packet();
+    assert.match(status.textContent, /Read only/);
+    assert.equal(take.textContent, 'Take control');
+    assert.equal(client.sendTerminalData(tab, 'blocked'), false);
+    assert.equal(client.sendTerminalBinary(tab, 'blocked'), false);
+    assert.equal(tab.term.options.disableStdin, true);
+    packet({ controlled:true, controller_key:'old' });
+    render();
+    client.sendTerminalData(tab, 'ok');
+    packet({ controlled:false, available:true });
+    assert.equal(client.sendTerminalData(tab, 'blocked'), false);
+    assert.equal(tab.inputBridge.input.readOnly, true);
+    assert.equal(tab.term.textarea.readOnly, true);
+    assert.deepEqual(sent, ['\x0190;30', 'ok']);
+    const legacy = connectedTab();
+    legacy.packet();
+    legacy.render();
+    assert.equal(legacy.client.sendTerminalData(legacy.tab, 'older'), true);
+    assert.deepEqual(legacy.sent, ['\x0190;30', 'older']);
+});
+
+test('leaving a shared tab or reconnecting view is local, including for its grid owner', async () => {
+    for (const state of [shared, owner, { ...owner, participants:undefined }, null]) {
+        const { client, ws, packet, requests, scheduled } = connectedTab();
+        if (state) packet(state);
+        else { packet(owner); ws.close(); }
+        await client.closeTab('one');
+        assert.deepEqual(requests, []);
+        assert.equal(client.activeTerminal(), null);
+        assert.equal(ws.readyState, 3);
+        assert.equal(scheduled.size, 0);
+    }
+});
+
+test('ordinary close checks that the owner is still alone when the request reaches the server', async () => {
+    const { client, packet, requests } = connectedTab();
+    packet({ ...owner, participants:1 });
+    await client.closeTab('one');
+    assert.deepEqual(requests, [['DELETE', '/api/shell/sessions/one?controller_key=owner%2Bkey&if_alone=true']]);
+    assert.equal(client.activeTerminal(), null);
+});
+
+test('a closed PTY keeps its final screen and stops reconnecting, a network loss retries', async () => {
+    for (const sessions of [[], [{ id:'one' }], null]) {
+        const { client, packet, ws, tab, status, input } = connectedTab();
+        packet(shared);
+        client.fetch = async url => {
+            assert.equal(url, '/api/shell/sessions');
+            if (!sessions) throw new Error('offline');
+            return { ok:true, json:async () => sessions };
+        };
+        ws.close();
+        await tab.reconnectTimer();
+        assert.equal(input.readOnly, true);
+        assert.equal(client.activeTerminal(), tab);
+        if (sessions?.length === 0) {
+            assert.equal(status.textContent, 'Session ended');
+            client.connectWS('one');
+            assert.equal(tab.ws, ws, 'no new socket for an ended session');
+            await client.closeTab('one');
+            assert.equal(client.activeTerminal(), null);
+        } else {
+            assert.notEqual(tab.ws, ws);
+            assert.match(status.textContent, /Connecting/);
+        }
+    }
+});
+
+test('leaving while waiting for a reconnect lookup cannot revive the tab', async () => {
+    const { client, packet, ws, tab } = connectedTab();
+    packet(owner);
+    let finish;
+    client.fetch = () => new Promise(resolve => { finish = resolve; });
+    ws.close();
+    const reconnect = tab.reconnectTimer();
+    await client.closeTab('one');
+    finish({ ok:true, json:async () => [{ id:'one' }] });
+    await reconnect;
+    assert.equal(tab.ws, ws);
+    assert.equal(client.activeTerminal(), null);
+});
+
+test('ending a shared session for everyone needs the current owner and explicit confirmation', async () => {
+    const { client, packet, requests } = connectedTab();
+    let confirms = 0;
+    client.window.confirm = message => {
+        assert.match(message, /2 connected\nEnd this session for everyone/);
+        return ++confirms === 2;
+    };
+    packet(shared);
+    await client.closeTab('one', null, true);
+    assert.equal(confirms, 0);
+    packet(owner);
+    await client.closeTab('one', null, true);
+    assert.deepEqual(requests, [], 'cancel keeps the view and process alive');
+    await client.closeTab('one', null, true);
+    assert.deepEqual(requests, [['DELETE', '/api/shell/sessions/one?controller_key=owner%2Bkey']]);
+    assert.equal(client.activeTerminal(), null);
+});
 
 test('rapid new-tab taps create one session and restore controls after success', async () => {
     const { client, scheduled, status, createButton } = sessionClient();

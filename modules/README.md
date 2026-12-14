@@ -2,8 +2,11 @@
 
 The Store accepts an HTTP or HTTPS repository URL in its search field. A Cloudflare
 Worker, static web host, raw JSON URL, or local HTTP server can publish the same
-format. A directory URL resolves index.json; a GitHub repository root resolves
-its default branch index.json, and GitHub blob URLs resolve to raw JSON. Hosting
+format. A directory URL tries index.json, then manifest.json, then
+modules/index.json when the earlier files return HTTP 404 or 410. Invalid
+catalogs remain errors. A GitHub repository root uses its default branch;
+GitHub tree URLs select a module directory, and blob URLs resolve to raw JSON.
+For branch names containing slashes, use a raw JSON URL. Hosting
 does not need a special API or CORS headers: WinMNG fetches repositories after
 login. Repository URLs cannot contain embedded credentials.
 
@@ -32,10 +35,31 @@ direct module manifest URL can be installed without a catalog. Semantic versions
 sort newest first; custom labels sort lexically after semantic versions.
 Repositories are limited to 2 MiB, 64 modules and 32 versions per module.
 
-Installed modules appear in the drawer's dynamic section. Built-in tabs stay
-separate; drag dynamic tabs to reorder them. The Store offers install, update,
-uninstall, local JSON/ZIP upload, and a version selector. Updates require the
-installed version to still match the version shown in the Store. An accidental
+A directory with only manifest.json can be installed directly. JSON packages
+also fetch their declared entry and GUI file (gui.html by default for an HTML
+GUI), relative to the manifest URL. An optional files array lists other required
+relative file paths, such as CSS or images. At most 64 distinct companion files
+and 128 MiB including the manifest are allowed. Paths must stay inside the module
+directory; missing files cancel installation without replacing an existing module.
+The entry file receives executable permission on Unix. ZIP packages retain their
+packaged modes and can include additional assets without a files list. A JSON
+release sha256 checks the manifest bytes only; use a ZIP and its hash to verify
+all package files together. Companion URLs percent-encode literal filenames.
+
+This source tree publishes modules/index.json for QEMU only. Serve the repository
+root, modules/, or modules/qemu/ over HTTP and paste that URL into the Store.
+No example module is listed or automatically installed. The source catalog
+version must be updated alongside the QEMU manifest when publishing a new version.
+
+Installed modules appear in the drawer's dynamic section; each opens its own
+workspace with the module name in the navbar and page title. HTML modules start
+on their full-width Interface tab. Configuration, Files, Output and Update ZIP
+remain available separately, and switching these views keeps the GUI loaded.
+Modules without HTML start on their manifest fields and actions. **Add tabs**
+opens the Store to download more modules. Built-in tabs stay separate; drag
+dynamic tabs to reorder them. The Store offers install, update, uninstall, local
+JSON/ZIP upload, and a version selector. Updates require the installed version
+to still match the version shown in the Store. An accidental
 downgrade or same-version replacement is refused. Explicitly allowing a downgrade
 permits an older version while preserving data. Store installs record their
 originating catalog in .store.json; another source cannot update that installed
@@ -83,8 +107,9 @@ stream through temporary files. The web text editor accepts files up to 8 MiB;
 larger files can be uploaded/downloaded. Modules share the server user's OS
 permissions; API path confinement is not an OS sandbox. Install trusted packages.
 
-For a local repository check, put an index.json and referenced packages in a
-temporary directory and run python3 -m http.server 8000 --bind 127.0.0.1 there.
+For a local repository check, put an index.json and referenced packages, or a
+manifest.json and its companion files, in a temporary directory and run
+python3 -m http.server 8000 --bind 127.0.0.1 there.
 Enter http://127.0.0.1:8000/ in the Store. The integration command
 node tests/modules_store_smoke.cjs ./target/release/winmng creates this fixture
 without writing user data.

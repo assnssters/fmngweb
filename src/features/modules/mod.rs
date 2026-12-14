@@ -27,9 +27,11 @@ async fn detail(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<axum::response::Html<String>, crate::ApiError> {
+    let manifest = state.modules.manifest(&id).await?;
+    let name = manifest["name"].as_str().unwrap_or(&id);
     crate::render(
         &state,
         "app_module_detail.html",
-        minijinja::context! { module_id => id },
+        minijinja::context! { module_id => id, module_name => name },
     )
 }

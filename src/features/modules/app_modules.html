@@ -4,6 +4,8 @@
 <script>
 window.WinMNGSettings?.registerTranslations({vi:{
   'Module Store':'Kho module','Browse modules':'Khám phá module','Repository':'Kho nguồn',
+  'Add tabs':'Thêm tab','Open tab →':'Mở tab →',
+  'Install a module to add its own tab beside Terminal and Remote Desktop.':'Tải và cài module để thêm tab riêng như Terminal và Remote Desktop.',
   'Remove repository':'Bỏ kho nguồn','Fetch repository':'Tải danh sách',
   'Search modules or paste a repository URL':'Tìm module hoặc dán URL kho nguồn',
   'No repositories yet. Paste a repository URL to browse modules.':'Chưa có kho nguồn. Dán URL kho nguồn để xem module.',
@@ -35,6 +37,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
 .module-import,.module-toolbar,.module-tabs{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.module-tabs{margin-top:12px;border-bottom:1px solid var(--card-border);padding-bottom:10px}.module-tabs [aria-selected=true]{background:var(--primary-color,#3478f6);color:#fff}.module-toolbar{margin-bottom:12px}.module-search{flex:1;min-width:140px;box-sizing:border-box;padding:8px 10px;background:var(--bg-color);color:var(--text-color);border:1px solid var(--card-border);border-radius:6px}.module-list{display:grid;gap:8px;margin-top:12px}.module-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px;border:1px solid var(--card-border);border-radius:8px;background:var(--card-bg);text-decoration:none;color:inherit}.module-card:hover{background:var(--nav-hover-bg)}.module-card>div{min-width:0;overflow-wrap:anywhere}.module-muted{font-size:12px;color:var(--text-secondary,#888)}.module-running{color:#198754}.module-status{min-height:1.5em;overflow-wrap:anywhere;margin-top:10px}.module-status[data-error=true]{color:#d9534f}.module-progress{width:100%;max-width:420px;margin-top:10px}.module-tabs button:focus-visible,.module-card:focus-visible{outline:2px solid var(--primary-color,#3478f6);outline-offset:3px}[hidden]{display:none!important}
 .module-store-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr))}.module-store-card{display:flex;flex-direction:column;align-items:stretch;gap:12px}.module-store-card h3{margin:0;font-size:17px}.module-store-card p{margin:5px 0 0;overflow-wrap:anywhere}.module-store-actions{display:flex;flex-wrap:wrap;gap:7px;align-items:center;margin-top:auto}.module-store-actions .theme-btn{width:auto;text-decoration:none}.module-store-actions select{max-width:100%;min-width:80px}.module-store-repos select{min-width:160px;max-width:100%}.module-uninstall{background:#b42318!important;color:#fff!important}@media(max-width:520px){.module-store-repos select{flex:1;width:100%}.module-store-actions .theme-btn{padding:8px}}</style>
 <h2 style="margin:0"><i class="fas fa-puzzle-piece"></i> <span data-i18n="Module Store">Module Store</span></h2>
+<p data-i18n="Install a module to add its own tab beside Terminal and Remote Desktop.">Install a module to add its own tab beside Terminal and Remote Desktop.</p>
 <p class="module-muted" data-i18n="Module installation runs code on this machine. Install from a trusted repository.">Module installation runs code on this machine. Install from a trusted repository.</p>
 <div class="module-tabs" role="tablist" aria-label="Module Store" data-i18n-aria-label="Module Store">
   <button class="theme-btn" id="modules-tab-store" type="button" role="tab" aria-controls="modules-panel-store" aria-selected="true" data-i18n="Browse modules">Browse modules</button>
@@ -146,7 +149,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
       install.addEventListener('click',() => storeOperation(async () => { await storeAPI('/api/modules/store/install',{url:catalog.source,id:String(item.id),version:versions.value,expected_version:installed ? String(item.installed_version) : null},600000); return text('Installed successfully'); }));
       actions.append(versions,install);
       if (installed) {
-        const open = document.createElement('a'); open.className = 'theme-btn'; open.href = '/app_modules/' + encodeURIComponent(String(item.id)); open.textContent = text('Open →');
+        const open = document.createElement('a'); open.className = 'theme-btn'; open.href = '/app_modules/' + encodeURIComponent(String(item.id)); open.textContent = text('Open tab →');
         const uninstall = document.createElement('button'); uninstall.type = 'button'; uninstall.className = 'theme-btn module-uninstall'; uninstall.textContent = text('Uninstall'); uninstall.dataset.storeAction = 'uninstall'; uninstall.disabled = storeBusy;
         uninstall.addEventListener('click',() => { if (confirm(text('Uninstall this module and its files?'))) return storeOperation(async () => { await storeAPI('/api/modules/delete',{id:String(item.id)}); return text('Uninstalled successfully'); }); });
         actions.append(open,uninstall);
@@ -206,7 +209,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
       const meta = document.createElement('div'); meta.className = 'module-muted'; meta.textContent = `${String(item.id || '')} · ${String(item.version || '')}`;
       const status = document.createElement('div'); status.className = 'module-muted' + (item.running ? ' module-running' : ''); status.textContent = text(item.running ? 'Running' : 'Stopped');
       info.append(title, meta, status);
-      const open = document.createElement('span'); open.className = 'module-muted'; open.textContent = text('Open →');
+      const open = document.createElement('span'); open.className = 'module-muted'; open.textContent = text('Open tab →');
       card.append(info, open); fragment.append(card);
     }
     if (!visible.length) { const empty = document.createElement('div'); empty.className = 'module-muted'; empty.textContent = text(items.length ? 'No matching modules' : 'No modules installed'); fragment.append(empty); }

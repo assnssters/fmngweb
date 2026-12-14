@@ -1,5 +1,5 @@
 //! Native persistent terminals. No Python interpreter or per-WebSocket shell process.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 use crate::common::process::COMMAND_OUTPUT_BYTES;
 #[cfg(windows)]
 use crate::common::process::default_shell;
@@ -9,9 +9,10 @@ use crate::common::windows_job;
 use crate::{ApiError, AppState};
 use axum::{
     Json, Router,
+    body::Bytes,
     extract::{
         Path as AxumPath, Query, State, WebSocketUpgrade,
-        ws::{Message, WebSocket},
+        ws::{Message, Utf8Bytes, WebSocket},
     },
     http::StatusCode,
     response::Response,
@@ -24,7 +25,7 @@ use portable_pty::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     ffi::OsString,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -34,20 +35,22 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot, watch};
 
 const SCROLLBACK_BYTES: usize = 80_000;
 const MAX_SESSIONS: usize = 32;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
+const INPUT_QUEUE_SIZE: usize = 16;
 const OUTPUT_WINDOW_BYTES: usize = 64 * 1024;
 const OUTPUT_QUEUE_WINDOW: usize = 16;
 const OUTPUT_ACK_HELLO: &[u8] = b"WMS1";
-const MAX_SESSION_CONNECTIONS: usize = 8;
+const MAX_SHELL_CONNECTIONS: usize = 128;
 
 #[derive(Default)]
 struct TerminalControl {
     owner: Option<String>,
-    connections: HashSet<String>,
+    // Join order determines who inherits resize/delete on disconnect.
+    connections: Vec<String>,
     cols: u16,
     rows: u16,
 }
@@ -58,7 +61,7 @@ impl TerminalControl {
         } else {
             Err(error(
                 StatusCode::CONFLICT,
-                "Terminal is read-only; take control first",
+                "Take control to resize or close this terminal",
             ))
         }
     }
@@ -68,13 +71,14 @@ impl TerminalControl {
 struct TerminalConnection {
     session: Arc<Session>,
     key: String,
+    _permit: OwnedSemaphorePermit,
 }
 impl Drop for TerminalConnection {
     fn drop(&mut self) {
         let mut control = lock(&self.session.control);
-        control.connections.remove(&self.key);
+        control.connections.retain(|key| *key != self.key);
         if control.owner.as_deref() == Some(self.key.as_str()) {
-            control.owner = None;
+            control.owner = control.connections.first().cloned();
         }
         self.session
             .control_changed
@@ -178,6 +182,15 @@ fn spawn_terminal_shell(
         {
             command.arg("-i");
             command.env("SHELL", &shell);
+            // A Linux service can start without a locale. In that case Bash
+            // readline otherwise treats UTF-8 bytes as meta-key sequences.
+            #[cfg(target_os = "linux")]
+            if ["LC_ALL", "LC_CTYPE", "LANG"]
+                .iter()
+                .all(|key| std::env::var_os(key).is_none_or(|value| value.is_empty()))
+            {
+                command.env("LC_CTYPE", "C.UTF-8");
+            }
         }
         command.cwd(root);
         command.env("TERM", "xterm-256color");
@@ -227,6 +240,21 @@ fn enable_utf8_erase(master: &dyn MasterPty) -> Result<(), ApiError> {
 struct Output {
     history: String,
     polling: String,
+    total_bytes: u64,
+    sequence: u64,
+    read_through: u64,
+}
+impl Output {
+    fn replay(&self, from: Option<u64>) -> (u64, String) {
+        let oldest = self.total_bytes - self.history.len() as u64;
+        if let Some(offset) = from
+            && (oldest..=self.total_bytes).contains(&offset)
+            && let Some(text) = self.history.get((offset - oldest) as usize..)
+        {
+            return (offset, text.to_owned());
+        }
+        (oldest, self.history.clone())
+    }
 }
 fn append_bounded(buffer: &mut String, data: &str, capacity: usize) {
     buffer.push_str(data);
@@ -280,19 +308,24 @@ impl Utf8Decoder {
     }
 }
 
+enum TerminalInput {
+    Write(Bytes, Option<oneshot::Sender<std::io::Result<()>>>),
+    Stop,
+}
+
 struct Session {
     id: String,
     kind: String,
     name: String,
     master: Mutex<Box<dyn MasterPty + Send>>,
-    writer: Mutex<Box<dyn Write + Send>>,
+    input_tx: mpsc::Sender<TerminalInput>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     alive: AtomicBool,
     child_exited: AtomicBool,
     polling: bool,
     output: Mutex<Output>,
     output_progress: Condvar,
-    updates: broadcast::Sender<Arc<str>>,
+    updates: broadcast::Sender<Utf8Bytes>,
     exited: watch::Sender<bool>,
     control: Mutex<TerminalControl>,
     control_changed: watch::Sender<u64>,
@@ -302,19 +335,16 @@ struct Session {
     job: windows_job::Job,
 }
 impl Session {
-    fn connect(self: &Arc<Self>) -> Result<TerminalConnection, ApiError> {
+    fn connect(
+        self: &Arc<Self>,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<TerminalConnection, ApiError> {
         let mut control = lock(&self.control);
         if !self.alive.load(Ordering::Acquire) {
             return Err(error(StatusCode::GONE, "Shell session has exited"));
         }
-        if control.connections.len() >= MAX_SESSION_CONNECTIONS {
-            return Err(error(
-                StatusCode::TOO_MANY_REQUESTS,
-                "Maximum of 8 terminal viewers reached",
-            ));
-        }
         let key = crate::random_id();
-        control.connections.insert(key.clone());
+        control.connections.push(key.clone());
         if control.owner.is_none() {
             control.owner = Some(key.clone());
         }
@@ -323,15 +353,18 @@ impl Session {
         Ok(TerminalConnection {
             session: self.clone(),
             key,
+            _permit: permit,
         })
     }
-    fn control_packet(&self, key: &str) -> Vec<u8> {
+    fn control_packet(&self, key: &str, output_start: Option<u64>) -> Vec<u8> {
         let control = lock(&self.control);
         let controlled = control.owner.as_deref() == Some(key);
         let mut packet = b"WMC1".to_vec();
         packet.extend_from_slice(
             json!({
                 "controlled":controlled, "available":control.owner.is_none(),
+                "shared_input":true, "participants":control.connections.len(),
+                "output_start":output_start,
                 "cols":control.cols, "rows":control.rows,
                 "controller_key":if controlled { Some(key) } else { None }
             })
@@ -342,7 +375,7 @@ impl Session {
     }
     fn change_control(&self, key: &str, take: bool) {
         let mut control = lock(&self.control);
-        if !control.connections.contains(key) {
+        if !control.connections.iter().any(|connected| connected == key) {
             return;
         }
         if take {
@@ -352,13 +385,6 @@ impl Session {
         }
         self.control_changed
             .send_modify(|version| *version = version.wrapping_add(1));
-    }
-    fn controlled_input(&self, key: &str, bytes: &[u8]) -> Result<(), ApiError> {
-        // Serialize ownership changes with writes, so queued input from the
-        // previous controller cannot arrive after a takeover.
-        let control = lock(&self.control);
-        control.require_owner(key)?;
-        self.input(bytes)
     }
     fn controlled_resize(&self, key: &str, size: &str) -> Result<(), ApiError> {
         let mut control = lock(&self.control);
@@ -382,20 +408,37 @@ impl Session {
         }
         let mut output = lock(&self.output);
         append_bounded(&mut output.history, text, SCROLLBACK_BYTES);
+        output.total_bytes += text.len() as u64;
+        output.sequence += 1;
         if self.polling {
             append_bounded(&mut output.polling, text, SCROLLBACK_BYTES);
         }
         // Subscribers are registered under the same mutex as replay generation.
-        let _ = self.updates.send(Arc::from(text));
+        let _ = self.updates.send(text.into());
+    }
+    fn subscribe_output(
+        &self,
+        from: Option<u64>,
+    ) -> (broadcast::Receiver<Utf8Bytes>, u64, (u64, String)) {
+        // Taking the replay and joining the live stream are one operation,
+        // including when a slow viewer has fallen out of the broadcast ring.
+        let mut output = lock(&self.output);
+        output.read_through = output.sequence;
+        self.output_progress.notify_one();
+        (
+            self.updates.subscribe(),
+            output.sequence,
+            output.replay(from),
+        )
     }
     fn wait_for_output_capacity(&self) {
         let started = Instant::now();
         let mut output = lock(&self.output);
-        // Pause the PTY reader instead of letting a fast command repeatedly
-        // overrun the broadcast ring and reconnect a slow terminal renderer.
-        // A dead subscriber cannot stall the persistent session indefinitely.
+        // Backpressure follows the fastest reader. The broadcast ring is
+        // bounded separately, so a stalled peer cannot freeze a shared PTY.
         while self.alive.load(Ordering::Acquire)
-            && self.updates.len() >= OUTPUT_QUEUE_WINDOW
+            && output.sequence - output.read_through >= OUTPUT_QUEUE_WINDOW as u64
+            && self.updates.receiver_count() > 0
             && started.elapsed() < Duration::from_secs(5)
         {
             let result = self
@@ -421,22 +464,30 @@ impl Session {
                 let _ = lock(&self.killer).kill();
             }
         }
-        let _ = self.exited.send(true);
+        // Preserve exit even if the last socket is still upgrading.
+        self.exited.send_replace(true);
+        // Wake an idle writer. A full queue already wakes it to check exited.
+        let _ = self.input_tx.try_send(TerminalInput::Stop);
         self.output_progress.notify_all();
     }
-    fn input(&self, bytes: &[u8]) -> Result<(), ApiError> {
-        if !self.alive.load(Ordering::Acquire) {
-            return Err(error(StatusCode::GONE, "Shell session has exited"));
-        }
-        if bytes.len() > MAX_INPUT_BYTES {
+    async fn input(&self, bytes: impl AsRef<[u8]>) -> Result<(), ApiError> {
+        if bytes.as_ref().len() > MAX_INPUT_BYTES {
             return Err(error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "Terminal input exceeds 64 KiB",
             ));
         }
-        let mut writer = lock(&self.writer);
-        writer.write_all(bytes)?;
-        writer.flush()?;
+        // Polling clients expect HTTP success only after the write completes.
+        let (done, result) = oneshot::channel();
+        let closed = || error(StatusCode::GONE, "Shell session has exited");
+        self.input_tx
+            .send(TerminalInput::Write(
+                Bytes::copy_from_slice(bytes.as_ref()),
+                Some(done),
+            ))
+            .await
+            .map_err(|_| closed())?;
+        result.await.map_err(|_| closed())??;
         Ok(())
     }
     fn resize(&self, text: &str) -> Result<(), ApiError> {
@@ -470,12 +521,14 @@ impl Drop for Session {
 pub struct ShellState {
     root: PathBuf,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    connections: Arc<Semaphore>,
 }
 impl ShellState {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
             sessions: Mutex::new(HashMap::new()),
+            connections: Arc::new(Semaphore::new(MAX_SHELL_CONNECTIONS)),
         }
     }
     fn create(&self, id: String, kind: String, polling: bool) -> Result<Arc<Session>, ApiError> {
@@ -513,7 +566,7 @@ impl ShellState {
             .master
             .try_clone_reader()
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        let writer = pty
+        let mut writer = pty
             .master
             .take_writer()
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -522,6 +575,7 @@ impl ShellState {
         let pid = child.process_id();
         drop(pty.slave);
         let (updates, _) = broadcast::channel(32);
+        let (input_tx, mut input_rx) = mpsc::channel(INPUT_QUEUE_SIZE);
         let (exited, _) = watch::channel(false);
         let (control_changed, _) = watch::channel(0);
         let short = id.chars().take(4).collect::<String>();
@@ -531,7 +585,7 @@ impl ShellState {
             id: id.clone(),
             kind,
             master: Mutex::new(pty.master),
-            writer: Mutex::new(writer),
+            input_tx,
             killer: Mutex::new(killer),
             alive: AtomicBool::new(true),
             child_exited: AtomicBool::new(false),
@@ -551,6 +605,28 @@ impl ShellState {
             #[cfg(windows)]
             job,
         });
+        // A PTY write can block as long as the foreground program isn't reading.
+        // One FIFO writer per PTY keeps messages intact and leaves both socket
+        // I/O and the server's shared blocking pool available during a paste.
+        let exited = session.exited.subscribe();
+        std::thread::Builder::new()
+            .name("terminal-input".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                while let Some(TerminalInput::Write(bytes, done)) = input_rx.blocking_recv() {
+                    if *exited.borrow() {
+                        break;
+                    }
+                    let result = writer.write_all(&bytes).and_then(|_| writer.flush());
+                    let failed = result.is_err();
+                    if let Some(done) = done {
+                        let _ = done.send(result);
+                    }
+                    if failed {
+                        break;
+                    }
+                }
+            })?;
         let weak = Arc::downgrade(&session);
         std::thread::Builder::new()
             .name("terminal-output".into())
@@ -620,20 +696,25 @@ impl ShellState {
             false
         }
     }
-    fn remove_controlled(&self, id: &str, key: &str) -> Result<(), ApiError> {
+    fn remove_controlled(&self, id: &str, query: &DeleteQuery) -> Result<bool, ApiError> {
         let mut sessions = lock(&self.sessions);
         let session = sessions
             .get(id)
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "Shell session not found"))?;
         let control = lock(&session.control);
         if !control.connections.is_empty() {
-            control.require_owner(key)?;
+            control.require_owner(&query.controller_key)?;
+        }
+        // A join may have raced the last participant count in the browser.
+        // A normal close should then leave only this view, keeping the PTY.
+        if query.if_alone && control.connections.len() > 1 {
+            return Ok(false);
         }
         // Hold ownership until close finishes, then remove the exact session.
         session.close();
         drop(control);
         sessions.remove(id);
-        Ok(())
+        Ok(true)
     }
     pub fn shutdown(&self) {
         for (_, session) in lock(&self.sessions).drain() {
@@ -704,15 +785,17 @@ async fn delete_session(
     AxumPath(sid): AxumPath<String>,
     Query(query): Query<DeleteQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    tokio::task::spawn_blocking(move || state.shell.remove_controlled(&sid, &query.controller_key))
+    let ended = tokio::task::spawn_blocking(move || state.shell.remove_controlled(&sid, &query))
         .await
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))??;
-    Ok(Json(json!({"status":"ok"})))
+    Ok(Json(json!({"status":"ok", "ended":ended})))
 }
 #[derive(Default, Deserialize)]
 struct DeleteQuery {
     #[serde(default)]
     controller_key: String,
+    #[serde(default)]
+    if_alone: bool,
 }
 #[derive(Deserialize)]
 struct ShellQuery {
@@ -722,6 +805,7 @@ struct ShellQuery {
     output_ack: bool,
     #[serde(default)]
     control: bool,
+    output_from: Option<u64>,
 }
 async fn ws_shell(
     State(state): State<AppState>,
@@ -729,22 +813,30 @@ async fn ws_shell(
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let session = state.shell.find(&query.sid)?;
-    if !session.alive.load(Ordering::Acquire) {
-        return Err(error(StatusCode::GONE, "Shell session has exited"));
-    }
     if session.polling {
         return Err(error(
             StatusCode::BAD_REQUEST,
             "Polling terminals use the legacy polling endpoints",
         ));
     }
-    let connection = session.connect()?;
+    let permit = state
+        .shell
+        .connections
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Shell connection limit reached",
+            )
+        })?;
+    let connection = session.connect(permit)?;
     Ok(ws
         .write_buffer_size(0)
         .max_write_buffer_size(128 * 1024)
         .max_message_size(MAX_INPUT_BYTES)
         .max_frame_size(MAX_INPUT_BYTES)
-        .on_upgrade(move |ws| attach(ws, connection, query.output_ack, query.control)))
+        .on_upgrade(move |ws| attach(ws, connection, query)))
 }
 async fn send_before_deadline<S>(sender: &mut S, message: Message, timeout: Duration) -> bool
 where
@@ -761,24 +853,18 @@ where
 {
     send_before_deadline(sender, message, Duration::from_secs(5)).await
 }
-async fn attach(
-    socket: WebSocket,
-    connection: TerminalConnection,
-    output_ack: bool,
-    control_protocol: bool,
-) {
+async fn attach(socket: WebSocket, connection: TerminalConnection, query: ShellQuery) {
+    let output_ack = query.output_ack;
+    let control_protocol = query.control;
     let session = connection.session.clone();
     let mut control_changed = session.control_changed.subscribe();
     let (mut sender, mut receiver) = socket.split();
-    let (mut updates, replay) = {
-        let output = lock(&session.output);
-        (session.updates.subscribe(), output.history.clone())
-    };
+    let (mut updates, mut sequence, (start, replay)) = session.subscribe_output(query.output_from);
     let mut exited = session.exited.subscribe();
     if control_protocol
         && !terminal_send(
             &mut sender,
-            Message::Binary(session.control_packet(&connection.key).into()),
+            Message::Binary(session.control_packet(&connection.key, Some(start)).into()),
         )
         .await
     {
@@ -793,42 +879,86 @@ async fn attach(
     {
         return;
     }
+    let mut next_byte = start + replay.len() as u64;
+    let mut replay_needed = false;
     let mut pending_output = if output_ack { replay.len() } else { 0 };
     let mut pending_since = Instant::now();
     if !replay.is_empty() && !terminal_send(&mut sender, Message::Text(replay.into())).await {
         return;
     }
     let mut session_exited = *exited.borrow();
+    let mut waiting_input = None;
     loop {
+        if replay_needed && pending_output == 0 {
+            // A slow renderer may be the last connection to drain after the
+            // child exits. Its session is no longer available for a reconnect.
+            let (live, at, (offset, text)) = session.subscribe_output(Some(next_byte));
+            updates = live;
+            sequence = at;
+            replay_needed = false;
+            if offset != next_byte {
+                if !control_protocol {
+                    break;
+                }
+                let status = session.control_packet(&connection.key, Some(offset));
+                if !terminal_send(&mut sender, Message::Binary(status.into())).await {
+                    break;
+                }
+            }
+            next_byte = offset + text.len() as u64;
+            if output_ack {
+                pending_output = text.len();
+                pending_since = Instant::now();
+            }
+            if !text.is_empty() && !terminal_send(&mut sender, Message::Text(text.into())).await {
+                break;
+            }
+            continue;
+        }
         if session_exited && updates.is_empty() && pending_output == 0 {
             break;
         }
         tokio::select! {
             changed = control_changed.changed(), if control_protocol => {
-                if changed.is_err() || !terminal_send(&mut sender, Message::Binary(session.control_packet(&connection.key).into())).await { break; }
+                if changed.is_err() || !terminal_send(&mut sender, Message::Binary(session.control_packet(&connection.key, None).into())).await { break; }
             }
             changed = exited.changed(), if !session_exited => {
                 if changed.is_err() || *exited.borrow() {
                     // Drain final output through the same parser window before
                     // closing; a process exit must not bypass flow control.
                     session_exited = true;
+                    waiting_input = None;
                 }
             }
-            update = updates.recv(), if !output_ack || pending_output < OUTPUT_WINDOW_BYTES => match update {
+            update = updates.recv(), if !replay_needed && pending_output < OUTPUT_WINDOW_BYTES => match update {
                 Ok(text) => {
-                    session.output_progress.notify_all();
+                    sequence += 1;
+                    next_byte += text.len() as u64;
+                    {
+                        let mut output = lock(&session.output);
+                        if sequence > output.read_through {
+                            output.read_through = sequence;
+                            session.output_progress.notify_one();
+                        }
+                    }
                     if output_ack {
                         if pending_output == 0 { pending_since = Instant::now(); }
                         pending_output += text.len();
                     }
-                    if !terminal_send(&mut sender, Message::Text(text.to_string().into())).await { break; }
+                    if !terminal_send(&mut sender, Message::Text(text)).await { break; }
                 },
-                // A slow client must reconnect and receive the bounded replay;
-                // silently losing terminal output would corrupt xterm state.
-                Err(_) => break,
+                Err(broadcast::error::RecvError::Lagged(_)) => replay_needed = true,
+                Err(broadcast::error::RecvError::Closed) => break,
             },
             _ = tokio::time::sleep_until((pending_since + Duration::from_secs(10)).into()), if output_ack && pending_output > 0 => break,
-            message = receiver.next() => {
+            // Keep at most one additional message per socket when the PTY
+            // queue is saturated. Continue serving output and exit events.
+            permit = session.input_tx.reserve(), if waiting_input.is_some() => {
+                if let (Ok(permit), Some(input)) = (permit, waiting_input.take()) {
+                    permit.send(input);
+                }
+            }
+            message = receiver.next(), if waiting_input.is_none() => {
                 let bytes = match message {
                     Some(Ok(Message::Text(text))) => {
                         if output_ack && let Some(bytes) = output_ack_message(&text) {
@@ -851,9 +981,9 @@ async fn attach(
                             if tokio::task::spawn_blocking(move || session.controlled_resize(&key, &size)).await.is_err() { break; }
                             continue;
                         }
-                        text.as_bytes().to_vec()
+                        text.into()
                     }
-                    Some(Ok(Message::Binary(bytes))) => bytes.to_vec(),
+                    Some(Ok(Message::Binary(bytes))) => bytes,
                     Some(Ok(Message::Ping(data))) => {
                         if !terminal_send(&mut sender, Message::Pong(data)).await { break; }
                         continue;
@@ -861,12 +991,9 @@ async fn attach(
                     Some(Ok(Message::Pong(_))) => continue,
                     _ => break,
                 };
-                let session = session.clone();
-                let key = connection.key.clone();
-                match tokio::task::spawn_blocking(move || session.controlled_input(&key, &bytes)).await {
-                    Ok(Ok(())) => {},
-                    Ok(Err(ApiError(StatusCode::CONFLICT, _))) => {},
-                    _ => break,
+                if !session_exited && let Err(mpsc::error::TrySendError::Full(input)) =
+                    session.input_tx.try_send(TerminalInput::Write(bytes, None)) {
+                    waiting_input = Some(input);
                 }
             }
         }
@@ -936,9 +1063,7 @@ async fn legacy_write(
     Json(data): Json<LegacyRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let session = state.shell.find(&format!("legacy:{}", data.tab_id))?;
-    tokio::task::spawn_blocking(move || session.input(data.input.as_bytes()))
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))??;
+    session.input(data.input).await?;
     Ok(Json(json!({"status":"ok"})))
 }
 #[derive(Deserialize)]
@@ -1096,6 +1221,24 @@ mod tests {
         assert!(history.ends_with("Việt 🎉"));
     }
     #[test]
+    fn replay_resumes_at_retained_utf8_boundaries_only() {
+        let output = Output {
+            history: "Việt 🎉".to_owned(),
+            total_bytes: 90_000,
+            ..Output::default()
+        };
+        let oldest = output.total_bytes - output.history.len() as u64;
+        let before_emoji = output.total_bytes - 4;
+        assert_eq!(
+            output.replay(Some(before_emoji)),
+            (before_emoji, "🎉".into())
+        );
+        assert_eq!(output.replay(Some(90_000)), (90_000, String::new()));
+        for from in [None, Some(0), Some(89_999), Some(u64::MAX)] {
+            assert_eq!(output.replay(from), (oldest, output.history.clone()));
+        }
+    }
+    #[test]
     fn utf8_decoder_handles_split_and_invalid_sequences() {
         let mut decoder = Utf8Decoder::default();
         assert_eq!(decoder.push(&[0xf0, 0x9f]), "");
@@ -1160,8 +1303,8 @@ mod tests {
             assert_eq!(output["truncated"], true);
         }
     }
-    #[test]
-    fn native_pty_lifecycle_resize_and_replay() {
+    #[tokio::test]
+    async fn native_pty_lifecycle_resize_and_replay() {
         let state = ShellState::new(&std::env::current_dir().unwrap());
         let session = state
             .create("test-terminal".into(), "admin".into(), true)
@@ -1180,6 +1323,7 @@ mod tests {
         #[cfg(unix)]
         session
             .input(b"printf '\\156ative-pty-output\\n'\r")
+            .await
             .unwrap();
         #[cfg(windows)]
         let mut cursor_reports = 0;
@@ -1194,7 +1338,7 @@ mod tests {
                 let queries = history.matches("\x1b[6n").count();
                 if queries > cursor_reports {
                     for _ in cursor_reports..queries {
-                        session.input(b"\x1b[1;1R").unwrap();
+                        session.input(b"\x1b[1;1R").await.unwrap();
                     }
                     cursor_reports = queries;
                 }
@@ -1205,9 +1349,9 @@ mod tests {
                     Instant::now() < deadline,
                     "ConPTY failed to show CMD prompt"
                 );
-                std::thread::sleep(Duration::from_millis(10));
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            session.input(b"echo native-pty-output\r").unwrap();
+            session.input(b"echo native-pty-output\r").await.unwrap();
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -1216,7 +1360,7 @@ mod tests {
             {
                 let queries = history.matches("\x1b[6n").count();
                 for _ in cursor_reports..queries {
-                    session.input(b"\x1b[1;1R").unwrap();
+                    session.input(b"\x1b[1;1R").await.unwrap();
                 }
                 cursor_reports = queries;
             }
@@ -1231,15 +1375,15 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "PTY failed to echo output"
             );
-            std::thread::sleep(Duration::from_millis(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(!lock(&session.output).polling.is_empty());
         assert!(state.remove("test-terminal"));
         assert!(!session.alive.load(Ordering::Acquire));
     }
     #[cfg(unix)]
-    #[test]
-    fn native_pty_preserves_vietnamese_input_and_output() {
+    #[tokio::test]
+    async fn native_pty_preserves_vietnamese_input_and_output() {
         let state = ShellState::new(&std::env::current_dir().unwrap());
         let session = state
             .create("test-vietnamese-terminal".into(), "user".into(), true)
@@ -1247,7 +1391,8 @@ mod tests {
         // The emitted marker differs from the echoed command, so this checks
         // actual UTF-8 command execution and PTY output rather than line echo.
         session
-            .input("printf '\\156ative: Tiếng Việt Đường truyền 🎉\\n'\r".as_bytes())
+            .input("printf '\\156ative: Tiếng Việt Đường truyền 🎉\\n'\r")
+            .await
             .unwrap();
         let expected = "native: Tiếng Việt Đường truyền 🎉";
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -1259,14 +1404,14 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "PTY corrupted Vietnamese text"
             );
-            std::thread::sleep(Duration::from_millis(10));
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(state.remove("test-vietnamese-terminal"));
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[test]
-    fn native_pty_canonical_read_preserves_telex_replacement_and_emoji_erasure() {
+    #[tokio::test]
+    async fn native_pty_canonical_read_preserves_telex_replacement_and_emoji_erasure() {
         let state = ShellState::new(&std::env::temp_dir());
         let session = state
             .create("test-telex-terminal".into(), "user".into(), true)
@@ -1280,20 +1425,18 @@ mod tests {
             // Bash readline. Escaping the first marker byte excludes command
             // echo, so only executed output can satisfy these assertions.
             session
-                .input(
-                    format!(
-                        "printf '\\162eady-telex-{index}\\n'; IFS= read -r word; printf '\\162esult-telex-{index}:<%s>\\n' \"$word\"\r"
-                    )
-                    .as_bytes(),
-                )
+                .input(format!(
+                    "printf '\\162eady-telex-{index}\\n'; IFS= read -r word; printf '\\162esult-telex-{index}:<%s>\\n' \"$word\"\r"
+                ))
+                .await
                 .unwrap();
             let ready = format!("ready-telex-{index}");
             let deadline = Instant::now() + Duration::from_secs(3);
             while !lock(&session.output).history.contains(&ready) {
                 assert!(Instant::now() < deadline, "PTY read did not become ready");
-                std::thread::sleep(Duration::from_millis(10));
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            session.input(input.as_bytes()).unwrap();
+            session.input(input).await.unwrap();
             let expected = format!("result-telex-{index}:<{expected}>");
             let deadline = Instant::now() + Duration::from_secs(3);
             while !lock(&session.output).history.contains(&expected) {
@@ -1302,7 +1445,7 @@ mod tests {
                     "PTY corrupted a Unicode replacement: {:?}",
                     lock(&session.output).history
                 );
-                std::thread::sleep(Duration::from_millis(10));
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
         assert!(state.remove("test-telex-terminal"));

@@ -89,6 +89,8 @@ impl Default for RemoteDesktopConfig {
     }
 }
 
+pub const MAX_REMOTE_FPS: u32 = 120;
+
 impl RemoteDesktopConfig {
     pub fn validate(&self) -> io::Result<()> {
         if !matches!(
@@ -100,10 +102,10 @@ impl RemoteDesktopConfig {
                 "remote_desktop.backend must be auto, x11, wayland, gpu, or windows",
             ));
         }
-        if !(1..=60).contains(&self.fps) {
+        if !(1..=MAX_REMOTE_FPS).contains(&self.fps) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "remote_desktop.fps must be between 1 and 60",
+                "remote_desktop.fps must be between 1 and 120",
             ));
         }
         if !(10..=100).contains(&self.quality) {

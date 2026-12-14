@@ -14,6 +14,8 @@ function environment(filename,fetcher) {
     let timerId=0;
     class Element {
         constructor(tag='div') { this.tagName=tag; this.children=[]; this.handlers=new Map(); this.attributes=new Map(); this.style={}; this.dataset={}; this.value=''; this.checked=false; this.hidden=false; this.disabled=false; this.files=[]; this._text=''; this.scrollTop=0; this.scrollHeight=0; this.clientHeight=0; this.classList={add(){},remove(){}}; this.contentWindow={postMessage(){}}; }
+        set src(value) { this._src=value; this.sourceAssignments=(this.sourceAssignments||0)+1; }
+        get src() { return this._src; }
         set id(value) { this._id=value; nodes.set(value,this); }
         get id() { return this._id; }
         set textContent(value) { this._text=String(value); this.children=[]; }
@@ -23,15 +25,16 @@ function environment(filename,fetcher) {
         replaceChildren(...items) { this.children=[]; this._text=''; this.append(...items); }
         setAttribute(key,value) { this.attributes.set(key,String(value)); }
         getAttribute(key) { return this.attributes.get(key); }
-        removeAttribute(key) { this.attributes.delete(key); }
+        removeAttribute(key) { this.attributes.delete(key); if(key==='src')this._src=undefined; }
         addEventListener(name,fn) { if(!this.handlers.has(name))this.handlers.set(name,[]); this.handlers.get(name).push(fn); }
         async emit(name,event={}) { await Promise.all((this.handlers.get(name)||[]).map(fn=>fn({target:this,currentTarget:this,preventDefault(){},...event}))); }
         querySelectorAll(selector) { const result=[]; for(const child of this.children) { if(selector==='button'&&child.tagName==='button')result.push(child); result.push(...child.querySelectorAll(selector)); } return result; }
         click() { return this.emit('click'); }
         focus() { this.focused=true; }
     }
-    for(const match of html.matchAll(/id="([^"]+)"/g)) { const node=new Element(); node.id=match[1]; }
-    const document={hidden:false,getElementById:id=>nodes.get(id)||null,createElement:tag=>new Element(tag),createDocumentFragment:()=>new Element('#fragment'),addEventListener(name,fn){listeners.set(`document:${name}`,fn);}};
+    for(const match of html.matchAll(/<([a-z][\w-]*)\b([^>]*\bid="([^"]+)"[^>]*)>/gi)) { const node=new Element(match[1].toLowerCase()); node.id=match[3]; node.hidden=/\bhidden(?:\s|$)/.test(match[2]); }
+    const currentSection=new Element('span');
+    const document={hidden:false,title:'WinMNG',getElementById:id=>nodes.get(id)||null,querySelector:selector=>selector==='.nav-current-section'?currentSection:null,createElement:tag=>new Element(tag),createDocumentFragment:()=>new Element('#fragment'),addEventListener(name,fn){listeners.set(`document:${name}`,fn);}};
     const window={WinMNGSettings:{t:(_,fallback)=>fallback,registerTranslations(){}},addEventListener(name,fn){listeners.set(name,fn);},dispatchEvent(event){events.push(event.type);listeners.get(event.type)?.(event);}};
     class FormData { constructor(){this.entries=[];} append(...args){this.entries.push(args);} }
     class XHR {
@@ -52,7 +55,7 @@ function environment(filename,fetcher) {
     const scripts=Array.from(html.matchAll(/<script>([\s\S]*?)<\/script>/g));
     const source=scripts.at(-1)[1].replace('{{ module_id|tojson }}','"test-module"');
     vm.runInContext(source,context);
-    return {context,nodes,requests,XHR,listeners,timers,events,storage};
+    return {context,nodes,requests,XHR,listeners,timers,events,storage,currentSection};
 }
 const manifest={id:'test-module',name:'Module tiếng Việt',version:'1.0',html:'<p>GUI</p>',ui:{fields:[{key:'message',type:'text'}],actions:[{id:'run',label:'Run'}]}};
 const detail=()=>({manifest,config:{message:'đã lưu'},running:false,platform:{os:'linux',arch:'x64'}});
@@ -62,6 +65,89 @@ test('module iframe permits the installed GUI to enter fullscreen',()=>{
     const iframe=html.match(/<iframe\b[^>]*\bid="module-gui"[^>]*>/)?.[0];
     assert.ok(iframe,'module GUI iframe exists');
     assert.match(iframe,/\ballow="fullscreen"/);assert.match(iframe,/\ballowfullscreen(?:\s|>)/);
+});
+
+test('GUI modules open their full interface and keep the same iframe when switching management tabs',async()=>{
+    const hostile='Tiếng Việt <img src=x onerror=alert(1)> 😀';
+    const env=environment('app_module_detail.html',async url=>{
+        if(url.startsWith('/api/modules/detail'))return response({...detail(),manifest:{...manifest,name:hostile}});
+        if(url.startsWith('/api/modules/logs'))return response({lines:[]});
+        throw new Error('unexpected request '+url);
+    });await tick();
+    const frame=env.nodes.get('module-gui'), contentWindow=frame.contentWindow;
+    assert.equal(env.nodes.get('module-tab-interface').getAttribute('aria-selected'),'true');
+    assert.equal(env.nodes.get('module-panel-interface').hidden,false);
+    assert.equal(env.nodes.get('module-panel-overview').hidden,true);
+    assert.equal(frame.hidden,false);assert.equal(frame.src,'/app_modules/test-module/gui_frame');
+    assert.equal(env.currentSection.textContent,hostile);assert.equal(env.context.document.title,'WinMNG '+hostile);
+    await env.nodes.get('module-tab-overview').emit('click');
+    assert.equal(env.nodes.get('module-panel-interface').hidden,true);
+    assert.equal(env.nodes.get('module-panel-overview').hidden,false);
+    await env.nodes.get('module-tab-output').emit('click');await tick();
+    await env.nodes.get('module-tab-interface').emit('click');
+    assert.equal(env.nodes.get('module-panel-interface').hidden,false);
+    assert.equal(frame.sourceAssignments,1,'switching tabs does not navigate or replace the GUI');
+    assert.equal(frame.contentWindow,contentWindow);
+});
+
+test('HTML kind/type uses the default GUI while a module without GUI opens configuration and skips hidden interface',async()=>{
+    for(const gui of [{kind:'HTML'},{type:'hTmL'}]) {
+        const env=environment('app_module_detail.html',async()=>response({...detail(),manifest:{id:'test-module',gui}}));await tick();
+        assert.equal(env.nodes.get('module-tab-interface').hidden,false);
+        assert.equal(env.nodes.get('module-tab-interface').getAttribute('aria-selected'),'true');
+        assert.equal(env.nodes.get('module-gui').src,'/app_modules/test-module/gui_frame');
+    }
+    const env=environment('app_module_detail.html',async()=>response({...detail(),manifest:{id:'test-module',ui:manifest.ui}}));await tick();
+    assert.equal(env.nodes.get('module-tab-interface').hidden,true);assert.equal(env.nodes.get('module-gui').hidden,true);
+    assert.equal(env.nodes.get('module-gui').sourceAssignments,undefined);
+    assert.equal(env.nodes.get('module-tab-overview').getAttribute('aria-selected'),'true');
+    assert.equal(env.nodes.get('module-panel-overview').hidden,false);
+    await env.nodes.get('module-tab-overview').emit('keydown',{key:'ArrowLeft'});
+    assert.equal(env.nodes.get('module-tab-update').getAttribute('aria-selected'),'true');
+    await env.nodes.get('module-tab-update').emit('keydown',{key:'Home'});
+    assert.equal(env.nodes.get('module-tab-overview').getAttribute('aria-selected'),'true');
+    assert.equal(env.nodes.get('module-tab-overview').focused,true);
+});
+
+test('missing GUI opens editable legacy settings without a 404 iframe or a back link',async()=>{
+    const config={ram:768,network:true,disk:"/tmp/ổ đĩa ' thử.raw",unset:null,extra:{kept:true}};
+    const env=environment('app_module_detail.html',async(url,options)=>{
+        if(url.startsWith('/api/modules/detail'))return response({manifest:{id:'test-module',gui:{file:'missing.html'},ui:{fields:[]}},config,gui_available:false,gui_error:'missing GUI'});
+        if(url==='/api/modules/config')return response({config:JSON.parse(options.body).values});
+        throw new Error('unexpected request '+url);
+    });await tick();
+    assert.equal(env.nodes.get('module-gui').sourceAssignments,undefined);
+    assert.equal(env.nodes.get('module-tab-interface').hidden,true);
+    assert.equal(env.nodes.get('module-tab-overview').getAttribute('aria-selected'),'true');
+    assert.match(env.nodes.get('module-status').textContent,/Update the module/);
+    assert.equal(env.nodes.get('module-field-ram').value,'768');
+    assert.equal(env.nodes.get('module-field-network').checked,true);
+    assert.equal(env.nodes.has('module-field-unset'),false);
+    env.nodes.get('module-field-ram').value='896';await env.nodes.get('module-save').emit('click');
+    const saved=JSON.parse(env.requests.find(item=>item.url==='/api/modules/config').options.body).values;
+    assert.equal(saved.ram,896);assert.equal(saved.disk,config.disk);assert.deepEqual(saved.extra,config.extra);assert.equal(saved.unset,null);
+    assert.doesNotMatch(fs.readFileSync(sourcePath('app_module_detail.html'),'utf8'),/← Modules|href="\/app_modules"/);
+});
+
+test('configuration and GUI drafts roundtrip without stale iframe values overwriting fields',async()=>{
+    const env=environment('app_module_detail.html',async(url,options)=>{
+        if(url.startsWith('/api/modules/detail'))return response(detail());
+        if(url==='/api/modules/config')return response({config:JSON.parse(options.body).values});
+        throw new Error('unexpected request '+url);
+    });await tick();
+    const frame=env.nodes.get('module-gui');let guiDraft={message:'GUI draft 😀'};
+    frame.contentWindow.moduleGetConfig=()=>guiDraft;
+    frame.contentWindow.moduleApplyConfig=values=>{guiDraft={...values};};
+    await env.nodes.get('module-tab-overview').emit('click');
+    assert.equal(env.nodes.get('module-field-message').value,'GUI draft 😀');
+    env.nodes.get('module-field-message').value='configuration draft Việt';
+    await env.nodes.get('module-tab-files').emit('click');
+    assert.equal(guiDraft.message,'configuration draft Việt');
+    await env.nodes.get('module-tab-overview').emit('click');
+    env.nodes.get('module-field-message').value='saved from configuration';
+    await env.nodes.get('module-save').emit('click');
+    assert.equal(JSON.parse(env.requests.at(-1).options.body).values.message,'saved from configuration');
+    assert.equal(guiDraft.message,'saved from configuration');
 });
 
 test('module list filters status and hostile Unicode labels using text nodes',async()=>{
@@ -102,7 +188,7 @@ test('detail loads files only on demand, renders bounded pages, and ignores old 
         if(url==='/api/modules/files/list'){const item=deferred();pending.push({item,path:JSON.parse(options.body).path});return item.promise;}
         throw new Error('unexpected request '+url);
     });await tick();
-    assert.equal(env.requests.length,1,'overview does not request hidden files or logs');
+    assert.equal(env.requests.length,1,'interface does not request hidden files or logs');
     await env.nodes.get('module-tab-files').emit('click');
     assert.equal(pending.length,1);
     pending[0].item.resolve(response({path:'',items:Array.from({length:350},(_,i)=>({name:'file-'+i,is_dir:false}))}));await tick();

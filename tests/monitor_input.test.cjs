@@ -120,35 +120,41 @@ test('keyboard requests stay ordered and retain target session metadata', async 
     releases.shift()({}); await second;
 });
 
-function frame(x, y, w, h) {
-    const data = new ArrayBuffer(18), view = new DataView(data);
+function frame(x, y, w, h, bytes = 18) {
+    const data = new ArrayBuffer(bytes), view = new DataView(data);
     [x, y, w, h].forEach((n, i) => view.setInt32(i * 4, n, true));
     return data;
 }
 function renderer(drawImage) {
     images.length = 0;
     const target = { width: 0, height: 0 }, draws = [];
-    let current = true, failures = 0, failedCodec = null, rendered = 0;
+    let current = true, failures = 0, rendered = 0;
     const renderer = sandbox.createDesktopFrameRenderer(target, {
         drawImage(image, x, y) { if (drawImage) drawImage(image, x, y); draws.push([x, y]); }
-    }, () => current, codec => { failures++; failedCodec = codec; }, () => rendered++);
-    return { target, draws, renderer, stale() { current = false; }, failures: () => failures, failedCodec: () => failedCodec, rendered: () => rendered };
+    }, () => current, () => failures++, () => rendered++);
+    return { target, draws, renderer, stale() { current = false; }, failures: () => failures, rendered: () => rendered };
 }
 test('desktop size changes and JPEG deltas render in wire order', () => {
-    const { target, draws, renderer: client } = renderer();
-    client.push(JSON.stringify({ type: 'desktop_size', width: 100, height: 80 }));
+    const { target, draws, renderer: client, rendered } = renderer();
+    const format = { type: 'desktop_format', codec: 'jpeg', encoder: 'builtin', preset: 'auto' };
+    client.push({ type: 'desktop_size', width: 100, height: 80 });
+    client.push(format);
     client.push(frame(0, 0, 100, 80));
+    client.push(format);
     client.push(frame(3, 4, 5, 6));
     assert.equal(images.length, 1);
-    client.push(JSON.stringify({ type: 'desktop_size', width: 40, height: 30 }));
+    client.push({ type: 'desktop_size', width: 40, height: 30 });
+    client.push(format);
     client.push(frame(0, 0, 40, 30));
     assert.equal(target.width, 100);
+    assert.equal(rendered(), 0);
     images[0].complete(100, 80);
     assert.equal(images.length, 2);
     images[1].complete(5, 6);
     assert.equal(target.width, 40);
     images[2].complete(40, 30);
     assert.deepEqual(draws, [[0, 0], [3, 4], [0, 0]]);
+    assert.equal(rendered(), 3);
 });
 test('old connection cannot repaint after asynchronous decode', () => {
     const state = renderer();
@@ -165,17 +171,32 @@ test('desktop backlog reconnects to a full frame instead of dropping deltas', ()
     assert.equal(state.draws.length, 0);
 });
 test('invalid desktop metadata and truncated frames close safely', () => {
-    for (const invalid of [new ArrayBuffer(3), JSON.stringify({ type: 'desktop_size', width: 1000000, height: 1000000 })]) {
+    for (const invalid of [new ArrayBuffer(3), new ArrayBuffer(16), { type: 'desktop_size', width: 1000000, height: 1000000 },
+        frame(-1, 0, 1, 1), frame(0, 0, 0, 2), frame(0, 0, 4096, 4096), frame(0, 0, 1, 1, 24 * 1024 * 1024 + 1)]) {
         const state = renderer(); state.renderer.push(invalid);
         assert.equal(state.failures(), 1);
+        assert.equal(state.rendered(), 0);
     }
 });
-test('video decoder failures identify the codec so reconnect can fall back to JPEG', () => {
+test('an unexpected desktop format cancels queued JPEG work without acknowledging it', () => {
     const state = renderer();
-    state.renderer.push(JSON.stringify({ type:'desktop_format', codec:'h264', codec_string:'avc1.42C01E', timestamp_us:1, keyframe:true }));
     state.renderer.push(frame(0, 0, 20, 10));
+    state.renderer.push({ type: 'desktop_format', codec: 'raw' });
+    state.renderer.push(frame(0, 0, 20, 10));
+    images[0].complete(20, 10);
+    assert.equal(images.length, 1);
     assert.equal(state.failures(), 1);
-    assert.equal(state.failedCodec(), 'h264');
+    assert.equal(state.rendered(), 0);
+});
+test('a broken JPEG releases the blob and requests one fresh frame without an ACK', () => {
+    const state = renderer();
+    const releases = revoked.length;
+    state.renderer.push(frame(0, 0, 20, 10));
+    images[0].onerror();
+    flushTimers();
+    assert.equal(state.failures(), 1);
+    assert.equal(state.rendered(), 0);
+    assert.equal(revoked.length, releases + 1);
 });
 test('desktop frame acknowledgement follows successful draw and excludes stale or invalid decodes', () => {
     const state = renderer();

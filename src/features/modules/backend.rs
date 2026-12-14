@@ -193,7 +193,7 @@ impl ModulesState {
         }
         Ok(dir)
     }
-    async fn manifest(&self, id: &str) -> Result<Value> {
+    pub(super) async fn manifest(&self, id: &str) -> Result<Value> {
         let path = resolve(&self.dir(id)?, "manifest.json")?;
         let bytes = read_limited(&path, 1024 * 1024, "manifest").await?;
         let m: Value = serde_json::from_slice(&bytes)?;
@@ -1058,6 +1058,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/api/modules/gui_fragment", get(gui_fragment))
         .route("/app_modules/{id}/gui_frame", get(gui_frame))
+        .route("/module_store/{id}/gui_frame", get(gui_frame))
         .route("/api/modules/files/list", post(file_list))
         .route("/api/modules/files/read", post(file_read))
         .route(
@@ -1100,8 +1101,12 @@ async fn detail(
 ) -> Result<Json<Value>> {
     let id = query_id(&q)?;
     let manifest = s.modules.manifest(id).await?;
+    let (gui_available, gui_error) = match gui_available(&s.modules, id, &manifest).await {
+        Ok(available) => (available, None),
+        Err(error) => (false, Some(error.1)),
+    };
     Ok(Json(
-        json!({"id":id,"manifest":manifest,"running":s.modules.is_running(id).await,"config":s.modules.config(id).await?,"platform":platform()}),
+        json!({"id":id,"manifest":manifest,"running":s.modules.is_running(id).await,"config":s.modules.config(id).await?,"platform":platform(),"gui_available":gui_available,"gui_error":gui_error}),
     ))
 }
 async fn run(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
@@ -1957,6 +1962,33 @@ const EMBED_SHELL: &str = r#"
 </div>
 <script>(function(){const input=document.getElementById('__am_embed_sh_in'),out=document.getElementById('__am_embed_sh_out'),go=document.getElementById('__am_embed_sh_go');go.onclick=async()=>{if(!input.value.trim())return;out.textContent='Running…';try{let j=await moduleShell(input.value);out.textContent=j.error||((j.stdout||'')+(j.stderr?'\n[stderr]\n'+j.stderr:''))||'(empty)';if(typeof modulePrint==='function')modulePrint(out.textContent)}catch(e){out.textContent=String(e)}};input.addEventListener('keydown',e=>{if(e.key==='Enter')go.click()})})();</script>
 "#;
+async fn gui_available(state: &ModulesState, id: &str, manifest: &Value) -> Result<bool> {
+    let gui = &manifest["gui"];
+    if let Some(source) = gui["html"].as_str().or_else(|| manifest["html"].as_str()) {
+        if source.len() > MAX_EDIT_BYTES as usize {
+            return Err(bad("HTML GUI too large"));
+        }
+        return Ok(true);
+    }
+    let file = gui["file"].as_str();
+    let html_kind = gui["kind"]
+        .as_str()
+        .or_else(|| gui["type"].as_str())
+        .unwrap_or("")
+        .eq_ignore_ascii_case("html");
+    if file.is_none() && !html_kind {
+        return Ok(false);
+    }
+    let path = resolve(&state.dir(id)?, file.unwrap_or("gui.html"))?;
+    let metadata = fs::metadata(path).await?;
+    if !metadata.is_file() {
+        return Err(bad("HTML GUI must be a regular file"));
+    }
+    if metadata.len() > MAX_EDIT_BYTES {
+        return Err(bad("HTML GUI too large"));
+    }
+    Ok(true)
+}
 async fn fragment(state: &ModulesState, id: &str) -> Result<String> {
     let m = state.manifest(id).await?;
     let gui = &m["gui"];
@@ -2463,12 +2495,38 @@ mod tests {
             fs::write(dir.join("manifest.json"), manifest.to_string())
                 .await
                 .unwrap();
+            assert!(gui_available(&state, "gui_test", &manifest).await.unwrap());
             assert_eq!(fragment(&state, "gui_test").await.unwrap(), expected);
         }
         fs::write(dir.join("manifest.json"), b"{}").await.unwrap();
         assert_eq!(
             fragment(&state, "gui_test").await.unwrap_err().0,
             StatusCode::NOT_FOUND
+        );
+        assert!(!gui_available(&state, "gui_test", &json!({})).await.unwrap());
+        assert!(
+            gui_available(&state, "gui_test", &json!({"gui":{"file":"missing.html"}}))
+                .await
+                .is_err()
+        );
+        assert!(
+            gui_available(&state, "gui_test", &json!({"gui":{"file":"../outside.html"}}))
+                .await
+                .is_err()
+        );
+        fs::write(dir.join("oversized.html"), b"").await.unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join("oversized.html"))
+            .await
+            .unwrap()
+            .set_len(MAX_EDIT_BYTES + 1)
+            .await
+            .unwrap();
+        assert!(
+            gui_available(&state, "gui_test", &json!({"gui":{"file":"oversized.html"}}))
+                .await
+                .is_err()
         );
         fs::remove_dir_all(root).await.unwrap();
     }

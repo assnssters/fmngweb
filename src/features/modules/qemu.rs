@@ -25,6 +25,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/api/modules/qemu/detect", get(detect))
         .route("/api/modules/qemu/status", get(status))
         .route("/api/modules/qemu/ws", get(view))
+        .route("/ws/modules/qemu", get(view))
 }
 async fn require_qemu(state: &ModulesState, id: &str) -> Result<()> {
     if state.manifest(id).await?["runtime"].as_str() != Some("builtin:qemu") {
@@ -175,7 +176,7 @@ async fn status_value(state: &ModulesState, id: &str) -> Value {
         .get(&module_key(id, cfg!(windows)))
         .map(|x| x.details.clone())
         .unwrap_or(Value::Null);
-    json!({"running":running,"details":details,"websocket":format!("/api/modules/qemu/ws?id={id}")})
+    json!({"running":running,"details":details,"websocket":format!("/ws/modules/qemu?id={id}")})
 }
 async fn status(
     State(s): State<AppState>,

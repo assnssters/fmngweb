@@ -60,7 +60,20 @@ function rectangle(width, height, pixels) {
     const header = Buffer.alloc(16); header.writeUInt16BE(1, 2); header.writeUInt16BE(width, 8); header.writeUInt16BE(height, 10);
     return Buffer.concat([header, Buffer.from(pixels)]);
 }
-function keyEvents(socket) { return socket.sent.filter(bytes => bytes[0] === 4).map(bytes => ({ down: bytes[1] === 1, code: bytes.readUInt32BE(4) })); }
+function keyEvents(socket) {
+    const events = [];
+    for (const bytes of socket.sent) if (bytes[0] === 4) for (let offset = 0; offset + 8 <= bytes.length; offset += 8) {
+        assert.equal(bytes[offset], 4);
+        events.push({ down: bytes[offset + 1] === 1, code: bytes.readUInt32BE(offset + 4) });
+    }
+    return events;
+}
+
+test('QEMU display uses the authenticated websocket path supported by direct and relay routes', async () => {
+    const f = fixture(); await tick();
+    const socket = f.connect();
+    assert.equal(socket.url, 'wss://manager.invalid/ws/modules/qemu?id=qemu');
+});
 
 test('QEMU viewer streams fragmented raw pixels and converts BGR to opaque RGBA', async () => {
     const f = fixture(); await tick(); const socket = f.connect(); initialize(socket);
@@ -107,6 +120,25 @@ test('QEMU mobile input preserves IME composition until ASCII commit without dup
     assert.equal(input.emit('keydown', { key: 'Enter' }).prevented, true);
     assert.equal(input.emit('beforeinput', { inputType: 'deleteContentBackward' }).prevented, true);
     assert.deepEqual(keyEvents(socket).slice(-4), [{ down: true, code: 65293 }, { down: false, code: 65293 }, { down: true, code: 65288 }, { down: false, code: 65288 }]);
+});
+
+test('QEMU paste batches bounded RFB keys in order and leaves no queued input after reconnect', async () => {
+    const f = fixture(); await tick(); const socket = f.connect(); initialize(socket);
+    const input = f.nodes.get('qemu-mobile-input'), before = socket.sent.length;
+    input.value = 'ABC'.repeat(1400); input.emit('input');
+    const packets = socket.sent.slice(before);
+    assert.equal(packets.length, 2, '4096 keys fit two bounded WebSocket messages rather than thousands');
+    assert.ok(packets.every(bytes => bytes.length <= 32768));
+    assert.equal(keyEvents(socket).filter(event => event.down).map(event => String.fromCharCode(event.code)).join(''), 'ABC'.repeat(1400).slice(0,4096));
+    assert.ok(keyEvents(socket).every((event,index) => event.down === (index % 2 === 0)), 'press/release order stays intact');
+    assert.equal(input.value, '');
+    const replacement = f.connect(); initialize(replacement);
+    assert.deepEqual(keyEvents(replacement), [], 'new socket receives no old batch');
+    input.value = 'Z'; input.emit('input');
+    assert.deepEqual(keyEvents(replacement), [{down:true,code:90},{down:false,code:90}]);
+    replacement.onclose(); const count = replacement.sent.length;
+    input.value = 'closed'; input.emit('input');
+    assert.equal(replacement.sent.length, count, 'closed socket retains no queued paste');
 });
 
 for (const parentPicker of [false, true]) test('QEMU Browse uses ' + (parentPicker ? 'parent' : 'local') + ' WinMNGFiles.pick and preserves special paths', async () => {

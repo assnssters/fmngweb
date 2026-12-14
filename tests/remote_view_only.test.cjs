@@ -59,7 +59,7 @@ function fixture() {
         }
     });
     vm.runInContext(section('    function getMonitorIdx()', '    function getCoords('), sandbox);
-    vm.runInContext(section('    function applyRemoteControls(', '    let desktopCodecInfos ='), sandbox);
+    vm.runInContext(section('    function applyRemoteControls(', '    let desktopMonitorPreference ='), sandbox);
     return {
         sandbox, element, saves, sent, requests,
         state: () => JSON.parse(vm.runInContext('JSON.stringify({ enabled: remoteInputEnabled, generation: desktopInputGeneration, pointerQueue: pointerQueue.length, held: pointerButtons.size, httpHeld: desktopHttpButtons.size, keyboardPending, keyboardPendingBytes })', sandbox)),

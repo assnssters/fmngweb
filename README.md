@@ -162,41 +162,60 @@ trong rồi chọn thư mục hiện tại. Chỉ nút **Select** trả kết qu
 thuộc máy chạy server, giữ nguyên UTF-8 và cú pháp Linux/Windows. Trong
 iframe module cùng origin, lời gọi tự mở hộp chọn ở trang cha.
 
-**Terminal:** bắt đầu ở `terminal_home`. Nhiều người xem cùng đầu ra nhưng
-chỉ một kết nối điều khiển từng tab; **Take control** chuyển quyền. Các tab
-khác vẫn hoạt động độc lập. Thanh phím mobile bám viewport/bàn phím ảo, hỗ trợ
-giữ Ctrl/Alt, nhấn giữ phím điều hướng, IME tiếng Việt, emoji và paste.
+**Terminal** bắt đầu ở `terminal_home`. Mọi người đã đăng nhập có thể cùng gõ
+trong một tab và thấy cùng đầu ra. Mỗi gói được ghi liền mạch vào PTY. Các lần
+gõ riêng lẻ của nhiều người vẫn có thể xen nhau trên cùng dòng lệnh. Hãy mở
+tab riêng nếu cần chạy lệnh độc lập. Đã bỏ trần 8 kết nối mỗi tab. Để giới
+hạn RAM, máy chủ cho phép tổng cộng 128 kết nối Shell và 32 phiên terminal.
 
-**Remote:** tắt **View only / Chỉ xem** trong bánh răng của Remote để điều khiển
+Mở **Các tab** rồi chọn **Tham gia** để vào phiên vừa tạo ở máy khác hoặc
+quay lại phiên đã rời. **Vừa với máy này** đặt kích thước terminal theo thiết
+bị hiện tại. Máy giữ kích thước có thể **Kết thúc cho tất cả** sau khi xác
+nhận. Khi có nhiều kết nối, chọn **Rời** để chỉ đóng tab ở máy mình. Khi máy
+giữ kích thước rời đi, kết nối còn lại vào sớm nhất tự tiếp quản.
+
+Khi nối lại cùng tab hoặc đọc chậm hơn máy khác, trình duyệt nhận tiếp phần
+đầu ra còn thiếu. Máy chủ giữ tối đa 80.000 byte gần nhất cho mỗi phiên. Nếu
+có đoạn đã hết hạn, tab sẽ báo và thoát chế độ bắt chuột trước khi hiển thị
+phần còn lại. Khi phiên kết thúc, màn hình cuối vẫn mở để bạn đọc hoặc sao
+chép. Mở **Chọn văn bản** để sao chép toàn bộ hoặc chỉ phần được đánh dấu.
+Dòng dài tự ngắt theo chiều rộng terminal vẫn được sao chép thành một dòng.
+Thanh phím mobile bám bàn phím ảo, hỗ trợ giữ Ctrl/Alt,
+nhấn giữ phím điều hướng, IME tiếng Việt, emoji và paste.
+
+Trong **Remote**, tắt **View only / Chỉ xem** ở bánh răng để điều khiển
 (mặc định chỉ xem). Khi chỉ xem, con trỏ nhỏ có gạch chéo bên dưới, bàn phím,
 chuột và gửi clipboard bị chặn; thu phóng vẫn hoạt động. Tuỳ chọn lưu qua
-`remote_desktop.allow_input` hiện có (ngược với View only). Hai người có thể
-cùng xem/điều khiển. Điện thoại dùng thao tác
+`remote_desktop.allow_input` hiện có (ngược với View only). Máy chủ cho phép
+tối đa 4 luồng chụp đồng thời, tính cả chụp ảnh màn hình. Điện thoại dùng thao tác
 bàn rê chuột, chạm để click, hai ngón để cuộn/zoom; PC hỗ trợ kéo thả, wheel
 và Ctrl+wheel để zoom. Keyboard mở/ẩn bàn phím; thanh bên có phím tắt và Fit.
 
-Bộ mã hóa JPEG/Raw được nhúng. H.264, H.265/HEVC và AV1 cần FFmpeg có
-encoder tương ứng trên host và WebCodecs trên trình duyệt. Trong Settings
-của Remote, chọn codec, **Encoder** CPU/GPU và **Preset** riêng của encoder:
-CPU dùng libx264/libx265 (ultrafast đến placebo), libaom-av1 (0–8); GPU
-hỗ trợ NVIDIA NVENC (p1–p7), Intel QSV (veryfast đến veryslow), AMD AMF
-(speed/balanced/quality) và Linux VAAPI (preset mặc định của driver).
-Auto ưu tiên encoder CPU; preset Auto dùng mặc định nhanh của encoder.
-Preset CPU chậm có thể vượt giới hạn thời gian/hàng đợi khi desktop lớn;
-trường hợp đó dùng preset nhanh hơn hoặc JPEG.
-Danh sách dựa trên encoder được biên dịch trong FFmpeg; GPU còn cần đúng
-phần cứng/driver và quyền truy cập. Lỗi khởi tạo/mã hóa/giải mã tự chuyển
-về JPEG và hiển thị lý do. Encoder/preset lưu riêng trong trình duyệt,
-không đổi cấu hình host. WebCodecs thường cần HTTPS hoặc localhost.
-Video chỉ giữ một ảnh đang mã hóa/chờ xác nhận; khi trình duyệt hoặc relay
-chậm, ảnh kế tiếp lấy từ desktop hiện tại. H.264/H.265 dùng packet AVI có
-độ dài rõ ràng trong pipe FFmpeg để không giữ ảnh cũ chờ lần capture sau;
-giao thức trình duyệt vẫn nhận từng ảnh Annex-B như trước.
-Linux tự dò Wayland,
-X11 rồi GPU/DRM; không tạo desktop ảo. Cần quyền truy cập desktop/display:
-X11 cần FFmpeg có `x11grab`, `DISPLAY`/Xauthority và XTEST; Wayland tùy
-compositor, `grim`, `wtype`, `wl-copy`/`wl-paste`. GPU/DRM cần FFmpeg có
-`kmsgrab` và quyền truy cập `/dev/dri`; có thể chỉ xem được hình.
+Chọn **Tiết kiệm**, **Cân bằng** hoặc **Mượt** để đặt nhanh tốc độ, tỷ lệ
+và chất lượng. Có thể điều chỉnh từ 1 đến 120 FPS. Số FPS cạnh tên màn hình
+là số khung trình duyệt đã vẽ mỗi giây, có thể về 0 khi ảnh đứng yên.
+Tốc độ thực tế phụ thuộc máy chủ, thiết bị xem và mạng. **Độ phân giải tối đa**
+giữ tỷ lệ màn hình gốc và không phóng lớn ảnh nguồn. Chọn **Tự động** để dùng
+thanh tỷ lệ. Nút ↻ tìm lại màn hình khi đổi thiết bị hiển thị.
+
+Remote chỉ truyền **JPEG**. Máy chủ nén ảnh trực tiếp trong `winmng` và tự
+dùng JPEG kể cả khi trình duyệt đã lưu định dạng khác từ bản cũ. Máy chủ gửi
+ảnh đầy đủ khi kết nối, khi đổi kích thước và định kỳ mỗi 10 giây. Giữa các
+lần đó, máy chủ chỉ gửi vùng bao quanh phần màn hình thay đổi. Tối đa hai
+khung đang truyền hoặc chờ trình duyệt vẽ. Khi nhận xác nhận, máy chủ chụp
+ảnh mới từ desktop hiện tại.
+
+Khi cuộn nhanh hoặc xem nội dung chuyển động, JPEG có thể dùng nhiều băng
+thông. Nếu mạng chậm, chọn **Tiết kiệm**, giảm chất lượng hoặc giới hạn
+độ phân giải ở 1280×720.
+
+Trên Linux, X11 chụp trực tiếp với `DISPLAY` và quyền Xauthority. XFIXES
+cho phép vẽ con trỏ, XTEST dùng để điều khiển. Wayland phụ thuộc compositor,
+`grim`, `wtype` và `wl-copy`/`wl-paste`. Remote dùng màn hình có sẵn trên máy.
+
+Chỉ chế độ chụp GPU/DRM tuỳ chọn trên Linux cần `WINMNG_FFMPEG=1`, FFmpeg
+có `kmsgrab`, driver và quyền truy cập thiết bị. Chụp X11 và Windows dùng
+trực tiếp API hệ thống.
 
 Trên Windows, `--admin` yêu cầu UAC. Manager đã elevated tự thử LocalSystem,
 giữ thư mục dữ liệu và fallback Administrator khi thất bại; tài khoản thường
@@ -223,10 +242,21 @@ symlink/file đặc biệt bị từ chối cập nhật.
 Repository có thể là HTTP(S) static site, Cloudflare Worker, file JSON trực
 tiếp hoặc URL GitHub được hỗ trợ. Danh mục và package được tải bởi server,
 không cần CORS ở repository. Danh sách nguồn lưu riêng trong trình duyệt.
+Nếu thiếu `index.json`, Store thử `manifest.json`, rồi `modules/index.json`;
+manifest JSON tải kèm file entry/GUI và các đường dẫn tương đối trong `files`.
+Repo này có danh mục tại `modules/index.json` cho QEMU, không kèm module demo.
 Chọn phiên bản trước khi cài/cập nhật; server kiểm tra ID, phiên bản gói và
 phiên bản hiện đang cài để từ chối thao tác cũ/xung đột. Cập nhật giữ dữ liệu
-như Update ZIP. Sau khi cài, module xuất hiện dưới nhóm tab động trong drawer;
-nhóm mặc định luôn giữ Terminal, Remote, Task Manager và các mục tích hợp.
+như Update ZIP. Sau khi cài, module xuất hiện thành tab cố định trong drawer;
+tab mở thẳng giao diện riêng ở toàn chiều rộng, tên module hiện trên navbar
+và tiêu đề trang. Cấu hình, tệp, đầu ra và cập nhật nằm ở các mục phụ; module
+không có HTML mở form/hành động của manifest. **Module Store** luôn là một
+tab riêng trong menu; module không có nút quay về Store hay tay nắm sắp xếp.
+Nếu file GUI bị thiếu, trang mở Cấu hình và báo cách cập nhật gói đầy đủ;
+cấu hình đã lưu vẫn chỉnh được. QEMU 1.0.1 có đủ ô cấu hình CPU, RAM, đĩa
+và thiết bị; bản cũ cần cập nhật gói để lấy GUI/cấu hình đầy đủ và sửa paste
+qua relay. Cập nhật manager và relay để nhận đường kết nối màn hình mới.
+Nhóm mặc định luôn giữ Terminal, Remote, Task Manager và các mục tích hợp.
 Có thể kéo cạnh drawer hoặc dùng phím mũi tên trên tay nắm để đổi chiều rộng.
 `/app_modules` và các API cũ tiếp tục hoạt động. Xem [modules/README.md](modules/README.md)
 về định dạng repository và module QEMU cài riêng.
@@ -291,6 +321,11 @@ cargo build --release --locked
 node tests/standalone_smoke.cjs ./target/release/winmng
 # Cần Chromium; đặt CHROMIUM nếu tên executable khác mặc định:
 node tests/browser_smoke.cjs ./target/release/winmng
+node tests/remote_browser_smoke.cjs ./target/release/winmng
+# Thử JPEG trên Linux với Xvfb, ss, trình biên dịch C và header Xlib, libjpeg
+node tests/native_remote_smoke.cjs ./target/release/winmng
+NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs ./target/release/winmng
+NATIVE_REMOTE_RESIZE=1 node tests/native_remote_smoke.cjs ./target/release/winmng
 # Login/setup: trang và asset nhúng qua fixture file, 72 bố cục và nút thật:
 node tests/public_ui_browser_smoke.cjs ./target/release/winmng
 # Bố cục mobile trên Chromium, dùng trang/asset nhúng và fixture file:

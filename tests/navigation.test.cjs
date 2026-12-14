@@ -60,12 +60,23 @@ function fixture(current = '/shell', prefix = '', sections = ['/', '/shell', '/a
 }
 
 test('dynamic navigation highlights nested feature routes under a relay prefix', () => {
-    const state = fixture('/app_modules/an%20id/logs', '/winmng/client-id/web');
+    const state = fixture('/shell/session', '/winmng/client-id/web');
     assert.equal(state.links[0].attrs['aria-current'], undefined, 'home does not match every nested route');
-    assert.equal(state.links[1].attrs['aria-current'], undefined);
-    assert.equal(state.links[2].attrs['aria-current'], 'page');
+    assert.equal(state.links[1].attrs['aria-current'], 'page');
+    assert.equal(state.links[2].attrs['aria-current'], undefined);
     const adjacent = fixture('/shellfish', '/winmng/client-id/web');
     assert.equal(adjacent.links[1].attrs['aria-current'], undefined, 'partial path segments are not active sections');
+});
+
+test('downloaded tab is its own page instead of selecting the store section', () => {
+    for (const store of ['/app_modules','/module_store']) {
+        const state = fixture(store + '/qemu', '/winmng/client-id/web', ['/','/shell',store]);
+        assert.equal(state.links[2].attrs['aria-current'], undefined);
+        const root = fixture(store, '/winmng/client-id/web', ['/','/shell',store]);
+        assert.equal(root.links[2].attrs['aria-current'], 'page');
+        const alias = fixture(store === '/app_modules' ? '/module_store' : '/app_modules', '/winmng/client-id/web', ['/','/shell',store]);
+        assert.equal(alias.links[2].attrs['aria-current'], 'page');
+    }
 });
 
 test('navigation works with a removed section and with an empty feature registry', () => {
@@ -93,6 +104,16 @@ test('drawer traps forward and reverse Tab, handles focus escape and restores fo
     assert.equal(state.drawer.attrs['aria-hidden'], 'true');
     assert.equal(state.toggle.attrs['aria-expanded'], 'false');
     assert.equal(state.document.activeElement, state.toggle);
+});
+
+test('drawer focus loop skips a hidden refresh control', () => {
+    const state = fixture();
+    const refresh = state.element('hidden-refresh'); refresh.hidden = true;
+    state.drawer.items.push(refresh);
+    state.window.toggleDrawer();
+    const first = state.drawer.items[0], last = state.drawer.items.at(-2);
+    last.focus(); state.key('Tab'); assert.equal(state.document.activeElement, first);
+    first.focus(); state.key('Tab', true); assert.equal(state.document.activeElement, last);
 });
 
 test('appearance dialog traps focus, closes on backdrop and returns focus to its opener', () => {

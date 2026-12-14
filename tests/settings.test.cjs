@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'static', 'settings.js'), 'utf8');
 
-function environment(initial = {}, blocked = false) {
+function environment(initial = {}, blocked = false, timers = { setTimeout, clearTimeout }) {
     const stored = new Map(Object.entries(initial));
     const handlers = new Map();
     const classes = new Set();
@@ -25,7 +25,7 @@ function environment(initial = {}, blocked = false) {
         addEventListener(type, listener) { handlers.set(type, listener); },
         dispatchEvent(event) { handlers.get(event.type)?.(event); }
     };
-    vm.runInNewContext(source, { window, document, CustomEvent: class {
+    vm.runInNewContext(source, { window, document, AbortController, ...timers, CustomEvent: class {
         constructor(type, options) { this.type = type; this.detail = options.detail; }
     } });
     return { api: window.WinMNGSettings, window, stored, handlers, classes, nodes, document };
@@ -162,6 +162,37 @@ test('automatic capture ignores legacy backend preferences and never sends or pe
     }
     assert.equal(api.setRemoteDesktop({ backend: 'unsupported' }).backend, 'auto');
     assert.equal(api.setRemoteDesktop({ backend: null }).backend, 'auto');
+});
+
+test('late Remote settings cannot overwrite a newer View only save or the next page load', async () => {
+    const { api, window, stored } = environment();
+    let finish;
+    window.fetch = async (_, options) => ({ ok:true, json:() => options.method === 'PUT'
+        ? { allow_input:false, fps:120 } : new Promise(resolve => { finish = resolve; }) });
+    const loading = api.loadRemoteDesktop();
+    await api.saveRemoteDesktop({ allow_input:false, fps:120 });
+    finish({ allow_input:true, fps:25 });
+    assert.equal((await loading).allow_input, false);
+    const restored = environment(Object.fromEntries(stored)).api.getRemoteDesktop();
+    assert.equal(restored.allow_input, false);
+    assert.equal(restored.fps, 120);
+});
+
+test('a stuck Remote save releases the settings queue and keeps the last confirmed choice', async () => {
+    const timers = new Set();
+    const { api, window } = environment({}, false, {
+        setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); }
+    });
+    api.set({ language: 'vi' });
+    window.fetch = (_, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    const save = api.saveRemoteDesktop({ allow_input: true });
+    for (const expire of timers) expire();
+    await assert.rejects(save, /Hãy thử lại/);
+    assert.equal(timers.size, 0);
+    assert.equal(api.getRemoteDesktop().allow_input, false);
+    window.fetch = async () => ({ ok: true, json: async () => ({ allow_input: true }) });
+    assert.equal((await api.saveRemoteDesktop({ allow_input: true })).allow_input, true);
+    assert.equal(timers.size, 0);
 });
 
 test('obsolete virtual desktop startup values never enter capture settings API patches', async () => {

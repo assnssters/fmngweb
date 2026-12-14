@@ -16,18 +16,22 @@
             display: none;
             position: absolute;
             background-color: #2c2f33;
-            min-width: 160px;
+            width: max-content;
+            min-width: min(250px, calc(var(--shell-viewport-width, 100vw) - 24px));
+            max-width: calc(var(--shell-viewport-width, 100vw) - 24px);
+            max-height: calc(var(--shell-viewport-height, 100dvh) - var(--shell-navbar-height, 64px) - var(--shell-bar-height, 0px) - 44px);
             box-shadow: 0px 8px 16px 0px rgba(0,0,0,0.5);
             z-index: 102;
             border-radius: 4px;
-            top: 28px;
+            top: calc(100% + 2px);
             right: 0;
-            overflow: hidden;
+            overflow: auto;
         }
         .tab-dropdown-content div {
             padding: 7px 10px;
             color: white;
             display: flex;
+            gap: 6px;
             justify-content: space-between;
             align-items: center;
             cursor: pointer;
@@ -36,14 +40,24 @@
         }
         .tab-dropdown-content div:hover { background-color: #23272a; }
         .tab-dropdown-content div.active {
-            background-color: #28a745;
+            background-color: #216f4c;
             color: #fff;
             border-left: 4px solid #fff;
         }
+        .tab-name { flex:1; min-width:0; text-align:left; background:transparent; color:inherit; border:0; padding:6px 0; font:inherit;
+            overflow:hidden; white-space:nowrap; text-overflow:ellipsis; cursor:pointer; }
+        .tab-dropdown-content small { display:block; color:#c2cfdb; padding:9px 10px 4px; font-size:11px; }
+        .close-tab-btn.join-session { background:#215e91; border-color:#518cbd; }
         .close-tab-btn {
-            background: none; border: none; color: #ff5555; cursor: pointer; padding: 5px; border-radius: 5px;
+            flex:none; min-width:28px; min-height:28px; cursor:pointer; padding:5px 7px; border-radius:5px;
+            background:#23272a; border:1px solid #666; color:#fff; font-size:12px;
         }
-        .close-tab-btn:hover { color: #ff0000; background: rgba(255,255,255,0.1); }
+        .close-tab-btn.end-session { color:#ffb0b0; }
+        .close-tab-btn:hover { background:#101214; }
+        @media (max-width:380px) {
+            .tab-dropdown-content div { flex-wrap:wrap; }
+            .tab-name:has(+ .end-session) { flex-basis:100%; }
+        }
         .tab-dropdown.show .tab-dropdown-content { display: block; }
         .xterm-viewport { overflow-y: auto !important; }
         #terminals-wrapper { position: relative; }
@@ -68,6 +82,9 @@
         #terminals-wrapper { min-height: 0; flex: 1 1 auto !important; box-sizing: border-box; }
         #terminals-wrapper > div { min-height: 0; }
         #terminals-wrapper .xterm, #terminals-wrapper .xterm-viewport { min-height: 0; height: 100%; }
+        /* The outer container pans across a larger remote grid. xterm's own
+           viewport still represents exactly one screen of scrollback. */
+        #terminals-wrapper .shared-grid .xterm { height:auto; width:max-content; min-width:100%; }
         #terminals-wrapper .terminal-tui-touch { touch-action: none; }
         .terminal-mobile-input {
             position:fixed; top:var(--shell-input-top, 70px); left:var(--shell-input-left, 8px);
@@ -96,19 +113,50 @@
         .mobile-key-btn i { pointer-events:none; }
         .shell-font-size { display:flex; align-items:center; gap:3px; color:#eee; font-size:11px; }
         .shell-font-size input { width:43px; padding:2px; border:1px solid #666; border-radius:3px; background:#292929; color:#fff; font-size:12px; }
-        .shell-control-strip { display:flex; align-items:center; gap:5px; color:#bbb; font-size:11px; }
+        .shell-toolbar {
+            display:flex; flex:0 0 auto; gap:4px; align-items:center; padding:2px 6px;
+            background:#1e1e1e; border-radius:6px 6px 0 0; border-bottom:1px solid #333;
+        }
+        .shell-toolbar .theme-btn { width:auto; flex:none; min-height:24px; white-space:nowrap; }
+        .shell-control-strip { display:flex; min-width:0; min-height:24px; align-items:center; gap:5px; color:#ddd; font-size:11px; }
+        .shell-control-strip span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+        #shell-status:empty, #shell-status:not(:empty) ~ #shell-control-state { display:none; }
         #shell-take-control { padding:2px 7px; font-size:11px; }
         #terminals-wrapper > div { overflow:auto; }
+        #copyModal {
+            box-sizing:border-box; width:min(800px, calc(100% - 24px)); height:min(740px, calc(var(--shell-viewport-height, 100dvh) - 24px));
+            padding:12px; border:1px solid var(--card-border); border-radius:10px;
+            background:var(--card-bg); color:var(--text-color);
+        }
+        #copyModal[open] { display:flex; flex-direction:column; gap:10px; }
+        #copyModal::backdrop { background:rgba(0,0,0,.65); }
+        #copyModal header, #copyModal footer { display:flex; gap:8px; align-items:center; justify-content:space-between; }
+        #copyModal h2 { margin:0; font-size:16px; }
+        #copyModal button { min-height:36px; padding:6px 10px; width:auto; }
+        #copyModal footer button { flex:1; }
+        #copyModal .secondary { background:var(--card-bg); color:var(--text-color); border:1px solid var(--card-border); }
+        #copyModal .secondary:hover { background:var(--nav-hover-bg); }
+        #copyTextarea {
+            flex:1; min-height:48px; resize:none; padding:10px; border:1px solid var(--card-border);
+            border-radius:5px; background:var(--bg-color); color:var(--text-color);
+            font:14px/1.45 'Fira Code', Consolas, monospace; overflow-wrap:anywhere;
+        }
+        #copyStatus { font-size:13px; color:var(--nav-icon); }
+        #copyStatus:empty { display:none; }
+        @media (max-width:640px) {
+            .shell-toolbar { flex-wrap:wrap; row-gap:1px; }
+            .shell-control-strip { order:1; flex:1 0 100%; justify-content:space-between; }
+        }
+        @media (max-width:360px) { .shell-toolbar .shell-copy-text { display:none; } }
         @media (max-width:380px) { .mobile-key-btn { font-size:10px; height:30px; } }
     </style>
 
     <!-- Toolbar -->
-    <div style="display:flex; flex:0 0 auto; gap:4px; justify-content:flex-end; align-items:center; padding:2px 6px;
-                background:#1e1e1e; border-radius:6px 6px 0 0; border-bottom:1px solid #333;">
-        <button onclick="showCopyModal()" class="theme-btn"
+    <div class="shell-toolbar">
+        <button type="button" onclick="showCopyModal()" class="theme-btn" aria-haspopup="dialog" aria-controls="copyModal"
             style="padding:3px 8px; font-size:11px; background:#17a2b8; border-radius:3px; margin-right:auto;"
-            title="Select and copy terminal text" data-i18n-title="shell.copyTitle">
-            <i class="fas fa-copy"></i> <span data-i18n="shell.select">Select</span>
+            title="Select and copy terminal text" data-i18n-title="shell.copyTitle" aria-label="Select and copy terminal text" data-i18n-aria-label="shell.copyTitle">
+            <i class="fas fa-copy"></i> <span class="shell-copy-text" data-i18n="shell.select">Select</span>
         </button>
 
         <label class="shell-font-size" title="Terminal text size" data-i18n-title="shell.textSize">
@@ -117,16 +165,18 @@
                 aria-label="Terminal text size" data-i18n-aria-label="shell.textSize" onchange="setTerminalFontSize(this.value)">
         </label>
 
-        <span id="shell-control-state" role="status" aria-live="polite" class="shell-control-strip"></span>
-        <button id="shell-take-control" type="button" class="theme-btn" onclick="takeTerminalControl()" hidden data-i18n="shell.takeControl">Take control</button>
-        <span id="shell-status" role="status" aria-live="polite" style="font-size:11px;color:#ddd;overflow:hidden;text-overflow:ellipsis;"></span>
+        <div class="shell-control-strip">
+            <span id="shell-status" role="status" aria-live="polite"></span>
+            <span id="shell-control-state" role="status" aria-live="polite"></span>
+            <button id="shell-take-control" type="button" class="theme-btn" onpointerdown="event.preventDefault()" onclick="takeTerminalControl()" hidden>Take control</button>
+        </div>
         <button onclick="createNewTab('user')" class="theme-btn" data-shell-create
             style="padding:3px 8px; font-size:11px; background:#007acc; border-radius:3px; color:#fff;"
             title="Create a new shell tab" data-i18n-title="shell.newTab">
             <i class="fas fa-plus"></i> Tab
         </button>
         <div class="tab-dropdown" id="tabDropdown">
-            <button onclick="toggleTabMenu()" class="theme-btn"
+            <button onclick="toggleTabMenu()" class="theme-btn" id="tab-menu-toggle" aria-controls="tabMenuList" aria-expanded="false"
                 style="padding:3px 8px; font-size:11px; background:#28a745; border-radius:3px; min-width:70px;"
                 title="Manage terminal tabs" data-i18n-title="shell.manageTabs">
                 <i class="fas fa-list"></i> <span data-i18n="shell.tabs">Tabs</span> (<span id="tab-count">0</span>)
@@ -164,32 +214,53 @@
     </div>
 
     <!-- Copy Modal -->
-    <div id="copyModal" style="display:none; position:absolute; top:0; left:0; right:0; bottom:0; background:rgba(0,0,0,0.8); z-index:9999; flex-direction:column; padding:10px;">
-        <div style="background:#fff; flex:1; border-radius:5px; display:flex; flex-direction:column; overflow:hidden;">
-            <div style="padding:10px; background:#e0e0e0; display:flex; justify-content:space-between; align-items:center; color:#000;">
-                <span style="font-weight:bold;" data-i18n="shell.select">Select</span>
-                <button onclick="document.getElementById('copyModal').style.display='none'" style="background:#dc3545; color:#fff; border:none; padding:5px 15px; border-radius:3px; font-weight:bold; cursor:pointer;" data-i18n="shell.close">Close</button>
-            </div>
-            <textarea id="copyTextarea" style="flex:1; width:100%; border:none; padding:10px; font-family:'Fira Code', Consolas, monospace; font-size:13px; resize:none; color:#333;" readonly></textarea>
-        </div>
-    </div>
+    <dialog id="copyModal" aria-labelledby="copyTitle" onclose="clearTerminalCopy()">
+        <header>
+            <h2 id="copyTitle" data-i18n="shell.output">Terminal output</h2>
+            <button type="button" class="theme-btn secondary" onclick="this.closest('dialog').close()" data-i18n="shell.close">Close</button>
+        </header>
+        <textarea id="copyTextarea" aria-labelledby="copyTitle" readonly autofocus spellcheck="false"
+                  onselect="updateCopySelection()" onselectionchange="updateCopySelection()"></textarea>
+        <div id="copyStatus" role="status"></div>
+        <footer>
+            <button type="button" class="theme-btn secondary" onclick="copyTerminalText(true)" data-i18n="shell.copyAll">Copy all</button>
+            <button type="button" id="copySelection" class="theme-btn" onclick="copyTerminalText(false)" data-i18n="shell.copySelection" disabled>Copy selection</button>
+        </footer>
+    </dialog>
 
 
 <script>
-    window.addEventListener('click', function(e) {
-        if (!e.target.closest('.tab-dropdown button')) {
-            document.querySelectorAll('.tab-dropdown.show').forEach(el => el.classList.remove('show'));
+    window.addEventListener('click', e => {
+        if (!e.target.closest('.tab-dropdown')) closeTabMenu();
+    });
+    window.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && document.getElementById('tabDropdown').classList.contains('show')) {
+            closeTabMenu();
+            document.getElementById('tab-menu-toggle').focus();
         }
     });
-    function toggleTabMenu() { document.getElementById('tabDropdown').classList.toggle('show'); }
+    function closeTabMenu() {
+        document.getElementById('tabDropdown').classList.remove('show');
+        document.getElementById('tab-menu-toggle').setAttribute('aria-expanded', 'false');
+    }
+    function toggleTabMenu() {
+        const dropdown = document.getElementById('tabDropdown');
+        if (dropdown.classList.contains('show')) return closeTabMenu();
+        dropdown.classList.add('show');
+        document.getElementById('tab-menu-toggle').setAttribute('aria-expanded', 'true');
+        refreshTabMenu();
+    }
 
     let tabs = {};
     let activeTabId = null;
+    let otherSessions = [], tabListRequest = 0, tabListFailed = false;
     const TERMINAL_SCROLLBACK_LINES = 3500;
     const terminalSettings = () => window.WinMNGSettings?.get() || { terminalFontSize: 14 };
     const shellText = (key, fallback) => window.WinMNGSettings?.t(key, fallback) || fallback;
     window.WinMNGSettings?.registerTranslations({ vi: {
         'shell.copyTitle':'Chọn và sao chép nội dung terminal', 'shell.select':'Chọn văn bản',
+        'shell.output':'Nội dung terminal', 'shell.copyAll':'Sao chép tất cả', 'shell.copySelection':'Sao chép vùng chọn',
+        'shell.copied':'Đã sao chép.', 'shell.copyManual':'Hãy sao chép phần đã chọn bằng menu của thiết bị hoặc Ctrl+C.',
         'shell.newTab':'Tạo tab shell mới', 'shell.manageTabs':'Quản lý tab terminal',
         'shell.tabs':'Các tab', 'shell.shortcuts':'Phím tắt terminal',
         'shell.keyboard':'Mở hoặc ẩn bàn phím', 'shell.scrollLock':'Giữ vị trí cuộn terminal',
@@ -199,47 +270,99 @@
         'shell.closeFailed':'Không đóng được tab: ', 'shell.createFailed':'Không tạo được tab: ',
         'shell.restoreFailed':'Không tải được các tab: ',
         'shell.textSize':'Cỡ chữ terminal', 'shell.takeControl':'Nhận điều khiển',
+        'shell.fitHere':'Vừa với máy này', 'shell.sharedInput':'Nhập chung',
+        'shell.connections':'kết nối', 'shell.fitOwner':'Theo cỡ máy này',
+        'shell.sharedOwner':'Mọi người có thể nhập. Máy này đặt kích thước và có thể kết thúc phiên.',
+        'shell.sharedGuest':'Mọi người có thể nhập. Chọn Vừa với máy này để đặt kích thước và nhận quyền kết thúc phiên.',
+        'shell.leave':'Rời', 'shell.leaveTitle':'Rời tab trên máy này, giữ phiên đang chạy',
+        'shell.ended':'Phiên đã kết thúc',
+        'shell.otherSessions':'Phiên khác đang chạy', 'shell.join':'Tham gia',
+        'shell.listFailed':'Không tải được các phiên khác. Mở lại danh sách để thử lại.',
+        'shell.outputGap':'Một phần đầu ra đã hết hạn. Đang hiển thị phần gần nhất.',
+        'shell.endAll':'Kết thúc cho tất cả', 'shell.confirmEnd':'Kết thúc phiên này cho tất cả kết nối?',
         'shell.controlled':'Bạn đang điều khiển', 'shell.readOnly':'Chỉ xem — máy khác đang điều khiển',
         'shell.controlAvailable':'Chỉ xem — có thể nhận điều khiển', 'shell.connecting':'Đang kết nối…'
     } });
 
     function terminalCanControl(tab) { return tab.controlled === true || tab.controlled === undefined; }
+    function terminalCanInput(tab) { return tab.sharedInput === true || terminalCanControl(tab); }
+    function sharedInputLabel(tab) {
+        const connections = tab.participants ? ` · ${tab.participants} ${shellText('shell.connections', 'connected')}` : '';
+        return shellText('shell.sharedInput', 'Shared input') + connections;
+    }
     function updateTerminalControl() {
         const tab = activeTerminal();
         const status = document.getElementById('shell-control-state');
         const take = document.getElementById('shell-take-control');
-        if (status) status.textContent = !tab ? '' : tab.controlled === null
-            ? shellText('shell.connecting', 'Connecting…') : terminalCanControl(tab)
-            ? shellText('shell.controlled', 'You have control') : tab.controlAvailable
-            ? shellText('shell.controlAvailable', 'Read only — control is available')
-            : shellText('shell.readOnly', 'Read only — another device has control');
+        let label = '', hint = '';
+        if (tab?.ended) label = shellText('shell.ended', 'Session ended');
+        else if (tab?.controlled === null) label = shellText('shell.connecting', 'Connecting…');
+        else if (tab?.sharedInput) {
+            label = sharedInputLabel(tab);
+            if (tab.controlled) label += ' · ' + shellText('shell.fitOwner', 'Fits this device');
+            hint = tab.controlled
+                ? shellText('shell.sharedOwner', 'Everyone can type. This device sets the size and can end the session.')
+                : shellText('shell.sharedGuest', 'Everyone can type. Fit to this device to set the size and take permission to end the session.');
+        } else if (tab) {
+            label = terminalCanControl(tab) ? shellText('shell.controlled', 'You have control') : tab.controlAvailable
+                ? shellText('shell.controlAvailable', 'Read only — control is available')
+                : shellText('shell.readOnly', 'Read only — another device has control');
+        }
+        if (status) {
+            if (status.textContent !== label) status.textContent = label;
+            status.title = hint || label;
+        }
         if (take) {
+            take.textContent = tab?.sharedInput ? shellText('shell.fitHere', 'Fit to this device') : shellText('shell.takeControl', 'Take control');
+            take.title = hint;
             take.hidden = !tab || tab.controlled !== false;
             take.disabled = !tab?.ws || tab.ws.readyState !== WebSocket.OPEN;
         }
     }
+    function setTerminalInputEnabled(tab, enabled) {
+        tab.term.options.disableStdin = !enabled;
+        tab.inputBridge.input.readOnly = !enabled;
+        if (tab.term.textarea) tab.term.textarea.readOnly = !enabled || tab.mobileInputMode;
+        if (!enabled) {
+            tab.inputBridge.clearContext();
+            if (document.activeElement === tab.inputBridge.input) tab.inputBridge.input.blur();
+            if (tab === activeTerminal()) { stopMobileKeyRepeat(); clearMobileModifiers(); }
+        } else if (tab === activeTerminal() && !tab.mobileInputMode && document.body && document.activeElement === document.body) {
+            focusTerminal(tab);
+        }
+    }
     function applyTerminalControl(tab, state) {
-        const wasControlled = terminalCanControl(tab);
+        const previousControl = tab.controlled;
+        const couldInput = terminalCanInput(tab);
+        const wasShared = tab.sharedInput, previousCount = tab.participants;
+        tab.sharedInput = state.shared_input === true;
+        tab.participants = tab.sharedInput && Number.isSafeInteger(state.participants) && state.participants > 0
+            ? state.participants : null;
         tab.controlled = state.controlled === true;
         tab.controlAvailable = state.available === true;
         tab.controllerKey = tab.controlled && typeof state.controller_key === 'string' ? state.controller_key : '';
-        tab.term.options.disableStdin = !tab.controlled;
-        tab.inputBridge.input.readOnly = !tab.controlled;
-        if (tab.term.textarea) tab.term.textarea.readOnly = !tab.controlled || tab.mobileInputMode;
+        // A join, resize or change of grid owner must not interrupt composition.
+        const canInput = terminalCanInput(tab);
+        if (couldInput !== canInput) setTerminalInputEnabled(tab, canInput);
+        const roleChanged = previousControl !== tab.controlled || wasShared !== tab.sharedInput;
+        if (roleChanged) tab.container.classList.toggle('shared-grid', tab.sharedInput && !tab.controlled);
+        const differentGrid = tab.term.cols !== state.cols || tab.term.rows !== state.rows;
         if (!tab.controlled) {
-            tab.inputBridge.clearContext();
-            if (document.activeElement === tab.inputBridge.input) tab.inputBridge.input.blur();
-            if (wasControlled) { stopMobileKeyRepeat(); clearMobileModifiers(); }
-            if (Number.isInteger(state.cols) && Number.isInteger(state.rows) &&
+            if (differentGrid && Number.isInteger(state.cols) && Number.isInteger(state.rows) &&
                 state.cols >= 1 && state.cols <= 1000 && state.rows >= 1 && state.rows <= 1000)
                 tab.term.resize(state.cols, state.rows);
-        } else if (!wasControlled) {
-            // Only the controller's viewport may change the shared PTY grid.
-            lastTerminalLayout = '';
-            refreshMobileViewport();
+            if (roleChanged || differentGrid) followSharedCursor(tab);
+        } else if (previousControl !== true) {
+            // On reconnect the local grid can already fit while the PTY differs.
+            tab.container.scrollTop = tab.container.scrollLeft = 0;
+            tab.needsInitialResize = differentGrid;
+            if (tab === activeTerminal()) {
+                lastTerminalLayout = '';
+                refreshMobileViewport();
+            }
         }
-        updateTerminalControl();
-        updateTabMenu();
+        if (tab === activeTerminal()) updateTerminalControl();
+        if (roleChanged || previousCount !== tab.participants) updateTabMenu();
     }
     function takeTerminalControl() {
         const tab = activeTerminal();
@@ -335,12 +458,41 @@
         viewportFrame = requestAnimationFrame(() => {
             viewportFrame = null;
             const tab = activeTerminal();
-            if (tab && terminalCanControl(tab) && tab.container.clientWidth > 0 && tab.container.clientHeight > 0) tab.fitAddon.fit();
+            if (tab && terminalCanControl(tab) && tab.container.clientWidth > 0 && tab.container.clientHeight > 0) {
+                tab.fitAddon.fit();
+                if (tab.needsInitialResize) sendTerminalResize(tab, tab.term);
+            } else if (tab) followSharedCursor(tab);
         });
+    }
+    function sendTerminalResize(tab, size) {
+        if (!terminalCanControl(tab) || tab.ws?.readyState !== WebSocket.OPEN) return;
+        tab.needsInitialResize = false;
+        tab.ws.send('\x01' + size.cols + ';' + size.rows);
     }
     function terminalAtBottom(tab) {
         const buffer = tab?.term?.buffer?.active;
         return !buffer || buffer.viewportY >= buffer.baseY - 1;
+    }
+    function followSharedCursor(tab) {
+        if (!tab.sharedInput || tab.controlled || tab.scrollLocked || tab !== activeTerminal() || tab.cursorFrame) return;
+        tab.cursorFrame = requestAnimationFrame(() => {
+            tab.cursorFrame = null;
+            if (!tab.sharedInput || tab.controlled || tab.scrollLocked || tab !== activeTerminal() || !terminalAtBottom(tab)) return;
+            const { term, container } = tab;
+            const buffer = term.buffer.active;
+            const screen = container.querySelector('.xterm-screen');
+            if (buffer.type !== 'normal' || !screen) return;
+            // Only pan the local scroller. scrollIntoView could move the entire
+            // Android visual viewport while the keyboard is open.
+            const width = screen.clientWidth / term.cols, height = screen.clientHeight / term.rows;
+            const x = Math.min(buffer.cursorX, term.cols - 1) * width, y = buffer.cursorY * height;
+            if (x < container.scrollLeft) container.scrollLeft = Math.floor(x);
+            else if (x + width > container.scrollLeft + container.clientWidth)
+                container.scrollLeft = Math.ceil(x + width - container.clientWidth);
+            if (y < container.scrollTop) container.scrollTop = Math.floor(y);
+            else if (y + height > container.scrollTop + container.clientHeight)
+                container.scrollTop = Math.ceil(y + height - container.clientHeight);
+        });
     }
     function rememberTerminalScroll(tab, line = tab.term.buffer.active.viewportY) {
         const buffer = tab.term.buffer.active;
@@ -358,6 +510,7 @@
             tab.heldScrollY = null;
             tab.restoringScrollY = null;
             tab.term.scrollToBottom();
+            followSharedCursor(tab);
         }
     }
     function restoreTerminalScroll(tab) {
@@ -417,7 +570,7 @@
     }
     function sendMobileKey(name) {
         const tab = activeTerminal();
-        if (!tab) return;
+        if (!tab || !terminalCanInput(tab)) return;
         const data = terminalKeySequence(tab.term, name, mobileToolbarState);
         if (!data) return;
         if (tab.inputBridge.control(data)) clearMobileModifiers();
@@ -461,6 +614,8 @@
                 if (tab) setTerminalScrollLock(tab, mobileToolbarState.scrollLocked);
                 return;
             }
+            const tab = activeTerminal();
+            if (!tab || !terminalCanInput(tab)) return;
             if (action === 'ctrl' || action === 'alt') {
                 mobileToolbarState[action] = !mobileToolbarState[action];
                 button.classList.toggle('latched', mobileToolbarState[action]);
@@ -715,7 +870,7 @@
 
     function sendTerminalData(tab, data) {
         if (!data) return true;
-        if (!terminalCanControl(tab)) return false;
+        if (!terminalCanInput(tab)) return false;
         const ws = tab.ws;
         if (!ws || ws.readyState !== WebSocket.OPEN) return false;
         // Split large pastes below the server's 64 KiB message limit, preserving
@@ -738,12 +893,33 @@
     }
 
     function sendTerminalBinary(tab, data) {
-        if (!terminalCanControl(tab)) return false;
+        if (!terminalCanInput(tab)) return false;
         if (!tab.ws || tab.ws.readyState !== WebSocket.OPEN) return false;
         const bytes = typeof data === 'string'
             ? Uint8Array.from(data, character => character.charCodeAt(0) & 255) : data;
         for (let offset = 0; offset < bytes.length; offset += 32768) tab.ws.send(bytes.slice(offset, offset + 32768));
         return true;
+    }
+
+    function setupTerminalData(tab) {
+        const { term } = tab;
+        // Bundled xterm 5.3 emits onUserInput synchronously before onData for
+        // keys, paste, composition and mouse, but not for automatic replies.
+        // Match the event source so even a literal CPR pasted by a user survives.
+        let userInput = false;
+        const core = term._core?.coreService;
+        const marker = core?.onUserInput?.(() => { userInput = true; });
+        term.onData(data => {
+            const fromUser = userInput;
+            userInput = false;
+            if (tab.sharedInput && !terminalCanControl(tab) && !fromUser) {
+                // Only one response per query, especially ConPTY's cursor probe.
+                // If the private marker changes, keep ordinary typing functional.
+                if (marker || /^\x1b(?:\[\??\d+;\d+R|\[0n|\[[?>][\d;]+c|\[\??\d+;\d+\$y|\[[IO]|\[[468];\d+;\d+t|\](?:4|1[012]);.*|P[01]\$r.*)$/.test(data)) return;
+            }
+            sendTerminalData(tab, data);
+        });
+        term.onBinary(data => sendTerminalBinary(tab, data));
     }
 
     function terminalCellAt(tab, touch) {
@@ -793,7 +969,7 @@
             gesture = { x:touch.clientX, y:touch.clientY, lastY:touch.clientY,
                 at:Date.now(), moved:false, interactive };
             if (interactive) cancelNative(event);
-            else {
+            else if (terminalCanInput(tab)) {
                 if (!tab.mobileInputMode) tab.inputBridge.clearContext();
                 tab.mobileInputMode = true;
                 if (term.textarea) term.textarea.readOnly = true;
@@ -851,7 +1027,7 @@
     }
 
     function focusTerminal(tab, mobile = tab.mobileInputMode) {
-        if (!terminalCanControl(tab)) return;
+        if (!terminalCanInput(tab)) return;
         if (tab.mobileInputMode !== mobile) tab.inputBridge.clearContext();
         tab.mobileInputMode = mobile;
         if (tab.term.textarea) tab.term.textarea.readOnly = mobile;
@@ -866,20 +1042,54 @@
         else focusTerminal(tab, true);
     }
 
-    function showCopyModal() {
-        if (!activeTabId || !tabs[activeTabId]) return;
-        const term = tabs[activeTabId].term;
-        let lines = [];
-        const buffer = term.buffer.active;
+    function terminalBufferText(buffer) {
+        const lines = [];
         for (let i = 0; i < buffer.length; i++) {
-            lines.push(buffer.getLine(i)?.translateToString(true) || '');
+            const line = buffer.getLine(i);
+            // Soft wrapping depends on the participant's grid, not the command.
+            if (i && !line?.isWrapped) lines.push('\n');
+            lines.push(line?.translateToString(true) || '');
         }
-        let text = lines.join('\n').replace(/\n+$/, '');
-        const modal = document.getElementById('copyModal');
+        return lines.join('').replace(/\n+$/, '');
+    }
+    let copyRequest = 0;
+    function updateCopySelection() {
         const textarea = document.getElementById('copyTextarea');
-        textarea.value = text;
-        modal.style.display = 'flex';
-        setTimeout(() => { textarea.scrollTop = textarea.scrollHeight; textarea.focus(); }, 50);
+        document.getElementById('copySelection').disabled = textarea.selectionStart === textarea.selectionEnd;
+    }
+    function clearTerminalCopy() {
+        if (document.getElementById('copyModal').open) return;
+        copyRequest++;
+        document.getElementById('copyTextarea').value = '';
+        document.getElementById('copyStatus').textContent = '';
+    }
+    function showCopyModal() {
+        const tab = activeTerminal();
+        if (!tab) return;
+        stopMobileKeyRepeat();
+        const textarea = document.getElementById('copyTextarea');
+        textarea.value = terminalBufferText(tab.term.buffer.active);
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        updateCopySelection();
+        document.getElementById('copyModal').showModal();
+        textarea.scrollTop = textarea.scrollHeight;
+    }
+    async function copyTerminalText(all) {
+        const textarea = document.getElementById('copyTextarea');
+        const start = all ? 0 : textarea.selectionStart, end = all ? textarea.value.length : textarea.selectionEnd;
+        if (start === end) return;
+        const request = ++copyRequest;
+        const status = document.getElementById('copyStatus');
+        status.textContent = '';
+        try {
+            await navigator.clipboard.writeText(textarea.value.slice(start, end));
+            if (request === copyRequest) status.textContent = shellText('shell.copied', 'Copied.');
+        } catch (_) {
+            if (request !== copyRequest || !document.getElementById('copyModal').open) return;
+            textarea.focus({ preventScroll:true });
+            textarea.setSelectionRange(start, end);
+            status.textContent = shellText('shell.copyManual', 'Use your device’s Copy menu or Ctrl+C to copy the selection.');
+        }
     }
 
 
@@ -890,15 +1100,33 @@
         return (path.startsWith('/') ? "'" + path.replace(/'/g, "'\"'\"'") + "'" : `"${path}"`) + '\r';
     }
     let shellPageStopped = false;
+    let reconnectSessions = null;
+    async function reconnectTerminal(tabId, tab, socket) {
+        const current = () => !shellPageStopped && tabs[tabId] === tab && tab.ws === socket && !tab.closing;
+        if (!current()) return;
+        // A closed PTY and a temporary network loss can both arrive as a plain
+        // WebSocket close through a relay. Share one lookup between dropped tabs.
+        reconnectSessions ??= shellRequest('/api/shell/sessions').finally(() => { reconnectSessions = null; });
+        const sessions = await reconnectSessions.catch(() => null);
+        if (!current()) return;
+        if (Array.isArray(sessions) && !sessions.some(session => session.id === tab.sid)) {
+            tab.ended = true;
+            updateTerminalControl();
+            updateTabMenu();
+            return;
+        }
+        connectWS(tabId);
+    }
     function connectWS(tabId) {
         const t = tabs[tabId];
-        if (!t || t.closing || shellPageStopped) return;
+        if (!t || t.closing || t.ended || shellPageStopped) return;
         clearTimeout(t.reconnectTimer);
 
         // Close old WS if any
         if (t.ws) { try { t.ws.onclose = null; t.ws.close(); } catch(e){} }
 
-        const ws = new WebSocket(buildWsUrl(`/ws/shell?sid=${encodeURIComponent(t.sid)}&output_ack=true&control=true`));
+        const resume = Number.isSafeInteger(t.outputOffset) ? '&output_from=' + t.outputOffset : '';
+        const ws = new WebSocket(buildWsUrl(`/ws/shell?sid=${encodeURIComponent(t.sid)}&output_ack=true&control=true${resume}`));
         t.ws = ws;
         ws.binaryType = 'arraybuffer';
         const outputDecoder = new TextDecoder('utf-8');
@@ -907,9 +1135,6 @@
 
         ws.onopen = () => {
             if (shellPageStopped || tabs[tabId] !== t || t.ws !== ws) return;
-            ws.send('\x01' + t.term.cols + ';' + t.term.rows);
-            t.inputBridge.commit();
-            
             // Execute run parameter if present (only once globally for the newly initiated tab)
             if (window._runPendingTabId === t.id) {
                 const params = new URLSearchParams(window.location.search);
@@ -931,18 +1156,25 @@
                 const bytes = new Uint8Array(e.data);
                 if (bytes.length === 4 && bytes[0] === 87 && bytes[1] === 77 && bytes[2] === 83 && bytes[3] === 49) {
                     acknowledgeOutput = true;
-                    // Older servers emit only WMS1. New servers send WMC1
-                    // first, so viewers stay read-only throughout handshake.
-                    if (t.controlled === null) {
-                        t.controlled = true;
-                        t.term.options.disableStdin = false;
-                        t.inputBridge.input.readOnly = false;
-                        updateTerminalControl();
-                    }
+                    // WMC1 always precedes WMS1 when control is negotiated.
+                    if (t.controlled === null) applyTerminalControl(t, { controlled:true });
                     return;
                 }
                 if (bytes.length > 4 && bytes[0] === 87 && bytes[1] === 77 && bytes[2] === 67 && bytes[3] === 49) {
-                    try { applyTerminalControl(t, JSON.parse(outputDecoder.decode(bytes.subarray(4)))); } catch (_) { ws.close(); }
+                    try {
+                        const state = JSON.parse(outputDecoder.decode(bytes.subarray(4)));
+                        if (Number.isSafeInteger(state.output_start) && state.output_start >= 0) {
+                            if (Number.isSafeInteger(t.outputOffset) && state.output_start !== t.outputOffset) {
+                                // A gap may have swallowed the escape sequences that leave a TUI.
+                                // Cancel partial input, restore the normal buffer and reset modes
+                                // in parser order, preserving the user's existing scrollback.
+                                const reset = '\x18\x1b[?47;1000;1005;1006;1015l\x1b[!p';
+                                writeTerminalOutput(t, reset + '\r\n[' + shellText('shell.outputGap', 'Some output expired. Showing the most recent output.') + ']\r\n');
+                            }
+                            t.outputOffset = state.output_start;
+                        }
+                        applyTerminalControl(t, state);
+                    } catch (_) { ws.close(); }
                     return;
                 }
             }
@@ -955,19 +1187,26 @@
                 if (!shellPageStopped && tabs[tabId] === t && t.ws === ws && ws.readyState === WebSocket.OPEN)
                     ws.send('\x02ack:' + bytes);
             } : undefined);
+            // xterm keeps its write queue across socket changes. Resume past
+            // every enqueued byte, even when its parser callback is pending.
+            if (Number.isSafeInteger(t.outputOffset)) t.outputOffset += bytes;
         };
 
         ws.onerror = () => {};
 
         ws.onclose = () => {
             // Auto-reconnect if the tab still exists (session is alive on server)
-            if (tabs[tabId] === t && t.ws === ws && !t.closing && !shellPageStopped) {
+            if (tabs[tabId] === t && t.ws === ws && !shellPageStopped) {
+                const wasEnabled = t.controlled === true || t.sharedInput;
                 t.controlled = null;
+                t.sharedInput = false;
+                t.participants = null;
                 t.controllerKey = '';
+                if (wasEnabled) setTerminalInputEnabled(t, false);
                 updateTerminalControl();
-                t.reconnectTimer = setTimeout(() => {
-                    if (tabs[tabId] === t && t.ws === ws) connectWS(tabId);
-                }, 2000);
+                updateTabMenu();
+                if (t.closing) return;
+                t.reconnectTimer = setTimeout(() => reconnectTerminal(tabId, t, ws), 2000);
             }
         };
     }
@@ -987,6 +1226,7 @@
     // ─── Attach to an existing server session ───────────────────────────────
     function attachTab(sid, type, name) {
         const tabId = 'tab_' + sid;
+        if (tabs[tabId]) return switchTab(tabId);
 
         const container = document.createElement('div');
         container.style.cssText = 'width:100%; height:100%; display:none;';
@@ -1007,7 +1247,8 @@
 
         const t = { id: tabId, sid, name, type, term, fitAddon, container, ws:null,
                     mobileInputMode:prefersMobileKeyboard(), scrollLocked:mobileToolbarState.scrollLocked,
-                    mouseEncoding:'legacy', controlled:null, controlAvailable:false, controllerKey:'' };
+                    mouseEncoding:'legacy', controlled:null, sharedInput:false, participants:null,
+                    controlAvailable:false, controllerKey:'' };
         term.options.disableStdin = true;
         const input = document.createElement('textarea');
         input.className = 'terminal-mobile-input';
@@ -1018,21 +1259,22 @@
         input.setAttribute('autocapitalize', 'off');
         input.setAttribute('enterkeyhint', 'send');
         input.spellcheck = false;
+        input.readOnly = true;
         input.rows = 1;
         container.appendChild(input);
         t.inputBridge = createTerminalInputBridge(input, data => sendTerminalData(t, data), { term });
         tabs[tabId] = t;
         if (term.textarea) {
-            term.textarea.readOnly = t.mobileInputMode;
+            term.textarea.readOnly = true;
             term.textarea.addEventListener('focus', () => {
-                if (t.mobileInputMode && terminalCanControl(t)) t.inputBridge.focus();
+                if (t.mobileInputMode && terminalCanInput(t)) t.inputBridge.focus();
             });
         }
         setupTerminalTouch(t);
         setupTerminalOutput(t);
         container.addEventListener('pointerdown', event => {
             if (event.pointerType === 'mouse') {
-                if (!terminalCanControl(t)) return;
+                if (!terminalCanInput(t)) return;
                 if (t.mobileInputMode) t.inputBridge.clearContext();
                 t.mobileInputMode = false;
                 if (term.textarea) term.textarea.readOnly = false;
@@ -1042,20 +1284,15 @@
         // Forward resizes & keystrokes
         term.onResize(size => {
             restoreTerminalScroll(t);
-            const w = tabs[tabId]?.ws;
-            if (terminalCanControl(t) && w && w.readyState === WebSocket.OPEN) {
-                w.send('\x01' + size.cols + ';' + size.rows);
-            }
+            if (tabs[tabId] === t) sendTerminalResize(t, size);
         });
-        term.onData(data => {
-            sendTerminalData(t, data);
-        });
-        term.onBinary(data => sendTerminalBinary(t, data));
+        term.onCursorMove(() => followSharedCursor(t));
+        setupTerminalData(t);
         connectWS(tabId);
         switchTab(tabId);
     }
 
-    // ─── Close tab & destroy session on server ──────────────────────────────
+    // ─── Leave a local tab or end the server session ──────────────────────
     function shellStatus(message = '') {
         const status = document.getElementById('shell-status');
         if (status) status.textContent = message;
@@ -1074,25 +1311,31 @@
             throw error;
         } finally { clearTimeout(timer); }
     }
-    async function closeTab(tabId, event) {
+    function leaveOnly(tab) {
+        return !terminalCanControl(tab) || (tab.sharedInput && (tab.participants !== 1 || !tab.controllerKey));
+    }
+    async function closeTab(tabId, event, endForAll = false) {
         if (event) event.stopPropagation();
         const t = tabs[tabId];
         if (!t || t.closing) return;
+        if (endForAll) {
+            if (!t.sharedInput || !t.controlled || !t.controllerKey ||
+                !window.confirm(`${t.name} — ${sharedInputLabel(t)}\n${shellText('shell.confirmEnd', 'End this session for everyone?')}`)) return;
+        } else if (leaveOnly(t)) {
+            disposeLocalTab(tabId, t);
+            return;
+        }
         t.closing = true;
         clearTimeout(t.reconnectTimer);
         shellStatus(shellText('shell.closing', 'Closing tab…'));
         updateTabMenu();
 
-        // A viewer closes only its local view; server-side session deletion
-        // remains protected by the controller key.
-        if (t.controlled === false) {
-            disposeLocalTab(tabId, t);
-            return;
-        }
-
-        // Tell server to kill the PTY
+        // Recheck the participant count under the server's session lock.
         try {
-            await shellRequest(`/api/shell/sessions/${encodeURIComponent(t.sid)}${t.controllerKey ? '?controller_key=' + encodeURIComponent(t.controllerKey) : ''}`, { method:'DELETE' }, true);
+            let url = `/api/shell/sessions/${encodeURIComponent(t.sid)}`;
+            if (t.controllerKey) url += '?controller_key=' + encodeURIComponent(t.controllerKey);
+            if (t.sharedInput && !endForAll) url += '&if_alone=true';
+            await shellRequest(url, { method:'DELETE' }, true);
         } catch (error) {
             t.closing = false;
             shellStatus(shellText('shell.closeFailed', 'Could not close tab: ') + error.message);
@@ -1104,19 +1347,31 @@
     }
     function disposeLocalTab(tabId, tab = tabs[tabId]) {
         if (!tab) return;
+        clearTimeout(tab.reconnectTimer);
         if (tab.ws) { tab.ws.onclose = null; try { tab.ws.close(); } catch(e) {} }
         tab.inputBridge.dispose();
         tab.heldScrollMarker?.dispose();
+        if (tab.cursorFrame) cancelAnimationFrame(tab.cursorFrame);
+        // Bundled xterm 5.3 can call syncScrollArea from its startup timer
+        // or refresh an already disposed renderer on the next animation frame.
+        const viewport = tab.term._core?.viewport;
+        if (viewport) {
+            if (viewport._refreshAnimationFrame != null) cancelAnimationFrame(viewport._refreshAnimationFrame);
+            viewport.syncScrollArea = () => {};
+        }
         tab.term.dispose();
         tab.container.remove();
         delete tabs[tabId];
         shellStatus();
         if (activeTabId === tabId) {
+            stopMobileKeyRepeat();
+            clearMobileModifiers();
             const keys = Object.keys(tabs);
             if (keys.length > 0) switchTab(keys[0]);
             else activeTabId = null;
         }
-        updateTabMenu();
+        if (document.getElementById('tabDropdown')?.classList.contains('show')) refreshTabMenu();
+        else updateTabMenu();
         updateTerminalControl();
     }
 
@@ -1134,11 +1389,31 @@
         activeTabId = tabId;
         // Restoring a server session must not summon the keyboard. Explicit
         // terminal taps and the Keyboard key are the mobile focus actions.
-        setTimeout(() => { refreshMobileViewport(); if (!t.mobileInputMode) focusTerminal(t); }, 50);
+        setTimeout(() => {
+            if (t !== activeTerminal()) return;
+            refreshMobileViewport();
+            if (!t.mobileInputMode && document.activeElement !== t.term.textarea) focusTerminal(t);
+        }, 50);
         updateTabMenu();
         updateTerminalControl();
     }
 
+    async function refreshTabMenu() {
+        const request = ++tabListRequest;
+        otherSessions = [];
+        tabListFailed = false;
+        updateTabMenu();
+        try {
+            const sessions = await shellRequest('/api/shell/sessions');
+            if (request !== tabListRequest || shellPageStopped) return;
+            otherSessions = sessions.filter(s => !tabs['tab_' + s.id]);
+            if (!otherSessions.length) return;
+        } catch (_) {
+            if (request !== tabListRequest || shellPageStopped) return;
+            tabListFailed = true;
+        }
+        updateTabMenu();
+    }
     function updateTabMenu() {
         const menu  = document.getElementById('tabMenuList');
         const count = document.getElementById('tab-count');
@@ -1146,39 +1421,69 @@
         count.innerText = keys.length;
         menu.innerHTML  = '';
 
-        if (keys.length === 0) {
-            const empty = document.createElement('div');
-            empty.style.cssText = 'color:#aaa;cursor:default;padding:10px 16px;';
-            empty.textContent = shellText('shell.noTabs', 'No terminal tabs');
-            menu.appendChild(empty);
-            return;
+        function note(text) {
+            const label = document.createElement('small');
+            label.textContent = text;
+            menu.appendChild(label);
         }
-
-        keys.forEach(key => {
-            const t   = tabs[key];
+        function row(t, open) {
             const div = document.createElement('div');
-            if (key === activeTabId) div.className = 'active';
-            div.onclick = () => switchTab(key);
-
             const icon = document.createElement('i');
             icon.className = 'fas fa-terminal';
             icon.style.marginRight = '5px';
-            const txt = document.createElement('span');
+            const txt = document.createElement('button');
+            txt.className = 'tab-name';
+            txt.onclick = () => { closeTabMenu(); open(); };
             txt.appendChild(icon);
             txt.appendChild(document.createTextNode(t.name));
+            txt.title = t.sharedInput ? `${t.name} — ${sharedInputLabel(t)}` : t.name;
+            div.appendChild(txt);
+            menu.appendChild(div);
+            return { div, txt };
+        }
+        keys.forEach(key => {
+            const t = tabs[key];
+            const { div, txt } = row(t, () => switchTab(key));
+            if (key === activeTabId) div.className = 'active';
+
+            const local = leaveOnly(t);
+            if (local && t.sharedInput && t.controlled && t.controllerKey) {
+                const end = document.createElement('button');
+                end.className = 'close-tab-btn end-session';
+                end.disabled = !!t.closing;
+                end.textContent = shellText('shell.endAll', 'End for everyone');
+                end.onclick = e => closeTab(key, e, true);
+                div.appendChild(end);
+            }
 
             const btn = document.createElement('button');
             btn.className = 'close-tab-btn';
             btn.disabled = !!t.closing;
             btn.setAttribute('aria-busy', String(!!t.closing));
-            btn.title     = shellText('shell.closeTab', 'Close tab');
-            btn.innerHTML = '<i class="fas fa-times"></i>';
+            btn.title = local && !t.ended ? shellText('shell.leaveTitle', 'Leave this tab on this device and keep the session running')
+                : shellText('shell.closeTab', 'Close tab');
+            btn.setAttribute('aria-label', btn.title);
+            if (t.ended) {
+                txt.appendChild(document.createTextNode(' · ' + shellText('shell.ended', 'Session ended')));
+                btn.textContent = shellText('shell.close', 'Close');
+            } else if (local) btn.textContent = shellText('shell.leave', 'Leave');
+            else btn.innerHTML = '<i class="fas fa-times"></i>';
             btn.onclick   = (e) => closeTab(key, e);
 
-            div.appendChild(txt);
             div.appendChild(btn);
-            menu.appendChild(div);
         });
+        const available = otherSessions.filter(s => !tabs['tab_' + s.id]);
+        if (tabListFailed) note(shellText('shell.listFailed', 'Could not load other sessions. Reopen the list to retry.'));
+        else if (available.length) note(shellText('shell.otherSessions', 'Other running sessions'));
+        else if (!keys.length) note(shellText('shell.noTabs', 'No terminal tabs'));
+        for (const session of available) {
+            const { div, txt } = row(session, () => attachTab(session.id, session.type, session.name));
+            const join = document.createElement('button');
+            join.className = 'close-tab-btn join-session';
+            join.textContent = shellText('shell.join', 'Join');
+            join.onclick = txt.onclick;
+            div.appendChild(join);
+        }
     }
 
     window.WinMNGSettings?.subscribe(settings => {
