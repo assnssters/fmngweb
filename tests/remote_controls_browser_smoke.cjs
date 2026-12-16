@@ -19,6 +19,22 @@ async function until(check, label, timeout = 12000) {
     }
     throw new Error(`Timed out: ${label}${lastError ? ` (${lastError.message})` : ''}`);
 }
+// Runs in the page after the production pointerup handler. Capture the brief
+// suppression state and retargeted click in that event, before CDP round trips
+// or the automatic timeout can consume the compatibility-click window.
+function observeToolbarOpening(point) {
+    const state = () => ({ keyboard: remoteKeyboard.isOpen(), keys: remoteKeybar.hidden, zoom: viewControls.hidden,
+        settings: document.getElementById('rdp-settings-modal').style.display, fullscreen: !!document.fullscreenElement });
+    window.__toolbarOpening = null;
+    remoteToolbarHandle.addEventListener('pointerup', event => {
+        const collapsed = remoteToolbarState.collapsed;
+        const suppressed = remoteToolbarDock.classList.contains('toolbar-open-suppress');
+        const button = document.elementFromPoint(point.x, point.y)?.closest('button');
+        button?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, clientX: point.x, clientY: point.y }));
+        window.__toolbarOpening = { trusted: event.isTrusted, collapsed, suppressed, retargeted: button?.id, afterClick: state() };
+    }, { once: true });
+    return state();
+}
 async function main() {
     if (!sourceAvailable('monitor.html')) {
         console.log('Remote controls source smoke skipped: monitor section not installed.');
@@ -128,12 +144,13 @@ async function main() {
                 if(url.pathname==='/api/monitor/action'){window.__remoteActions.push(JSON.parse(options.body));return Promise.resolve(new Response('{}',{headers:{'content-type':'application/json'}}));}
                 return nativeFetch(input,options);
             };
-            window.streamStarts=0;
+            window.streamStarts=0;window.__remoteSockets=[];
             window.WebSocket=class {
-                constructor(){
-                    window.streamStarts++;this.readyState=0;this.sent=[];this.pixels=[];
-                    window.openStream=()=>{this.readyState=1;this.onopen?.();};
+                constructor(url){
+                    this.url=url;this.readyState=0;this.sent=[];this.pixels=[];window.__remoteSockets.push(this);
+                    if(new URL(url).pathname==='/ws/rdp') {window.streamStarts++;window.openStream=()=>this.open();}
                 }
+                open(){this.readyState=1;this.onopen?.();}
                 send(data){
                     const message=JSON.parse(data);
                     this.sent.push(message);
@@ -269,12 +286,14 @@ async function main() {
             await evaluate(`remoteToolbarState.side=${JSON.stringify(side)};remoteToolbarState.position=0.5;remoteToolbarState.collapsed=true;positionRemoteToolbar();true`);
             await settle();
             const oldGrip = await evaluate(`(() => {const r=remoteToolbarHandle.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
-            const beforeOpen = await evaluate('({keyboard:remoteKeyboard.isOpen(),keys:remoteKeybar.hidden,zoom:viewControls.hidden,settings:document.getElementById("rdp-settings-modal").style.display,fullscreen:!!document.fullscreenElement})');
+            const beforeOpen = await evaluate(`(${observeToolbarOpening.toString()})(${JSON.stringify(oldGrip)})`);
             await tap('#remote-toolbar-handle');
-            assert.equal(await evaluate('remoteToolbarState.collapsed'), false, 'trusted touch opens the '+side+' sidebar once');
-            assert.equal(await evaluate('remoteToolbarDock.classList.contains("toolbar-open-suppress")'), true, 'opening suppresses the delayed button press paint');
-            const retargeted = await evaluate(`(() => {const button=document.elementFromPoint(${oldGrip.x},${oldGrip.y}).closest('button');button.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:1,clientX:${oldGrip.x},clientY:${oldGrip.y}}));return button.id;})()`);
-            assert.equal(retargeted, 'view-controls-btn', 'opening puts a control beneath the previous grip on the '+side);
+            const opening = await evaluate('__toolbarOpening');
+            assert.equal(opening?.trusted, true, 'opening observation runs in the trusted touch release');
+            assert.equal(opening.collapsed, false, 'trusted touch opens the '+side+' sidebar once');
+            assert.equal(opening.suppressed, true, 'opening suppresses the delayed button press paint');
+            assert.equal(opening.retargeted, 'view-controls-btn', 'opening puts a control beneath the previous grip on the '+side);
+            assert.deepEqual(opening.afterClick, beforeOpen, 'the retargeted click cannot activate a control during the opening event');
             assert.deepEqual(await evaluate('({keyboard:remoteKeyboard.isOpen(),keys:remoteKeybar.hidden,zoom:viewControls.hidden,settings:document.getElementById("rdp-settings-modal").style.display,fullscreen:!!document.fullscreenElement})'), beforeOpen, 'opening never activates the newly exposed control');
             await tap('#view-controls-btn');
             assert.equal(await evaluate('remoteToolbarDock.classList.contains("toolbar-open-suppress")'), false, 'a fresh control tap restores normal button feedback');
@@ -378,7 +397,7 @@ async function main() {
         // Drive the full settings and draw path with an isolated desktop that appears after startup.
         await evaluate(`(async () => {
             const original = window.fetch;
-            window.fetch = (path, options) => path === '/api/monitor/list'
+            window.fetch = (path, options) => path === '/api/monitor/list' || path === '/api/monitor/list?refresh=1'
                 ? Promise.resolve(new Response('[{"monitor":1,"label":"Display 1"}]')) : original(path, options);
             await refreshDisplays(document.querySelector('.rdp-display-row button'));
             openStream();
@@ -430,6 +449,75 @@ async function main() {
                 fps:60,quality:65,scale:0.7,resolution:'854x480',frame_ack:true,frame_window:2}], 'the first handshake uses the latest profile and resolution');
             assert.equal(await evaluate('JSON.parse(localStorage.getItem(RDP_STORAGE_KEY)).monitorKey'), 'local:2');
         }
+        // Discovered displays can share a monitor number. Keep their stable
+        // source identity through DOM selection, refreshes and both transports.
+        const firstSource = 'a'.repeat(64), secondSource = 'b'.repeat(64);
+        const sourceKey = source => `source:${source}:monitor:1`;
+        const sourceDisplays = [
+            { source: firstSource, monitor: 1, backend: 'x11', display: ':1', label: '<img src=x onerror="window.__unsafeDisplay=true"> · X11 :1' },
+            { source: secondSource, monitor: 1, backend: 'wayland', display: 'wayland-0', label: 'Wayland · Tiếng Việt 🎉' }
+        ];
+        await call('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+            if(location.search!=='?sources') return;
+            window.__sourceDisplays=${JSON.stringify(sourceDisplays)};
+            window.__sourceListRequests=[];window.__sourceClipboard=[];
+            const original=window.fetch;
+            window.fetch=(input,options={})=>{
+                if(input==='/api/monitor/list' || input==='/api/monitor/list?refresh=1') {
+                    window.__sourceListRequests.push(input);
+                    return Promise.resolve(new Response(JSON.stringify(window.__sourceDisplays)));
+                }
+                const url=new URL(typeof input==='string'?input:input.url,location.href);
+                if(url.pathname==='/api/clipboard') {
+                    window.__sourceClipboard.push({url:url.pathname+url.search,body:options.body ? JSON.parse(options.body) : null});
+                    return Promise.resolve(new Response('{"text":""}'));
+                }
+                return original(input,options);
+            };
+        })();` });
+        await evaluate(`localStorage.setItem(RDP_STORAGE_KEY,JSON.stringify({codec:'jpeg',monitorKey:'local:1',clipC2S:true}));true`);
+        await call('Page.navigate', { url: url+'?sources' });
+        await until(() => evaluate('location.search==="?sources" && !initialDiscovery && streamStarts===1'), 'source discovery from legacy preferences');
+        assert.deepEqual(await evaluate('[...document.getElementById("setting-monitor").options].map(opt=>({value:opt.value,source:opt.dataset.source,label:opt.textContent,children:opt.children.length}))'),
+            sourceDisplays.map(display => ({ value: sourceKey(display.source), source: display.source, label: display.label, children: 0 })),
+            'real option elements preserve distinct identities and render display labels as text');
+        assert.equal(await evaluate('window.__unsafeDisplay===undefined'), true);
+        assert.equal(await evaluate('getCurrentCfg().source'), firstSource);
+        await evaluate('openStream();true');
+        assert.deepEqual(await evaluate('[wsConn.sent[0].source,wsConn.sent[0].monitor,wsConn.sent[0].session_id]'), [firstSource,1,null]);
+        await evaluate('(async()=>{__sourceDisplays.reverse();await refreshDisplays();return true;})()');
+        assert.deepEqual(await evaluate('[getCurrentCfg().source,streamStarts]'), [firstSource,1], 'a reordered cached scan retains a migrated source before any preference save');
+        assert.deepEqual(await evaluate('__sourceListRequests'), ['/api/monitor/list','/api/monitor/list']);
+        await evaluate(`const sourceSelect=document.getElementById('setting-monitor');sourceSelect.value=${JSON.stringify(sourceKey(secondSource))};sourceSelect.dispatchEvent(new Event('change',{bubbles:true}));openStream();true`);
+        assert.deepEqual(await evaluate('[wsConn.sent[0].source,JSON.parse(localStorage.getItem(RDP_STORAGE_KEY)).monitorKey,__remoteSockets[0].readyState]'),
+            [secondSource,sourceKey(secondSource),3], 'the real monitor change handler saves the source and replaces the stream');
+        await evaluate(`(async()=>{await sendAction('text',{text:'Nguồn Wayland 🎉'});clipboardSync.write('Clipboard tiếng Việt');return true;})()`);
+        await until(() => evaluate('__sourceClipboard.length===1'), 'source clipboard upload');
+        assert.deepEqual(await evaluate('__remoteActions.at(-1)'), {action:'text',type:'mouse',monitor:1,session_id:null,source:secondSource,text:'Nguồn Wayland 🎉'});
+        assert.deepEqual(await evaluate('__sourceClipboard[0]'), {url:'/api/clipboard',body:{monitor:1,session_id:null,source:secondSource,text:'Clipboard tiếng Việt'}});
+        await evaluate(`(async()=>{
+            wsConn.onmessage({data:JSON.stringify({type:'capabilities',input_ws_path:'/ws/rdp/input'})});
+            const input=__remoteSockets.at(-1);input.open();
+            input.onmessage({data:JSON.stringify({type:'capabilities',input_ws:true,input_ack:true})});
+            await sendAction('key',{key:'Enter'});return true;
+        })()`);
+        assert.deepEqual(await evaluate('(()=>{const input=__remoteSockets.at(-1);return [new URL(input.url).pathname,input.sent[0].source,input.sent[1].data.source,input.sent[1].data.key,__remoteActions.length];})()'),
+            ['/ws/rdp/input',secondSource,secondSource,'Enter',1], 'dedicated input handshake and action use the selected source');
+        await evaluate(`(async()=>{
+            __sourceDisplays=__sourceDisplays.filter(display=>display.source===${JSON.stringify(firstSource)});
+            await refreshDisplays(document.querySelector('.rdp-display-row button'));openStream();
+            document.getElementById('setting-quality').value='81';await updateRDPConfig('quality');return true;
+        })()`);
+        assert.deepEqual(await evaluate('[__sourceListRequests.at(-1),wsConn.sent[0].source,wsConn.sent.at(-1).source,JSON.parse(localStorage.getItem(RDP_STORAGE_KEY)).monitorKey,document.querySelector(".rdp-display-row button").disabled]'),
+            ['/api/monitor/list?refresh=1',firstSource,firstSource,sourceKey(secondSource),false], 'forced refresh routes its temporary fallback while quality changes preserve the missing choice');
+        await evaluate(`(async()=>{__sourceDisplays.push(${JSON.stringify(sourceDisplays[1])});await refreshDisplays();openStream();return true;})()`);
+        assert.deepEqual(await evaluate('[wsConn.sent[0].source,document.getElementById("setting-monitor").value,__sourceListRequests.at(-1)]'),
+            [secondSource,sourceKey(secondSource),'/api/monitor/list'], 'a cached scan restores the missing preferred source when it returns');
+        await call('Page.reload');
+        await until(() => evaluate('!initialDiscovery && streamStarts===1 && __sourceListRequests.length===1'), 'saved source after reload');
+        await evaluate('openStream();true');
+        assert.deepEqual(await evaluate('[getCurrentCfg().source,wsConn.sent[0].source,document.getElementById("setting-monitor").value]'),
+            [secondSource,secondSource,sourceKey(secondSource)], 'source preference survives a real page reload and changed list order');
         await evaluate(`localStorage.removeItem(RDP_STORAGE_KEY);true`);
         await call('Page.navigate', {url: url+'?display-error'});
         await until(() => evaluate('rdpSwitchToken > 0 && !rdpRunning && loading.textContent === "Could not load displays."'), 'display discovery failure overlay');
@@ -441,7 +529,7 @@ async function main() {
         assert.equal(apiRequests.some(url => /^\/api\/rdp\/(capabilities|codecs)/.test(url)), false, 'JPEG startup and settings skip codec discovery');
         assert.equal(apiRequests.some(url => /[?&]backend=/.test(url)), false, 'display discovery uses automatic capture');
         assert.equal(apiRequests.some(url => url.startsWith('/api/rdp/sessions')), false, 'page initialization and settings never call removed desktop session APIs');
-        console.log('Remote controls source Chromium smoke passed for JPEG frames, delta pixels, ACKs, stats, settings migration, IME focus, touch controls, keyboard layout, rotation and zoom.');
+        console.log('Remote controls source Chromium smoke passed for source selection/routing/refresh, JPEG frames, delta pixels, ACKs, stats, settings migration, IME focus, touch controls, keyboard layout, rotation and zoom.');
     } finally {
         await fixtures?.cleanup();
         socket?.close();

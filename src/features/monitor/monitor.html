@@ -985,16 +985,19 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     let desktopMonitorPreference = '';
-    function saveRDPConfig() {
+    function saveRDPConfig(changeMonitor = false) {
         const sel = document.getElementById('setting-monitor');
         const opt = sel.options[sel.selectedIndex];
-        if (opt) desktopMonitorPreference = opt.dataset.key || '';
+        // Discovery may temporarily select another desktop while the saved
+        // source is offline. Only an explicit selection replaces that choice.
+        if (opt && (changeMonitor || !desktopMonitorPreference || opt.dataset.key === desktopMonitorPreference
+            || opt.dataset.legacyKey === desktopMonitorPreference)) desktopMonitorPreference = opt.dataset.key || '';
         const cfg = {
             codec: 'jpeg',
             fps: document.getElementById('setting-fps').value,
             scale: document.getElementById('setting-scale').value,
             quality: document.getElementById('setting-quality').value,
-            monitor: document.getElementById('setting-monitor').value,
+            monitor: desktopMonitorPreference || sel.value,
             monitorKey: desktopMonitorPreference,
             resolution: document.getElementById('setting-resolution').value,
             clipC2S: document.getElementById('setting-clip-c2s').checked,
@@ -1044,7 +1047,8 @@ window.WinMNGSettings?.registerTranslations({
             codec: 'jpeg', encoder: 'builtin', preset: 'auto',
             ...getStreamLimits(),
             monitor: monitorIdx,
-            session_id: sessionId
+            session_id: sessionId,
+            source: opt?.dataset.source || null
         };
     }
     const streamProfiles = { low: [15, 45, 50], balanced: [25, 70, 70], smooth: [60, 70, 65] };
@@ -1068,7 +1072,7 @@ window.WinMNGSettings?.registerTranslations({
     }
     async function updateRDPConfig(change) {
         syncStreamControls();
-        saveRDPConfig();
+        saveRDPConfig(change === 'monitor');
         const cfg = getCurrentCfg();
         try {
             // Updating the current stream keeps input and clipboard connected.
@@ -1076,7 +1080,7 @@ window.WinMNGSettings?.registerTranslations({
             if (change === 'monitor' || !rdpRunning || !wsConn || wsConn.readyState > 1) {
                 await startWebSocketRDP(cfg);
             } else if (wsConn.readyState === 1) {
-                wsConn.send(JSON.stringify(cfg));
+                wsConn.send(JSON.stringify({ ...cfg, source: cfg.source || undefined }));
             }
             if (!change) await saveRemoteControls(false);
         } catch (e) {
@@ -1189,7 +1193,7 @@ window.WinMNGSettings?.registerTranslations({
         connection.onopen = () => {
             if (!isCurrent() || recoverFrame) return;
             // Profile changes during the handshake can use this same socket.
-            connection.send(JSON.stringify({ ...cfg, ...getStreamLimits(), frame_ack: true, frame_window: 2 }));
+            connection.send(JSON.stringify({ ...cfg, source: cfg.source || undefined, ...getStreamLimits(), frame_ack: true, frame_window: 2 }));
         };
         connection.onclose = () => {
             if (ended) return;
@@ -1221,7 +1225,7 @@ window.WinMNGSettings?.registerTranslations({
             readyTimer = setTimeout(() => socket.close(1000, 'Desktop input connection timed out'), 12000);
             socket.onopen = () => {
                 if (stopped || !isCurrent()) { socket.close(); return; }
-                socket.send(JSON.stringify(config));
+                socket.send(JSON.stringify({ ...config, source: config.source || undefined }));
             };
             socket.onmessage = event => {
                 if (stopped || !isCurrent() || connection !== socket || typeof event.data !== 'string') return;
@@ -1485,7 +1489,7 @@ window.WinMNGSettings?.registerTranslations({
     let desktopHttpRequest = Promise.resolve();
     let desktopHttpPending = 0;
     function desktopActionTarget(config) {
-        return JSON.stringify([config.monitor, config.session_id ?? null]);
+        return JSON.stringify([config.monitor, config.session_id ?? null, config.source || null]);
     }
     function configureDesktopInputSocket(socket, config) {
         clearDesktopInputSocket(desktopInputSocket);
@@ -1550,7 +1554,7 @@ window.WinMNGSettings?.registerTranslations({
             if (!remoteInputEnabled || generation !== desktopInputGeneration) { onSend(); return; }
             const payload = typeof source === 'function' ? source() : source;
             onSend();
-            const buttonKey = JSON.stringify([payload.monitor, payload.session_id ?? null, payload.button || 'left']);
+            const buttonKey = JSON.stringify([payload.monitor, payload.session_id ?? null, payload.source || null, payload.button || 'left']);
             if (payload.action === 'mousedown' && !desktopHttpButtons.has(buttonKey)) desktopHttpButtons.set(buttonKey, payload);
             const controller = typeof AbortController === 'function' ? new AbortController() : null;
             const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
@@ -1602,7 +1606,8 @@ window.WinMNGSettings?.registerTranslations({
             if (!pointerButtons.has(button)) return;
             config = pointerButtons.get(button);
         }
-        const payload = { action, type: pointerType, monitor: config.monitor, session_id: config.session_id, ...coords };
+        const payload = { action, type: pointerType, monitor: config.monitor, session_id: config.session_id,
+            ...(config.source ? { source: config.source } : {}), ...coords };
         if (action === 'key' || action === 'text') {
             const bytes = (payload.text?.length || 0) * 2 + 256;
             // Editing a long composed line can legitimately enqueue thousands
@@ -1618,7 +1623,7 @@ window.WinMNGSettings?.registerTranslations({
             keyboardRequest = keyboardRequest.then(send, send);
             return keyboardRequest;
         }
-        const target = JSON.stringify([config.monitor, config.session_id, pointerType]);
+        const target = JSON.stringify([config.monitor, config.session_id ?? null, config.source || null, pointerType]);
         const last = pointerQueue.at(-1);
         if (last?.target === target && last.body.action === action) {
             if (action === 'mousemove') { last.body = payload; return; }
@@ -1633,7 +1638,8 @@ window.WinMNGSettings?.registerTranslations({
         if (action !== 'mouseup' && pointerQueue.length >= 30) return;
         if (action === 'mousedown') {
             if (pointerButtons.has(button) || pointerButtons.size >= 3) return;
-            pointerButtons.set(button, { monitor: config.monitor, session_id: config.session_id });
+            pointerButtons.set(button, { monitor: config.monitor, session_id: config.session_id,
+                ...(config.source ? { source: config.source } : {}) });
         } else if (action === 'mouseup') {
             pointerButtons.delete(button);
         }
@@ -2234,29 +2240,42 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     let monitorListRevision = 0;
-    async function populateMonitorList() {
+    async function populateMonitorList(refresh = false) {
         const revision = ++monitorListRevision;
         const select = document.getElementById('setting-monitor');
         const status = document.getElementById('rdp-settings-status');
         try {
-            const data = await remoteJson('/api/monitor/list');
+            const data = await remoteJson('/api/monitor/list' + (refresh ? '?refresh=1' : ''));
             if (revision !== monitorListRevision || leavingRemote) return;
-            const currKey = select.value || desktopMonitorPreference;
+            const currKey = desktopMonitorPreference || select.value;
             if (!Array.isArray(data) || data.some(m => !m || typeof m !== 'object')) throw new Error(remoteText('Could not load displays.'));
             const options = data.map((m, i) => {
                 const opt = document.createElement('option');
-                const key = (m.session_id !== null && m.session_id !== undefined)
-                    ? `session:${m.session_id}:monitor:${m.monitor !== undefined ? m.monitor : 1}`
-                    : `local:${m.monitor !== undefined ? m.monitor : (i + 1)}`;
+                const source = typeof m.source === 'string' ? m.source : '';
+                const legacyKey = (m.session_id !== null && m.session_id !== undefined)
+                    ? `session:${m.session_id}:monitor:${m.monitor ?? 1}`
+                    : `local:${m.monitor ?? (source ? 1 : i + 1)}`;
+                const key = source ? `source:${source}:monitor:${m.monitor ?? 1}` : legacyKey;
                 opt.value = key;
                 opt.textContent = m.label || `Display ${i + 1}`;
                 opt.dataset.key = key;
+                opt.dataset.legacyKey = legacyKey;
+                opt.dataset.source = source;
                 opt.dataset.sessionId = m.session_id !== null && m.session_id !== undefined ? String(m.session_id) : '';
-                opt.dataset.monitorIdx = String(m.monitor ?? (m.session_id == null ? i + 1 : 1));
+                opt.dataset.monitorIdx = String(m.monitor ?? (source || m.session_id != null ? 1 : i + 1));
                 opt.dataset.type = m.type || 'local';
-                if (key === currKey) opt.selected = true;
                 return opt;
             });
+            const selected = options.find(opt => opt.dataset.key === currKey)
+                || options.find(opt => opt.dataset.legacyKey === currKey)
+                || options.find(opt => opt.value === select.value);
+            if (selected) {
+                selected.selected = true;
+                // Resolve a legacy choice once so list order and temporary
+                // discovery gaps cannot redirect it to a different source.
+                if (selected.dataset.source && selected.dataset.legacyKey === desktopMonitorPreference)
+                    desktopMonitorPreference = selected.dataset.key;
+            }
             select.replaceChildren(...options);
             if (displayDiscoveryError && status.textContent === displayDiscoveryError) status.textContent = '';
             displayDiscoveryError = '';
@@ -2276,7 +2295,7 @@ window.WinMNGSettings?.registerTranslations({
         if (button) button.disabled = true;
         const previous = document.getElementById('setting-monitor').value;
         try {
-            const found = await populateMonitorList();
+            const found = await populateMonitorList(!!button);
             if (found === undefined) return;
             const changed = previous !== document.getElementById('setting-monitor').value;
             if (button || changed || !rdpRunning) await startWebSocketRDP(getCurrentCfg());
@@ -2389,7 +2408,8 @@ window.WinMNGSettings?.registerTranslations({
         let delay = 1500, lastServerClip = null;
         const selectedTarget = () => {
             const config = options.config();
-            return { monitor: config.monitor, session_id: config.session_id ?? null };
+            return { monitor: config.monitor, session_id: config.session_id ?? null,
+                ...(config.source ? { source: config.source } : {}) };
         };
         const ready = () => !stopped && options.ready();
         function cancelTimer() { if (timer !== null) clearTimeout(timer); timer = null; }

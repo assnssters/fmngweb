@@ -20,10 +20,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "remote_discovery.rs"]
+mod discovery;
 #[path = "remote_x11_capture.rs"]
 mod native_capture;
 #[path = "remote_x11.rs"]
 mod native_x11;
+pub(super) use discovery::Discovery;
 
 const MAX_RAW_BYTES: usize = 32 * 1024 * 1024;
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -36,6 +39,7 @@ pub struct DesktopEnvironment {
     pub runtime_dir: Option<String>,
     pub xauthority: Option<String>,
     pub home: Option<String>,
+    pub gpu_card: Option<String>,
     // Clones used by capture, input and clipboard share the actual provider.
     pub(super) selected_backend: Arc<Mutex<Option<String>>>,
 }
@@ -49,6 +53,7 @@ impl Default for DesktopEnvironment {
             runtime_dir: env::var("XDG_RUNTIME_DIR").ok().filter(|v| !v.is_empty()),
             xauthority: env::var("XAUTHORITY").ok().filter(|v| !v.is_empty()),
             home: env::var("HOME").ok().filter(|v| !v.is_empty()),
+            gpu_card: env::var("WINMNG_GPU_CARD").ok().filter(|v| !v.is_empty()),
             selected_backend: Arc::new(Mutex::new(None)),
         }
     }
@@ -88,7 +93,7 @@ impl DesktopEnvironment {
     }
 }
 
-fn requested_backend(requested: &str) -> String {
+pub(super) fn requested_backend(requested: &str) -> String {
     let value = if requested.trim().is_empty() || requested == "auto" {
         env::var("WINMNG_REMOTE_BACKEND").unwrap_or_else(|_| "auto".into())
     } else {
@@ -172,9 +177,23 @@ fn run_bounded(
     args: &[String],
     stdin: Option<&[u8]>,
 ) -> Result<Vec<u8>, String> {
+    run_with_timeout(environment, program, args, stdin, COMMAND_TIMEOUT)
+}
+
+fn run_with_timeout(
+    environment: &DesktopEnvironment,
+    program: &str,
+    args: &[String],
+    stdin: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Vec<u8>, String> {
     if stdin.is_some_and(|input| input.len() > 4 * 1024 * 1024) {
         return Err("Input exceeds 4 MiB".into());
     }
+    if timeout.is_zero() {
+        return Err("Desktop command timed out before starting".into());
+    }
+    let deadline = Instant::now() + timeout.min(COMMAND_TIMEOUT);
     let mut command = Command::new(program);
     command.args(args).process_group(0);
     environment.apply(&mut command);
@@ -213,10 +232,9 @@ fn run_bounded(
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let mut written = 0;
-        let deadline = Instant::now() + COMMAND_TIMEOUT;
         loop {
-            let out_done = drain_pipe(&mut output, &mut stdout, MAX_RAW_BYTES)?;
-            let err_done = drain_pipe(&mut errors, &mut stderr, 64 * 1024)?;
+            let out_done = drain_pipe(&mut output, &mut stdout, MAX_RAW_BYTES, deadline)?;
+            let err_done = drain_pipe(&mut errors, &mut stderr, 64 * 1024, deadline)?;
             if let (Some(pipe), Some(bytes)) = (input.as_mut(), stdin) {
                 match pipe.write(&bytes[written..]) {
                     Ok(n) => written += n,
@@ -231,8 +249,8 @@ fn run_bounded(
                 .try_wait()
                 .map_err(|e| format!("Wait for {program}: {e}"))?
             {
-                drain_pipe(&mut output, &mut stdout, MAX_RAW_BYTES)?;
-                drain_pipe(&mut errors, &mut stderr, 64 * 1024)?;
+                drain_pipe(&mut output, &mut stdout, MAX_RAW_BYTES, deadline)?;
+                drain_pipe(&mut errors, &mut stderr, 64 * 1024, deadline)?;
                 // Clipboard utilities can leave a selection-owner child; do
                 // not wait forever for a pipe inherited by that child.
                 if !status.success() {
@@ -243,7 +261,8 @@ fn run_bounded(
             }
             if Instant::now() >= deadline {
                 return Err(format!(
-                    "{program} timed out after 5 seconds: {}",
+                    "{program} timed out after {} ms: {}",
+                    timeout.as_millis(),
                     String::from_utf8_lossy(&stderr).trim()
                 ));
             }
@@ -254,9 +273,10 @@ fn run_bounded(
             }
         }
     })();
-    if result.is_err() {
-        // The program and any helper it spawned must not outlive a failed
-        // capture. Negative pid addresses the dedicated child process group.
+    if result.is_err() || program == "grim" {
+        // Capture helpers never need a background owner. Clipboard utilities
+        // retain selection owners only after success. Negative pid addresses
+        // the dedicated child process group.
         unsafe {
             libc::kill(-(child.id() as i32), libc::SIGKILL);
         }
@@ -266,9 +286,17 @@ fn run_bounded(
     result
 }
 
-fn drain_pipe(pipe: &mut impl Read, bytes: &mut Vec<u8>, limit: usize) -> Result<bool, String> {
+fn drain_pipe(
+    pipe: &mut impl Read,
+    bytes: &mut Vec<u8>,
+    limit: usize,
+    deadline: Instant,
+) -> Result<bool, String> {
     let mut buffer = [0; 16 * 1024];
     loop {
+        if Instant::now() >= deadline {
+            return Err("Desktop command timed out".into());
+        }
         match pipe.read(&mut buffer) {
             Ok(0) => return Ok(true),
             Ok(n) => {
@@ -335,7 +363,10 @@ fn provider_monitors(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, S
         "gpu" => {
             let (_, width, height) = super::remote_gpu::capture_bgra(
                 &super::remote_gpu::GpuCaptureConfig {
-                    card: env::var("WINMNG_GPU_CARD").unwrap_or_else(|_| "card0".into()),
+                    card: environment
+                        .gpu_card
+                        .clone()
+                        .unwrap_or_else(|| "card0".into()),
                     scale: 1.0,
                     ..Default::default()
                 },
@@ -354,7 +385,7 @@ fn provider_monitors(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, S
 }
 
 fn parse_ppm(bytes: &[u8]) -> Result<(&[u8], u32, u32), String> {
-    if !bytes.starts_with(b"P6") {
+    if !bytes.starts_with(b"P6") || !bytes.get(2).is_some_and(u8::is_ascii_whitespace) {
         return Err("grim returned a non-PPM image".into());
     }
     let mut at = 2usize;
@@ -509,7 +540,11 @@ impl Capturer {
         if self.backend == "gpu" {
             let (pixels, width, height) = super::remote_gpu::capture_bgra(
                 &super::remote_gpu::GpuCaptureConfig {
-                    card: env::var("WINMNG_GPU_CARD").unwrap_or_else(|_| "card0".into()),
+                    card: self
+                        .environment
+                        .gpu_card
+                        .clone()
+                        .unwrap_or_else(|| "card0".into()),
                     scale: self.scale,
                     quality: 70,
                 },
@@ -535,7 +570,7 @@ impl Capturer {
             self.height = out_h;
         } else {
             if self.x11.is_none() {
-                let monitors = x11_monitors(&self.environment)?;
+                let monitors = monitors_in(&self.environment)?;
                 let m = *monitors
                     .get(self.monitor - 1)
                     .ok_or("Display index is unavailable")?;

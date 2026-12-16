@@ -210,9 +210,19 @@ Khi cuộn nhanh hoặc xem nội dung chuyển động, JPEG có thể dùng nh
 thông. Nếu mạng chậm, chọn **Tiết kiệm**, giảm chất lượng hoặc giới hạn
 độ phân giải ở 1280×720.
 
-Trên Linux, X11 chụp trực tiếp với `DISPLAY` và quyền Xauthority. XFIXES
-cho phép vẽ con trỏ, XTEST dùng để điều khiển. Wayland phụ thuộc compositor,
-`grim`, `wtype` và `wl-copy`/`wl-paste`. Remote dùng màn hình có sẵn trên máy.
+Trên Linux, Remote tự dò socket X11 ở `/tmp/.X11-unix`, socket Wayland
+trong `XDG_RUNTIME_DIR` và `/run/user/<uid>`, cùng thiết bị `/dev/dri/cardN`.
+Không cần đặt `DISPLAY`/`WAYLAND_DISPLAY` để thấy desktop cục bộ. Các biến
+môi trường hiện có được ưu tiên; X11 vẫn cần quyền Xauthority phù hợp.
+Mỗi nguồn được thử chụp với thời hạn 700 ms, tối đa bốn phép thử song song
+và khoảng 1,6 giây cho một lượt dò. Chỉ nguồn chụp thành công mới hiện trong
+danh sách, kèm tên backend/display. Kết quả lưu 10 giây; nút ↻ yêu cầu dò lại.
+Video, điều khiển và clipboard dùng cùng nguồn đã chọn.
+
+X11 chụp trực tiếp; XFIXES cho phép vẽ con trỏ, XTEST dùng để điều khiển.
+Wayland phụ thuộc compositor hỗ trợ `grim`; nhập phím cần `wtype`, clipboard
+cần `wl-copy`/`wl-paste`. Compositor thiếu giao thức chụp tương thích sẽ không
+xuất hiện trong danh sách.
 
 Chỉ chế độ chụp GPU/DRM tuỳ chọn trên Linux cần `WINMNG_FFMPEG=1`, FFmpeg
 có `kmsgrab`, driver và quyền truy cập thiết bị. Chụp X11 và Windows dùng

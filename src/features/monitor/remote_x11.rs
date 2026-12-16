@@ -32,8 +32,40 @@ const IO_TIMEOUT: Duration = Duration::from_millis(700);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const SELECTION_TIMEOUT: Duration = Duration::from_millis(900);
 const CHUNK: usize = 64 * 1024;
+pub(super) const MAX_MONITORS: usize = 256;
+pub(super) const MAX_MONITOR_REPLY_BYTES: usize = 64 * 1024;
 type XResult<T> = Result<T, String>;
 type Reply<T> = mpsc::SyncSender<XResult<T>>;
+
+/// Discovery, capture and input must assign the same indices to RANDR's
+/// ordered records, including when an invalid record precedes a valid one.
+pub(super) fn monitor_layout(
+    root: Monitor,
+    candidates: impl IntoIterator<Item = randr::MonitorInfo>,
+) -> Vec<Monitor> {
+    let mut monitors: Vec<_> = candidates
+        .into_iter()
+        .take(MAX_MONITORS)
+        .filter(|monitor| {
+            monitor.width != 0
+                && monitor.height != 0
+                && monitor.x >= 0
+                && monitor.y >= 0
+                && u32::from(monitor.x as u16) + u32::from(monitor.width) <= root.width
+                && u32::from(monitor.y as u16) + u32::from(monitor.height) <= root.height
+        })
+        .map(|monitor| Monitor {
+            left: i32::from(monitor.x),
+            top: i32::from(monitor.y),
+            width: u32::from(monitor.width),
+            height: u32::from(monitor.height),
+        })
+        .collect();
+    if monitors.is_empty() && root.width != 0 && root.height != 0 {
+        monitors.push(root);
+    }
+    monitors
+}
 
 /// x11rb's normal stream waits indefinitely. Keep every X server round trip
 /// bounded, including connection setup and a stalled selection owner.
@@ -807,7 +839,20 @@ impl Desktop {
         {
             return Ok(cached.clone());
         }
-        let mut monitors = Vec::new();
+        // Use one live geometry reply for both bounds validation and fallback.
+        let geometry = self
+            .conn
+            .get_geometry(self.root)
+            .map_err(error)?
+            .reply()
+            .map_err(error)?;
+        let root = Monitor {
+            left: 0,
+            top: 0,
+            width: u32::from(geometry.width),
+            height: u32::from(geometry.height),
+        };
+        let mut candidates = Vec::new();
         if self
             .conn
             .extension_information(randr::X11_EXTENSION_NAME)
@@ -816,32 +861,11 @@ impl Desktop {
             && let Ok(reply) = randr::get_monitors(&self.conn, self.root, true)
                 .map_err(error)?
                 .reply()
+            && u64::from(reply.length) * 4 <= MAX_MONITOR_REPLY_BYTES as u64
         {
-            for monitor in reply.monitors.into_iter().take(256) {
-                if monitor.width != 0 && monitor.height != 0 {
-                    monitors.push(Monitor {
-                        left: monitor.x as i32,
-                        top: monitor.y as i32,
-                        width: monitor.width as u32,
-                        height: monitor.height as u32,
-                    });
-                }
-            }
+            candidates = reply.monitors;
         }
-        if monitors.is_empty() {
-            let geometry = self
-                .conn
-                .get_geometry(self.root)
-                .map_err(error)?
-                .reply()
-                .map_err(error)?;
-            monitors.push(Monitor {
-                left: 0,
-                top: 0,
-                width: geometry.width as u32,
-                height: geometry.height as u32,
-            });
-        }
+        let monitors = monitor_layout(root, candidates);
         self.monitor_cache = Some((monitors.clone(), Instant::now()));
         Ok(monitors)
     }
@@ -979,7 +1003,10 @@ impl Desktop {
             }
             action @ ("mousemove" | "mousedown" | "mouseup" | "click") => {
                 let monitors = self.monitors()?;
-                let monitor = value["monitor"].as_u64().unwrap_or(1).clamp(1, 256) as usize;
+                let monitor = value["monitor"]
+                    .as_u64()
+                    .unwrap_or(1)
+                    .clamp(1, MAX_MONITORS as u64) as usize;
                 let monitor = monitors
                     .get(monitor - 1)
                     .ok_or("Display index is unavailable")?;
@@ -1091,6 +1118,42 @@ fn named_keysym(name: &str) -> Option<Keysym> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monitor_layout_preserves_randr_order_and_uses_live_root_fallback() {
+        let root = Monitor {
+            left: 0,
+            top: 0,
+            width: 1234,
+            height: 777,
+        };
+        let valid = |x| randr::MonitorInfo {
+            x,
+            width: 300,
+            height: 700,
+            ..Default::default()
+        };
+        let monitors = monitor_layout(root, [valid(600), valid(0)]);
+        assert_eq!(monitors.len(), 2);
+        assert_eq!((monitors[0].left, monitors[1].left), (600, 0));
+
+        let monitors = monitor_layout(
+            root,
+            [
+                valid(-1),
+                valid(1000),
+                randr::MonitorInfo { y: 78, ..valid(0) },
+                randr::MonitorInfo::default(),
+            ],
+        );
+        assert_eq!(monitors.len(), 1);
+        let monitor = monitors[0];
+        assert_eq!(
+            (monitor.left, monitor.top, monitor.width, monitor.height),
+            (0, 0, 1234, 777)
+        );
+    }
+
     #[test]
     fn keys_preserve_unicode_and_browser_names() {
         assert_eq!(named_keysym("ArrowLeft"), Some(0xff51));

@@ -1,5 +1,43 @@
 # Nhật ký cập nhật
 
+## Remote tự dò và xác nhận nguồn X11, Wayland, DRM — 2026-12-16
+
+- `src/features/monitor/remote_discovery.rs` tìm socket X11 trong
+  `/tmp/.X11-unix`, socket Wayland trong runtime directory và thiết bị DRM.
+  Ưu tiên môi trường được truyền vào, tìm Xauthority tương ứng và chỉ đưa
+  vào danh sách nguồn đã chụp được. Mỗi phép thử có hạn 700 ms; tối đa bốn
+  tác vụ và khoảng 1,6 giây cho một lượt, giới hạn số ứng viên/bộ đệm.
+  Cache 10 giây, `?refresh=1` dò lại với khoảng nghỉ tối thiểu 500 ms.
+- `remote_x11_capture.rs` dùng chung deadline cho kết nối, xác thực, đọc
+  geometry, GetImage và RANDR. Thử tối đa tám screen, screen được yêu cầu
+  trước; kiểm định dạng pixel và ảnh 1×1, dùng geometry hiện tại và lọc vùng
+  RANDR ngoài root. Kết nối Unix nonblocking tránh treo khi backlog đầy;
+  không tạo worker input/clipboard khi dò.
+- `remote_gpu.rs` chỉ nhận thiết bị DRM thực và vẫn yêu cầu
+  `WINMNG_FFMPEG=1`. Thử ảnh PPM hoàn chỉnh để lấy kích thước thật, giữ cạnh
+  lẻ, bỏ lệnh `ffmpeg -version` và thu hồi cả nhóm process khi hết thời gian.
+- `backend.rs` và `monitor.html` dùng ID `source` ổn định cho video,
+  screenshot, input và clipboard. Hai nguồn cùng monitor index vẫn tách biệt;
+  nguồn mất phải báo lỗi thay vì đổi desktop. Giữ API danh sách dạng array,
+  tương thích lựa chọn Windows/client cũ, giữ lựa chọn lưu khi nguồn tạm mất
+  và đổi lựa chọn `local:1` cũ sang nguồn tương ứng.
+- `remote_x11.rs`/`remote_x11_capture.rs` dùng chung `monitor_layout` cho dò
+  nguồn, capture và worker input/clipboard: giữ thứ tự RANDR của server, bỏ
+  mục rỗng/ngoài root, giới hạn prefix và fallback geometry root hiện tại.
+  Index monitor vì thế khớp giữa danh sách, ảnh chụp và điều khiển.
+- `update_rdp_settings` bắt đầu từ cấu hình hiệu lực (giá trị JSON cộng cờ
+  CLI) thay vì đọc lại từ đĩa. Cập nhật một phần như đổi `scale` không còn
+  vô tình tắt `--allow-remote-input` đã báo qua API settings.
+- Kiểm chứng trên bản release musl dựng lại: `cargo fmt --check`, Clippy
+  `-D warnings`, 179 test Rust và 284 test Node đạt. Smoke discovery chạy
+  liên tiếp ba lần với hai Xvfb xác thực, socket X11/Wayland treo và grim
+  giả: mỗi lượt dò 730–951 ms, cache/refresh, định tuyến source, từ chối
+  source lạ/mất và dọn process group đều đạt. Các smoke standalone, native
+  remote, browser và remote controls cũng đạt. Preview dùng binary mới chạy
+  tại `http://127.0.0.1:8767` với thư mục dữ liệu tạm, giữ nguyên hash mật
+  khẩu/ID client. Chưa có compositor Wayland
+  hay DRM/KMS thật trong máy kiểm tra; hai backend đó mới chỉ thử bằng fixture.
+
 ## Remote nén JPEG bằng TurboJPEG với SIMD — 2026-12-16
 
 - `Cargo.toml`/`Cargo.lock` thay `jpeg-encoder` bằng `turbojpeg` 1.6.0,
