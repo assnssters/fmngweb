@@ -315,6 +315,7 @@ struct Options {
     agent_token: Option<String>,
     agent_port: Option<u16>,
     smoke_session_agent: Option<u32>,
+    smoke_report: Option<PathBuf>,
     state_file: Option<PathBuf>,
     remote_backend: Option<String>,
     remote_fps: Option<u32>,
@@ -427,6 +428,10 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
                         .map_err(|_| "Invalid smoke session ID")?,
                 )
             }
+            "--smoke-report" => {
+                opts.smoke_report =
+                    Some(args.next().ok_or("--smoke-report requires a path")?.into())
+            }
             _ => return Err(format!("Unknown option: {arg}. Use --help.")),
         }
     }
@@ -505,7 +510,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(session_id) = opts.smoke_session_agent {
         #[cfg(all(windows, winmng_feature = "monitor"))]
         {
-            windows_agent::smoke_session_agent(session_id)
+            let report = opts
+                .smoke_report
+                .as_deref()
+                .ok_or("--smoke-session-agent requires --smoke-report")?;
+            windows_agent::smoke_session_agent(session_id, report)
                 .await
                 .map_err(std::io::Error::other)?;
             return Ok(());

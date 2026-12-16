@@ -98,15 +98,32 @@ pub fn stop_agents() {
 }
 
 #[cfg(all(windows, winmng_feature = "monitor"))]
-pub async fn smoke_session_agent(session_id: u32) -> Result<(), String> {
+pub async fn smoke_session_agent(
+    session_id: u32,
+    report_path: &std::path::Path,
+) -> Result<(), String> {
+    fn report(path: &std::path::Path, message: &str) {
+        use std::io::Write;
+        println!("{message}");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{message}");
+        }
+    }
     if !native::current_process_is_system() {
+        report(report_path, "Smoke manager identity is not LocalSystem");
         return Err("Session-agent smoke must run as LocalSystem".into());
     }
     if session_id == 0 || session_id == native::own_session_id() {
-        return Err(format!(
+        let message = format!(
             "Smoke target session {session_id} must differ from manager session {}",
             native::own_session_id()
-        ));
+        );
+        report(report_path, &message);
+        return Err(message);
     }
     let token = crate::random_id();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
@@ -116,13 +133,23 @@ pub async fn smoke_session_agent(session_id: u32) -> Result<(), String> {
         .map_err(|error| format!("Read smoke agent port: {error}"))?
         .port();
     drop(listener);
-    println!(
-        "Session-agent smoke: LocalSystem session {}, target session {session_id}, port {port}",
-        native::own_session_id()
+    report(
+        report_path,
+        &format!(
+            "Session-agent smoke: LocalSystem session {}, target session {session_id}, port {port}",
+            native::own_session_id()
+        ),
     );
 
     let result = async {
-        native::ensure_agent(session_id, &token, port)?;
+        if let Err(error) = native::ensure_agent(session_id, &token, port) {
+            report(report_path, &format!("ensure_agent failed: {error}"));
+            return Err(error);
+        }
+        report(
+            report_path,
+            "ensure_agent returned success; waiting for authenticated agent health",
+        );
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_millis(400))
             .build()
@@ -135,16 +162,19 @@ pub async fn smoke_session_agent(session_id: u32) -> Result<(), String> {
                 .await
                 .is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT)
             {
-                println!(
-                    "Session-agent smoke passed: target session {session_id}, HTTP 204"
+                report(
+                    report_path,
+                    &format!("Session-agent smoke passed: target session {session_id}, HTTP 204"),
                 );
                 return Ok(());
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        Err(format!(
+        let message = format!(
             "Session agent started for session {session_id} but did not return authenticated HTTP 204"
-        ))
+        );
+        report(report_path, &message);
+        Err(message)
     }
     .await;
     native::stop_agents();

@@ -16,15 +16,17 @@ try {
 
     $stdout = "$ResultPath.stdout"
     $stderr = "$ResultPath.stderr"
+    $managerReport = "$ResultPath.manager"
     try {
         $process = Start-Process -FilePath $BinaryPath `
-            -ArgumentList @('--smoke-session-agent', $TargetSession.ToString()) `
+            -ArgumentList @('--smoke-session-agent', $TargetSession.ToString(), '--smoke-report', $managerReport) `
             -PassThru -Wait -NoNewWindow `
             -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $output = @(
             "Scheduled task caller session: $callerSession"
             "Target interactive session: $TargetSession"
             "Manager exit code: $($process.ExitCode)"
+            (Get-Content -LiteralPath $managerReport -Raw -ErrorAction SilentlyContinue)
             (Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue)
             (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)
         ) -join [Environment]::NewLine
@@ -34,7 +36,7 @@ try {
             throw "Session-agent smoke manager exited with code $($process.ExitCode)"
         }
     } finally {
-        Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $stdout, $stderr, $managerReport -Force -ErrorAction SilentlyContinue
     }
 } catch {
     $_ | Out-String | Set-Content -LiteralPath $ResultPath -Encoding utf8
