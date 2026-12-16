@@ -1,5 +1,13 @@
 # Nhật ký cập nhật
 
+## Thử lại khởi chạy agent khi desktop ACL bị từ chối — 2026-12-17
+
+- `windows_agent.rs`: khi `CreateProcessAsUserW` với `winsta0\\default` bị từ
+  chối, thử lại với `lpDesktop` để trống cho cả token user và token LocalSystem.
+  Nếu retry vẫn lỗi, thông báo giữ lỗi của cả lần chỉ định desktop và lần retry.
+- Kiểm chứng: chưa build/test local theo yêu cầu; chờ GitHub Actions. Retry
+  runtime cần xác nhận trên Windows nhiều phiên đăng nhập.
+
 ## Sửa lỗi Access Denied khi tạo agent session Windows — 2026-12-17
 
 - Nếu `CreateProcessAsUserW` từ chối token user của session, thử tiếp

@@ -1161,6 +1161,11 @@ mod native {
             let mut si: StartupInfo = zeroed();
             si.cb = size_of::<StartupInfo>() as u32;
             si.desktop = desktop.as_mut_ptr();
+            // Some service/session combinations deny access to WinSta0\Default
+            // even when CreateProcessAsUser has a valid primary token. Let the
+            // process inherit the session desktop in that case.
+            let mut inherited_si: StartupInfo = zeroed();
+            inherited_si.cb = size_of::<StartupInfo>() as u32;
             let launch = |primary: &OwnedHandle| -> Result<ProcessInfo, String> {
                 let mut env = null_mut();
                 if CreateEnvironmentBlock(&mut env, primary.0, 0) == 0 {
@@ -1168,23 +1173,41 @@ mod native {
                 }
                 let mut cmd = wide(&command);
                 let mut process: ProcessInfo = zeroed();
-                let ok = CreateProcessAsUserW(
-                    primary.0,
-                    wide(&exe.to_string_lossy()).as_ptr(),
-                    cmd.as_mut_ptr(),
-                    null_mut(),
-                    null_mut(),
-                    0,
-                    0x08000000 | 0x400,
-                    env,
-                    null(),
-                    &si,
-                    &mut process,
-                );
+                let app = wide(&exe.to_string_lossy());
+                let mut create = |startup: &StartupInfo, process: &mut ProcessInfo| {
+                    CreateProcessAsUserW(
+                        primary.0,
+                        app.as_ptr(),
+                        cmd.as_mut_ptr(),
+                        null_mut(),
+                        null_mut(),
+                        0,
+                        0x08000000 | 0x400,
+                        env,
+                        null(),
+                        startup,
+                        process,
+                    )
+                };
+                let ok = create(&si, &mut process);
+                let desktop_error =
+                    (ok == 0).then(|| last_error("CreateProcessAsUserW with WinSta0\\Default"));
+                let ok = if desktop_error.is_some() {
+                    process = zeroed();
+                    create(&inherited_si, &mut process)
+                } else {
+                    ok
+                };
                 // Do not try CreateProcessWithTokenW here: Windows explicitly
                 // runs that API in the caller's session, not the token's
                 // session. This agent must be started in the requested session.
-                let error = (ok == 0).then(|| last_error("CreateProcessAsUserW"));
+                let error = (ok == 0).then(|| {
+                    format!(
+                        "{}; inherited desktop retry: {}",
+                        desktop_error.unwrap_or_default(),
+                        last_error("CreateProcessAsUserW")
+                    )
+                });
                 DestroyEnvironmentBlock(env);
                 error.map_or(Ok(process), Err)
             };
