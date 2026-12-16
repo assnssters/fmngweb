@@ -9,34 +9,33 @@ function Invoke-Checked {
     if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE" }
 }
 
-function Get-PortableCompiler {
-    # ring contains C code. Rust's bundled MinGW GCC is a linker only, so use
-    # a checksum-pinned compiler cache without installing system-wide tools.
-    $version = '20261202'
-    $archiveName = "llvm-mingw-$version-msvcrt-x86_64"
-    $expectedHash = '219905f2c98865da365239f7948b68bc5d2be7967d0ec5305f0add97a874a096'
+function Get-PortableArchive {
+    param(
+        [string]$Name, [string]$Url, [string]$ExpectedHash,
+        [string]$DirectoryName, [string]$ArchiveRoot, [string[]]$RequiredFiles
+    )
     $cacheParent = $env:LOCALAPPDATA
     if (-not $cacheParent) { $cacheParent = [IO.Path]::GetTempPath() }
     $cacheRoot = Join-Path $cacheParent 'WinMNG\toolchains'
-    $compilerRoot = Join-Path $cacheRoot $archiveName
-    $marker = Join-Path $compilerRoot '.winmng-archive-sha256'
-    $compiler = Join-Path $compilerRoot 'bin\x86_64-w64-mingw32-clang.exe'
-    $archiver = Join-Path $compilerRoot 'bin\llvm-ar.exe'
-    $dlltool = Join-Path $compilerRoot 'bin\dlltool.exe'
-    if ((Test-Path -LiteralPath $compiler) -and (Test-Path -LiteralPath $archiver) -and
-        (Test-Path -LiteralPath $dlltool) -and
-        (Test-Path -LiteralPath $marker) -and ((Get-Content -LiteralPath $marker -Raw).Trim() -eq $expectedHash)) {
-        return $compilerRoot
+    $toolRoot = Join-Path $cacheRoot $DirectoryName
+    $marker = Join-Path $toolRoot '.winmng-archive-sha256'
+    $complete = $true
+    foreach ($file in $RequiredFiles) {
+        if (-not (Test-Path -LiteralPath (Join-Path $toolRoot $file) -PathType Leaf)) { $complete = $false }
+    }
+    if ($complete -and (Test-Path -LiteralPath $marker -PathType Leaf) -and
+        ((Get-Content -LiteralPath $marker -Raw).Trim() -eq $ExpectedHash)) {
+        return $toolRoot
     }
     New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
     $staging = Join-Path $cacheRoot ('.download-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $staging | Out-Null
     try {
         $archive = Join-Path $staging 'toolchain.zip'
-        Write-Host "Downloading portable LLVM-MinGW $version (first build only; no administrator access needed)..."
+        Write-Host "Downloading portable $Name (first build only; no administrator access needed)..."
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/mstorsjo/llvm-mingw/releases/download/$version/$archiveName.zip" -OutFile $archive
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $archive
         # Windows PowerShell launched from pwsh can inherit a module path
         # without Get-FileHash or Expand-Archive. Use the built-in .NET APIs
         # so the first build also works in that environment.
@@ -49,22 +48,97 @@ function Get-PortableCompiler {
             if ($null -ne $archiveStream) { $archiveStream.Dispose() }
             $sha256.Dispose()
         }
-        if ($archiveHash -ne $expectedHash) {
-            throw 'Portable compiler checksum does not match. Remove the download and retry.'
+        if ($archiveHash -ne $ExpectedHash) {
+            throw "Portable $Name checksum does not match. Retry the build."
         }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
-        [IO.Compression.ZipFile]::ExtractToDirectory($archive, $staging)
-        $extracted = Join-Path $staging $archiveName
-        if (-not (Test-Path -LiteralPath (Join-Path $extracted 'bin\x86_64-w64-mingw32-clang.exe'))) {
-            throw 'Portable compiler archive is incomplete.'
+        $unpacked = Join-Path $staging 'unpacked'
+        [IO.Compression.ZipFile]::ExtractToDirectory($archive, $unpacked)
+        $extracted = $unpacked
+        if ($ArchiveRoot) { $extracted = Join-Path $unpacked $ArchiveRoot }
+        foreach ($file in $RequiredFiles) {
+            if (-not (Test-Path -LiteralPath (Join-Path $extracted $file) -PathType Leaf)) {
+                throw "Portable $Name archive is incomplete (missing $file)."
+            }
         }
-        Set-Content -LiteralPath (Join-Path $extracted '.winmng-archive-sha256') -Value $expectedHash -Encoding ASCII
-        if (Test-Path -LiteralPath $compilerRoot) { Remove-Item -LiteralPath $compilerRoot -Recurse -Force }
-        Move-Item -LiteralPath $extracted -Destination $compilerRoot
+        Set-Content -LiteralPath (Join-Path $extracted '.winmng-archive-sha256') -Value $ExpectedHash -Encoding ASCII
+        if (Test-Path -LiteralPath $toolRoot) { Remove-Item -LiteralPath $toolRoot -Recurse -Force }
+        Move-Item -LiteralPath $extracted -Destination $toolRoot
     } finally {
         Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
     }
-    return $compilerRoot
+    return $toolRoot
+}
+
+function Get-PortableCompiler {
+    # Rust's bundled MinGW GCC is a linker only; ring and TurboJPEG need C.
+    $version = '20261202'
+    $archiveName = "llvm-mingw-$version-msvcrt-x86_64"
+    return Get-PortableArchive -Name "LLVM-MinGW $version" `
+        -Url "https://github.com/mstorsjo/llvm-mingw/releases/download/$version/$archiveName.zip" `
+        -ExpectedHash '219905f2c98865da365239f7948b68bc5d2be7967d0ec5305f0add97a874a096' `
+        -DirectoryName $archiveName -ArchiveRoot $archiveName `
+        -RequiredFiles @('bin\x86_64-w64-mingw32-clang.exe', 'bin\x86_64-w64-mingw32-clang++.exe', 'bin\llvm-ar.exe', 'bin\dlltool.exe')
+}
+
+function Initialize-NativeBuildTools {
+    $nativeArm64 = $env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64'
+    if ($Target -eq 'aarch64-pc-windows-msvc') {
+        # libjpeg-turbo's NEON implementation needs Clang's ARM intrinsics.
+        $clangClName = $env:CC_aarch64_pc_windows_msvc
+        if (-not $clangClName) { $clangClName = 'clang-cl' }
+        $clangCl = Get-Command $clangClName -ErrorAction SilentlyContinue
+        if (-not $clangCl -and $env:ProgramFiles) {
+            $clangCl = Get-Command (Join-Path $env:ProgramFiles 'LLVM\bin\clang-cl.exe') -ErrorAction SilentlyContinue
+        }
+        if (-not $clangCl) { throw 'Windows ARM64 SIMD requires LLVM clang-cl and the matching MSVC compiler/SDK. Install LLVM or add clang-cl to PATH.' }
+        $env:CC_aarch64_pc_windows_msvc = $clangCl.Source
+        $env:CXX_aarch64_pc_windows_msvc = $clangCl.Source
+    }
+    # Official Kitware SHA-256 manifest:
+    # https://github.com/Kitware/CMake/releases/download/v3.31.8/cmake-3.31.8-SHA-256.txt
+    if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+        $cmakeArch = 'x86_64'
+        $cmakeHash = '81aa9964dbabd71fe02e7ec50472fd3ad56138c49944515ece9001efbff8d719'
+        if ($nativeArm64) {
+            $cmakeArch = 'arm64'
+            $cmakeHash = 'd37ca89ec60aece080664ee936f7aaffdfdbde0a201b165c45ecfaf68a4c1fa9'
+        }
+        $cmakeName = "cmake-3.31.8-windows-$cmakeArch"
+        $cmakeRoot = Get-PortableArchive -Name 'CMake 3.31.8' `
+            -Url "https://github.com/Kitware/CMake/releases/download/v3.31.8/$cmakeName.zip" `
+            -ExpectedHash $cmakeHash -DirectoryName $cmakeName -ArchiveRoot $cmakeName `
+            -RequiredFiles @('bin\cmake.exe', 'share\cmake-3.31\Modules\CMake.cmake')
+        $env:PATH = (Join-Path $cmakeRoot 'bin') + [IO.Path]::PathSeparator + $env:PATH
+    }
+    if ($Target -like 'x86_64-*' -and -not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+        # Hash of the ZIP from nasm.us, also recorded by Scoop Main at
+        # 362b99166f2c5e327aa3439dadbc79f639f96bf3/bucket/nasm.json.
+        $nasmRoot = Get-PortableArchive -Name 'NASM 2.16.03' `
+            -Url 'https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip' `
+            -ExpectedHash '3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6' `
+            -DirectoryName 'nasm-2.16.03-win64' -ArchiveRoot 'nasm-2.16.03' -RequiredFiles @('nasm.exe')
+        $env:PATH = $nasmRoot + [IO.Path]::PathSeparator + $env:PATH
+    }
+    if ($Target -in @('x86_64-pc-windows-gnu', 'aarch64-pc-windows-msvc')) {
+        # LLVM-MinGW has no make; ARM64 needs CMake to use clang-cl rather
+        # than the Visual Studio generator's default cl compiler.
+        # Hash: https://api.github.com/repos/ninja-build/ninja/releases/tags/v1.13.1
+        if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            $ninjaName = 'ninja-win'
+            $ninjaHash = '26a40fa8595694dec2fad4911e62d29e10525d2133c9a4230b66397774ae25bf'
+            if ($nativeArm64) {
+                $ninjaName = 'ninja-winarm64'
+                $ninjaHash = 'fb959b674970e36a7c9a23191524b80fb5298fc71fc98bfa42456bcc0a8dfb2f'
+            }
+            $ninjaRoot = Get-PortableArchive -Name 'Ninja 1.13.1' `
+                -Url "https://github.com/ninja-build/ninja/releases/download/v1.13.1/$ninjaName.zip" `
+                -ExpectedHash $ninjaHash -DirectoryName "$ninjaName-1.13.1" -RequiredFiles @('ninja.exe')
+            $env:PATH = $ninjaRoot + [IO.Path]::PathSeparator + $env:PATH
+        }
+        if ($Target -eq 'x86_64-pc-windows-gnu') { $env:CMAKE_GENERATOR_x86_64_pc_windows_gnu = 'Ninja' }
+        else { $env:CMAKE_GENERATOR_aarch64_pc_windows_msvc = 'Ninja' }
+    }
 }
 
 try {
@@ -79,6 +153,7 @@ try {
     $buildDir = $env:CARGO_TARGET_DIR
     if (-not $buildDir) { $buildDir = 'target' }
     $buildArgs = @('build', '--release', '--locked', '--bin', 'winmng', '--target', $Target, '--target-dir', $buildDir)
+    Initialize-NativeBuildTools
     if ($Target -eq 'x86_64-pc-windows-gnu') {
         $toolchain = 'stable-x86_64-pc-windows-gnu'
         $installed = & rustup toolchain list
@@ -95,7 +170,12 @@ try {
         $linker = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained\x86_64-w64-mingw32-gcc.exe'
         if (-not (Test-Path -LiteralPath $linker)) { throw 'The Rust GNU toolchain is missing its rust-mingw linker component.' }
         $env:CC_x86_64_pc_windows_gnu = Join-Path $compilerRoot 'bin\x86_64-w64-mingw32-clang.exe'
+        $env:CXX_x86_64_pc_windows_gnu = Join-Path $compilerRoot 'bin\x86_64-w64-mingw32-clang++.exe'
         $env:AR_x86_64_pc_windows_gnu = Join-Path $compilerRoot 'bin\llvm-ar.exe'
+        # cmake-rs does not pass CMAKE_C_COMPILER for native Windows GNU.
+        # CMake reads CC/CXX itself; quote paths that contain spaces.
+        $env:CC = '"' + $env:CC_x86_64_pc_windows_gnu.Replace('\', '/') + '"'
+        $env:CXX = '"' + $env:CXX_x86_64_pc_windows_gnu.Replace('\', '/') + '"'
         $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = $linker
         $env:RUSTFLAGS += ' -C link-self-contained=yes'
         # rust-mingw ships common import libraries, but not every Windows API

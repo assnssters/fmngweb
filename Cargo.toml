@@ -30,7 +30,7 @@ tar = { version = "0.4", default-features = false }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 subtle = "2"
 libc = "0.2"
-jpeg-encoder = "0.6"
+turbojpeg = { version = "1.6", default-features = false, features = ["cmake", "require-simd"] }
 
 [target.'cfg(not(windows))'.dependencies]
 x11rb = { version = "0.13", default-features = false, features = ["xtest", "randr", "xfixes"] }

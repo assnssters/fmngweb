@@ -15,6 +15,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
+  TURBOJPEG_SOURCE: vendor
+  TURBOJPEG_STATIC: '1'
+  TURBOJPEG_BINDING: pregenerated
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
@@ -26,6 +29,10 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Install TurboJPEG build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends build-essential cmake nasm
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -110,24 +117,46 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install native musl compiler
+      - name: Install native musl and TurboJPEG build tools
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends musl-tools binutils
           target='${{ matrix.target }}'
+          packages=(musl-tools binutils cmake make)
+          if [[ $target == x86_64-unknown-linux-musl ]]; then
+            packages+=(nasm)
+          fi
+          sudo apt-get install --yes --no-install-recommends "${packages[@]}"
           cargo_target="${target^^}"
           cargo_target="${cargo_target//-/_}"
           cc_target="${target//-/_}"
           echo "CARGO_TARGET_${cargo_target}_LINKER=musl-gcc" >> "$GITHUB_ENV"
           echo "CC_${cc_target}=musl-gcc" >> "$GITHUB_ENV"
+          echo "CXX_${cc_target}=musl-gcc" >> "$GITHUB_ENV"
 
       - name: Configure MSVC
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.msvc_arch }}
+
+      - name: Install NASM for Windows x64 SIMD
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        uses: ilammy/setup-nasm@v1
+        with:
+          version: '2.16.03'
+
+      - name: Configure CMake and Ninja for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cmake --version
+          if ($LASTEXITCODE -ne 0) { throw 'TurboJPEG build requires CMake' }
+          ninja --version
+          if ($LASTEXITCODE -ne 0) { throw 'TurboJPEG build requires Ninja' }
+          'CMAKE_GENERATOR=Ninja' | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Configure Clang for Windows ARM64
         if: matrix.target == 'aarch64-pc-windows-msvc'
@@ -138,10 +167,17 @@ jobs:
             $clangDirectory | Out-File -FilePath $env:GITHUB_PATH -Append
             $env:PATH = "$clangDirectory;$env:PATH"
           }
-          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
-            throw 'Windows ARM64 ring build requires Clang'
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue) -or
+              -not (Get-Command clang-cl -ErrorAction SilentlyContinue)) {
+            throw 'Windows ARM64 ring and TurboJPEG SIMD builds require Clang/clang-cl'
           }
           clang --version
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot run Clang' }
+          clang-cl --version
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot run clang-cl' }
+          $clangCl = (Get-Command clang-cl).Source
+          "CC_aarch64_pc_windows_msvc=$clangCl" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CXX_aarch64_pc_windows_msvc=$clangCl" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -173,7 +209,7 @@ jobs:
             exit 1
           fi
 
-      - name: Verify Windows static CRT
+      - name: Verify Windows static CRT and TurboJPEG
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -185,6 +221,10 @@ jobs:
             $_ -match '(?i)^\s*(vcruntime|msvcp|msvcr|concrt|ucrtbase|api-ms-win-crt)[\w.-]*\.dll\s*$'
           }
           if ($dynamicCrt) { throw "Dynamic CRT imports found: $dynamicCrt" }
+          $sharedJpeg = $dependencies | Where-Object {
+            $_ -match '(?i)^\s*(?:lib)?(?:turbojpeg|jpeg\d*)[\w.-]*\.dll\s*$'
+          }
+          if ($sharedJpeg) { throw "Shared JPEG library imports found: $sharedJpeg" }
 
       - name: Upload executable only
         uses: actions/upload-artifact@v4

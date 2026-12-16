@@ -895,6 +895,13 @@ fn capture_loop(
     window: usize,
 ) {
     let capture_credits = Arc::new(Semaphore::new(window));
+    let mut encoder = match JpegEncoder::new() {
+        Ok(encoder) => encoder,
+        Err(error) => {
+            let _ = blocking_send(&tx, Err(("encoder_error", error)));
+            return;
+        }
+    };
     let mut capturer = None;
     let mut current = None;
     let mut previous = Vec::new();
@@ -961,7 +968,7 @@ fn capture_loop(
             || last_size != (width, height)
             || last_full.elapsed() >= Duration::from_secs(10);
         if let Some(rect) = damage_rect(pixels, &previous, width, height, force) {
-            match encode_rect(pixels, width, rect, cfg.quality) {
+            match encoder.encode_rect(pixels, width, rect, cfg.quality) {
                 Ok(packet) => {
                     let size = (last_size != (width, height)).then_some((width, height));
                     if tx.try_send(Ok(DesktopFrame { packet, size, credit })).is_err() { break; }
@@ -1049,88 +1056,113 @@ fn damage_rect(
         height: maxy.saturating_sub(miny) + 1,
     })
 }
-/// A borrowed view avoids allocating/copying an entire damage rectangle.
-struct BgraView<'a> {
-    pixels: &'a [u8],
-    stride: usize,
-    rect: Rect,
+/// Each capture worker owns its compressor and bounded scratch buffer. Input
+/// rows are borrowed at their original pitch, including for offset rectangles.
+struct JpegEncoder {
+    compressor: turbojpeg::Compressor,
+    buffer: Vec<u8>,
 }
-impl jpeg_encoder::ImageBuffer for BgraView<'_> {
-    fn get_jpeg_color_type(&self) -> jpeg_encoder::JpegColorType {
-        jpeg_encoder::JpegColorType::Ycbcr
+impl JpegEncoder {
+    fn new() -> Result<Self, String> {
+        Ok(Self {
+            compressor: turbojpeg::Compressor::new().map_err(|e| e.to_string())?,
+            buffer: Vec::new(),
+        })
     }
-    fn width(&self) -> u16 {
-        self.rect.width as u16
-    }
-    fn height(&self) -> u16 {
-        self.rect.height as u16
-    }
-    fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]) {
-        let start = ((self.rect.y as usize + y as usize) * self.stride + self.rect.x as usize) * 4;
-        for bgra in self.pixels[start..start + self.rect.width as usize * 4]
-            .as_chunks::<4>()
-            .0
+
+    fn encode_rect(
+        &mut self,
+        pixels: &[u8],
+        stride: u32,
+        r: Rect,
+        quality: u8,
+    ) -> Result<Vec<u8>, String> {
+        let row_bytes = (stride as usize)
+            .checked_mul(4)
+            .filter(|&n| n > 0 && n <= i32::MAX as usize)
+            .ok_or("Invalid desktop stride")?;
+        if r.width == 0
+            || r.height == 0
+            || r.width > u16::MAX as u32
+            || r.height > u16::MAX as u32
+            || r.width as u64 * r.height as u64 > MAX_CAPTURE_PIXELS
+            || !pixels.len().is_multiple_of(row_bytes)
+            || r.x.checked_add(r.width).is_none_or(|n| n > stride)
+            || r.y
+                .checked_add(r.height)
+                .is_none_or(|n| n as usize > pixels.len() / row_bytes)
         {
-            let (y, cb, cr) = jpeg_encoder::rgb_to_ycbcr(bgra[2], bgra[1], bgra[0]);
-            buffers[0].push(y);
-            buffers[1].push(cb);
-            buffers[2].push(cr);
+            return Err("Invalid desktop damage rectangle".into());
         }
-    }
-}
-struct CappedJpeg<'a>(&'a mut Vec<u8>);
-impl std::io::Write for CappedJpeg<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if self.0.len().saturating_add(bytes.len()) > MAX_JPEG_BYTES {
-            return Err(std::io::Error::other("JPEG exceeds 24 MiB frame limit"));
+        let quality = quality.clamp(10, 100);
+        // Preserve the previous encoder's sampling at the same quality setting.
+        let subsamp = if quality < 90 {
+            turbojpeg::Subsamp::Sub2x2
+        } else {
+            turbojpeg::Subsamp::None
+        };
+        self.compressor
+            .set_quality(quality as i32)
+            .and_then(|()| self.compressor.set_subsamp(subsamp))
+            .map_err(|e| e.to_string())?;
+        let limit = turbojpeg::compressed_buf_len(r.width as usize, r.height as usize, subsamp)
+            .map_err(|e| e.to_string())?
+            .min(MAX_JPEG_BYTES - 16);
+        let start = r.y as usize * row_bytes + r.x as usize * 4;
+        let jpeg = self.compress_bounded(
+            turbojpeg::Image {
+                pixels: &pixels[start..],
+                width: r.width as usize,
+                pitch: row_bytes,
+                height: r.height as usize,
+                format: turbojpeg::PixelFormat::BGRA,
+            },
+            limit,
+        )?;
+        let mut out = Vec::with_capacity(16 + jpeg.len());
+        for n in [r.x, r.y, r.width, r.height] {
+            out.extend_from_slice(&(n as i32).to_le_bytes());
         }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
+        out.extend_from_slice(jpeg);
+        Ok(out)
     }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+
+    fn compress_bounded(
+        &mut self,
+        image: turbojpeg::Image<&[u8]>,
+        limit: usize,
+    ) -> Result<&[u8], String> {
+        let mut len = self
+            .buffer
+            .len()
+            .max((image.width * image.height / 4).max(4096))
+            .min(limit);
+        loop {
+            if len > self.buffer.capacity() {
+                self.buffer
+                    .try_reserve_exact(len - self.buffer.len())
+                    .map_err(|e| e.to_string())?;
+            }
+            self.buffer.resize(len, 0);
+            // A borrowed output disables native reallocations, enforcing the
+            // frame limit inside TurboJPEG rather than after compression.
+            match self.compressor.compress_to_slice(image, &mut self.buffer) {
+                Ok(written) => return Ok(&self.buffer[..written]),
+                Err(turbojpeg::Error::TurboJpegError(message))
+                    if message == "Buffer passed to JPEG library is too small" =>
+                {
+                    if len == limit {
+                        return Err("JPEG exceeds frame buffer limit (maximum 24 MiB)".into());
+                    }
+                    len = len.saturating_mul(2).min(limit);
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
     }
 }
 fn encode_rect(pixels: &[u8], stride: u32, r: Rect, quality: u8) -> Result<Vec<u8>, String> {
-    let row_bytes = (stride as usize)
-        .checked_mul(4)
-        .filter(|&n| n > 0)
-        .ok_or("Invalid desktop stride")?;
-    if r.width == 0
-        || r.height == 0
-        || r.width > u16::MAX as u32
-        || r.height > u16::MAX as u32
-        || r.width as u64 * r.height as u64 > MAX_CAPTURE_PIXELS
-        || !pixels.len().is_multiple_of(row_bytes)
-        || r.x.checked_add(r.width).is_none_or(|n| n > stride)
-        || r.y
-            .checked_add(r.height)
-            .is_none_or(|n| n as usize > pixels.len() / row_bytes)
-    {
-        return Err("Invalid desktop damage rectangle".into());
-    }
-    let mut out = Vec::with_capacity(16 + (r.width as usize * r.height as usize / 4));
-    for n in [r.x, r.y, r.width, r.height] {
-        out.extend_from_slice(&(n as i32).to_le_bytes())
-    }
-    let encoder = jpeg_encoder::Encoder::new(CappedJpeg(&mut out), quality.clamp(10, 100));
-    if r.x == 0 && r.width == stride {
-        let start = r.y as usize * row_bytes;
-        encoder.encode(
-            &pixels[start..start + r.height as usize * row_bytes],
-            r.width as u16,
-            r.height as u16,
-            jpeg_encoder::ColorType::Bgra,
-        )
-    } else {
-        encoder.encode_image(BgraView {
-            pixels,
-            stride: stride as usize,
-            rect: r,
-        })
-    }
-    .map_err(|e| e.to_string())?;
-    Ok(out)
+    JpegEncoder::new()?.encode_rect(pixels, stride, r, quality)
 }
 
 async fn screenshot(
@@ -2822,6 +2854,146 @@ mod tests {
         }
         assert_eq!(&out[16..18], &[0xff, 0xd8]);
         assert_eq!(&out[out.len() - 2..], &[0xff, 0xd9]);
+        let header = turbojpeg::read_header(&out[16..]).unwrap();
+        assert_eq!((header.width, header.height), (4, 5));
+    }
+    #[test]
+    fn turbojpeg_encodes_odd_offset_rows_to_the_bottom_right_edge() {
+        let stride = 23;
+        let rect = Rect {
+            x: 6,
+            y: 4,
+            width: 17,
+            height: 17,
+        };
+        let mut pixels = [0, 255, 0, 255].repeat(stride as usize * 21);
+        for y in 0..rect.height {
+            for x in 0..rect.width {
+                let at = (((rect.y + y) * stride + rect.x + x) * 4) as usize;
+                pixels[at..at + 4].copy_from_slice(&[
+                    20 + y as u8 * 8,
+                    40 + x as u8 * 6,
+                    220,
+                    (x + y) as u8,
+                ]);
+            }
+        }
+        let mut encoder = JpegEncoder::new().unwrap();
+        let packet = encoder.encode_rect(&pixels, stride, rect, 100).unwrap();
+        let decoded = turbojpeg::decompress(&packet[16..], turbojpeg::PixelFormat::BGRA).unwrap();
+        assert_eq!((decoded.width, decoded.height), (17, 17));
+        for y in 0..decoded.height {
+            for x in 0..decoded.width {
+                let source = ((rect.y as usize + y) * stride as usize + rect.x as usize + x) * 4;
+                let target = y * decoded.pitch + x * 4;
+                for channel in 0..3 {
+                    assert!(
+                        pixels[source + channel].abs_diff(decoded.pixels[target + channel]) <= 3,
+                        "wrong BGRA channel {channel} at ({x}, {y})"
+                    );
+                }
+                assert_eq!(decoded.pixels[target + 3], 255);
+            }
+        }
+        for alpha in pixels.iter_mut().skip(3).step_by(4) {
+            *alpha = 255;
+        }
+        assert_eq!(
+            encoder.encode_rect(&pixels, stride, rect, 100).unwrap(),
+            packet,
+            "capture padding/alpha must not affect JPEG colors"
+        );
+    }
+    #[test]
+    fn turbojpeg_reuses_the_encoder_across_quality_sampling_and_size_changes() {
+        let image = turbojpeg::Image::mandelbrot(23, 21, turbojpeg::PixelFormat::BGRA);
+        let mut encoder = JpegEncoder::new().unwrap();
+        for (quality, width, height) in [(70, 17, 19), (100, 23, 21), (89, 1, 1), (90, 3, 5)] {
+            let packet = encoder
+                .encode_rect(
+                    &image.pixels,
+                    (image.pitch / 4) as u32,
+                    Rect { x: 0, y: 0, width, height },
+                    quality,
+                )
+                .unwrap();
+            let header = turbojpeg::read_header(&packet[16..]).unwrap();
+            assert_eq!((header.width, header.height), (width as usize, height as usize));
+            assert_eq!(
+                header.subsamp,
+                if quality < 90 { turbojpeg::Subsamp::Sub2x2 } else { turbojpeg::Subsamp::None }
+            );
+            assert!(!header.is_progressive);
+            assert!(packet.len() <= MAX_JPEG_BYTES);
+        }
+        let rect = Rect { x: 0, y: 0, width: 23, height: 21 };
+        let stride = (image.pitch / 4) as u32;
+        for (requested, clamped) in [(0, 10), (255, 100)] {
+            assert_eq!(
+                encoder.encode_rect(&image.pixels, stride, rect, requested).unwrap(),
+                encoder.encode_rect(&image.pixels, stride, rect, clamped).unwrap()
+            );
+        }
+    }
+    #[test]
+    fn turbojpeg_rejects_invalid_capture_bounds_before_native_compression() {
+        let pixels = [0; 16 * 16 * 4];
+        let valid = Rect { x: 0, y: 0, width: 16, height: 16 };
+        let mut encoder = JpegEncoder::new().unwrap();
+        for rect in [
+            Rect { width: 0, ..valid },
+            Rect { height: 0, ..valid },
+            Rect { x: 1, ..valid },
+            Rect { y: 1, ..valid },
+            Rect { x: u32::MAX, width: 1, ..valid },
+            Rect { y: u32::MAX, height: 1, ..valid },
+            Rect { width: 65_536, ..valid },
+            Rect { width: 4096, height: 4096, ..valid },
+        ] {
+            assert!(encoder.encode_rect(&pixels, 16, rect, 70).is_err(), "{rect:?}");
+        }
+        for stride in [0, u32::MAX] {
+            assert!(encoder.encode_rect(&pixels, stride, valid, 70).is_err());
+        }
+        assert!(encoder.encode_rect(&pixels[..pixels.len() - 1], 16, valid, 70).is_err());
+        assert!(encoder.encode_rect(&pixels[..pixels.len() - 64], 16, valid, 70).is_err());
+    }
+    #[test]
+    fn turbojpeg_output_growth_is_bounded_and_recovers_after_overflow() {
+        let mut seed = 42u32;
+        let pixels: Vec<u8> = (0..128 * 96 * 4)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            })
+            .collect();
+        let mut encoder = JpegEncoder::new().unwrap();
+        let error = encoder.compress_bounded(
+            turbojpeg::Image {
+                pixels: &pixels,
+                width: 128,
+                pitch: 128 * 4,
+                height: 96,
+                format: turbojpeg::PixelFormat::BGRA,
+            },
+            128,
+        ).unwrap_err();
+        assert!(error.contains("frame buffer limit"));
+        assert_eq!(encoder.buffer.len(), 128);
+        assert_eq!(encoder.buffer.capacity(), 128);
+        let packet = encoder.encode_rect(
+            &pixels,
+            128,
+            Rect { x: 0, y: 0, width: 128, height: 96 },
+            100,
+        ).unwrap();
+        assert!(packet.len() > 4096, "noisy frame exercises buffer growth");
+        assert!(encoder.buffer.len() <= MAX_JPEG_BYTES - 16);
+        assert!(encoder.buffer.capacity() <= MAX_JPEG_BYTES - 16);
+        let decoded = turbojpeg::decompress(&packet[16..], turbojpeg::PixelFormat::RGB).unwrap();
+        assert_eq!((decoded.width, decoded.height), (128, 96));
     }
     #[test]
     fn capture_config_bounds_and_session() {

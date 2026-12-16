@@ -9,7 +9,7 @@
 //!
 //! The helper never invokes a shell.  The card name is validated before it is
 //! used to construct the device path, all output is bounded, and a stuck
-//! encoder is killed after a short deadline.
+//! capture process is killed after a short deadline.
 
 use serde::Serialize;
 #[cfg(target_os = "linux")]
@@ -25,9 +25,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Maximum encoded frame accepted from ffmpeg.  This also protects the HTTP
-/// frame path from an accidentally unbounded image2pipe encoder.
-pub const MAX_GPU_JPEG_BYTES: usize = 24 * 1024 * 1024;
 /// Raw RGB output is larger than its JPEG equivalent, but is still bounded by
 /// the same 8-megapixel capture limit used by the desktop protocol.
 const MAX_GPU_RAW_BYTES: usize = 32 * 1024 * 1024;
@@ -119,23 +116,21 @@ pub fn capabilities() -> GpuCapabilities {
 
 /// Capture one JPEG frame from the selected DRM card.
 pub fn capture_jpeg(config: &GpuCaptureConfig) -> Result<Vec<u8>, String> {
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = config;
-        return Err("GPU DRM/KMS capture is only available on Linux; use the Windows native capture backend".into());
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let config = config.normalized()?;
-        let device = device_path(&config.card);
-        if !device.exists() {
-            return Err(format!("GPU device {} is not available", device.display()));
-        }
-        if !ffmpeg_available() {
-            return Err("GPU capture requires ffmpeg with the kmsgrab demuxer".into());
-        }
-        run_ffmpeg(&device, config.scale, config.quality)
-    }
+    let (pixels, width, height) = capture_bgra(config, None)?;
+    let mut jpeg = super::encode_rect(
+        &pixels,
+        width,
+        super::Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        },
+        config.quality,
+    )?;
+    // HTTP serves JPEG bytes without the desktop protocol's rectangle header.
+    jpeg.drain(..16);
+    Ok(jpeg)
 }
 
 /// Capture one GPU frame as BGRA pixels for the existing damage/JPEG encoder.
@@ -243,14 +238,6 @@ fn ffmpeg_available() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn jpeg_quantizer(quality: u8) -> String {
-    // ffmpeg's qscale is inverted: 2 is best and 31 is worst.
-    let quality = quality.clamp(10, 100) as u16;
-    let q = 31 - ((quality - 10) * 29 / 90);
-    q.to_string()
-}
-
-#[cfg(target_os = "linux")]
 fn parse_ppm(bytes: &[u8]) -> Result<(&[u8], u32, u32), String> {
     if !bytes.starts_with(b"P6") {
         return Err("ffmpeg returned a non-PPM GPU frame".into());
@@ -309,46 +296,6 @@ fn parse_ppm(bytes: &[u8]) -> Result<(&[u8], u32, u32), String> {
 }
 
 #[cfg(target_os = "linux")]
-fn spawn_ffmpeg(device: &Path, scale: f64, quality: u8) -> io::Result<Child> {
-    // `scale=iw*0.7:ih*0.7` is evaluated by ffmpeg, so no guessed monitor
-    // dimensions or extra DRM queries are needed.  The even rounding keeps
-    // yuvj420p encoders happy for odd-sized displays.
-    let scale_filter = format!(
-        "hwdownload,format=bgr0,scale=trunc(iw*{scale:.6}/2)*2:trunc(ih*{scale:.6}/2)*2:flags=bilinear"
-    );
-    Command::new("ffmpeg")
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-nostdin",
-            "-f",
-            "kmsgrab",
-            "-device",
-            device.to_str().unwrap_or("/dev/dri/card0"),
-            "-i",
-            "-",
-            "-vf",
-            &scale_filter,
-            "-frames:v",
-            "1",
-            "-f",
-            "image2pipe",
-            "-vcodec",
-            "mjpeg",
-            "-q:v",
-            &jpeg_quantizer(quality),
-            "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        // Do not pipe stderr: it is diagnostic only and could fill a pipe if
-        // ffmpeg emits repeated DRM errors while the compositor owns KMS.
-        .stderr(Stdio::null())
-        .spawn()
-}
-
-#[cfg(target_os = "linux")]
 fn spawn_ffmpeg_ppm(
     device: &Path,
     scale: f64,
@@ -387,62 +334,6 @@ fn spawn_ffmpeg_ppm(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-}
-
-#[cfg(target_os = "linux")]
-fn run_ffmpeg(device: &Path, scale: f64, quality: u8) -> Result<Vec<u8>, String> {
-    let mut child = spawn_ffmpeg(device, scale, quality)
-        .map_err(|error| format!("cannot start ffmpeg GPU capture: {error}"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or("ffmpeg did not provide a capture stream")?;
-    let overflow = Arc::new(AtomicBool::new(false));
-    let reader_overflow = Arc::clone(&overflow);
-    let reader = thread::spawn(move || read_bounded(stdout, reader_overflow));
-    let deadline = Instant::now() + CAPTURE_TIMEOUT;
-    let mut status = None;
-    loop {
-        match child.try_wait() {
-            Ok(Some(exit)) => {
-                status = Some(exit);
-                break;
-            }
-            Ok(None) => {
-                if overflow.load(Ordering::Acquire) || Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("cannot wait for ffmpeg GPU capture: {error}"));
-            }
-        }
-    }
-    let bytes = reader
-        .join()
-        .map_err(|_| "GPU capture reader thread panicked".to_owned())??;
-    if overflow.load(Ordering::Acquire) {
-        return Err("GPU capture frame exceeds 24 MiB".into());
-    }
-    if status.is_none() {
-        return Err("GPU capture timed out (DRM may be owned by another session)".into());
-    }
-    if !status.expect("checked above").success() {
-        return Err("ffmpeg could not capture the GPU framebuffer; check DRM permissions and kmsgrab support".into());
-    }
-    if bytes.len() < 4
-        || bytes[0] != 0xff
-        || bytes[1] != 0xd8
-        || bytes[bytes.len() - 2..] != [0xff, 0xd9]
-    {
-        return Err("ffmpeg returned an invalid JPEG GPU frame".into());
-    }
-    Ok(bytes)
 }
 
 #[cfg(target_os = "linux")]
@@ -497,11 +388,6 @@ fn run_ffmpeg_ppm(
         return Err("ffmpeg could not capture the GPU framebuffer; check DRM permissions and kmsgrab support".into());
     }
     Ok(bytes)
-}
-
-#[cfg(target_os = "linux")]
-fn read_bounded(stdout: impl Read, overflow: Arc<AtomicBool>) -> Result<Vec<u8>, String> {
-    read_bounded_limit(stdout, overflow, MAX_GPU_JPEG_BYTES)
 }
 
 #[cfg(target_os = "linux")]
@@ -576,13 +462,5 @@ mod tests {
         let (pixels, width, height) = parse_ppm(ppm).unwrap();
         assert_eq!((width, height), (1, 1));
         assert_eq!(pixels, b" \t\n");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn quantizer_is_inverted_and_bounded() {
-        assert_eq!(jpeg_quantizer(100), "2");
-        assert_eq!(jpeg_quantizer(10), "31");
-        assert_eq!(jpeg_quantizer(70), "12");
     }
 }

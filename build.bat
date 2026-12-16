@@ -13,6 +13,7 @@ exit /b 2
 
 :usage
 echo Usage: build.bat [rust-target]
-echo Default: x86_64-pc-windows-gnu. Install only Rust; the script gets portable C tools automatically.
+echo Default: x86_64-pc-windows-gnu. Install only Rust; the script gets portable C tools, CMake, NASM and Ninja automatically.
 echo MSVC targets remain available when their compiler and SDK are already installed.
+echo ARM64 MSVC also requires LLVM clang-cl for TurboJPEG NEON.
 exit /b 0

@@ -1,5 +1,63 @@
 # Nhật ký cập nhật
 
+## Remote nén JPEG bằng TurboJPEG với SIMD — 2026-12-16
+
+- `Cargo.toml`/`Cargo.lock` thay `jpeg-encoder` bằng `turbojpeg` 1.6.0,
+  `turbojpeg-sys` 1.2.0 và libjpeg-turbo 3.1.0 đi kèm. Liên kết tĩnh,
+  dùng binding có sẵn và bắt buộc SIMD; không cần thư viện JPEG bên ngoài
+  khi chạy binary.
+- `src/features/monitor/backend.rs` giữ bộ nén và bộ đệm riêng cho mỗi luồng
+  chụp, đọc trực tiếp BGRA theo bước dòng và vị trí vùng thay đổi. Bộ đệm
+  đầu ra mượn không cho native tự cấp phát lại; tăng có giới hạn khi thiếu
+  chỗ, giữ cả gói trong 24 MiB. Giữ header 16 byte, JPEG tuần tự và metadata
+  `encoder: builtin` để tương thích client. Chất lượng 10–89 dùng 4:2:0,
+  90–100 dùng 4:4:4 như trước.
+- `remote_gpu.rs` dùng chung bộ nén cho screenshot; FFmpeg chỉ còn lấy ảnh
+  DRM/KMS dạng PPM, bỏ nhánh nén MJPEG riêng. Giữ giới hạn pixel, bộ đệm,
+  timeout và permit của nguồn chụp.
+- Hai workflow chuẩn bị CMake, NASM trên x64 và compiler NEON trên ARM64;
+  giữ bốn target, cache theo target và artifact chỉ chứa binary. Kiểm tra
+  Windows từ chối cả CRT động lẫn JPEG DLL. Script Windows tự chuẩn bị
+  CMake/NASM/Ninja portable có SHA-256; script Unix báo rõ công cụ thiếu.
+  `README.md` bổ sung yêu cầu và cách build tương ứng.
+- Kiểm tra cục bộ đạt `cargo fmt`, Clippy không cảnh báo, 153 test Rust
+  và 273 test Node; ba test script build được chạy lại sau chỉnh portability,
+  không bỏ qua test PowerShell. Bản Linux x64 musl release có kích thước
+  11.500.472 byte, tăng 414.032 byte (3,7%); `readelf` xác nhận không có
+  interpreter động hoặc thư viện dùng chung, CMake xác nhận SIMD bật.
+- Bản release chạy độc lập với HTML/CSS/JS nhúng và qua smoke Chrome cho
+  giao diện, File Manager, Terminal/IME tiếng Việt. Remote X11 trực tiếp và
+  qua relay đạt bốn luồng chụp, JPEG vùng thay đổi, ACK trì hoãn và điều khiển
+  khi TCP video nghẽn 6 giây. Chrome giải mã đúng màu ảnh 641×481 và HTTP
+  screenshot; nguồn `grim` mô phỏng đổi 64→65→64 cũng đạt.
+- Đo riêng encoder trên Linux x64 musl release, ThinLTO, cùng ảnh BGRA tổng
+  hợp dạng desktop, 8 lượt làm nóng và 60 lượt mỗi bộ nén, đổi thứ tự cũ/mới
+  xen kẽ. Thời gian gồm tạo packet; TurboJPEG tái sử dụng compressor giống
+  capture worker. Kết quả cục bộ phụ thuộc tải máy, không đại diện FPS hoặc
+  tốc độ mạng:
+
+  | Vùng ảnh, chất lượng | Cũ p50/p95 (ms) | TurboJPEG p50/p95 (ms) | Tăng tốc p50 | JPEG cũ/mới (byte) |
+  | --- | ---: | ---: | ---: | ---: |
+  | 640×480, Q70 | 12,423 / 22,752 | 3,571 / 6,183 | 3,48× | 73.164 / 73.192 |
+  | 1920×1080, Q70 | 79,722 / 97,702 | 18,172 / 24,783 | 4,39× | 509.123 / 505.895 |
+  | 641×481 tại (17,23), Q70 | 13,986 / 21,159 | 4,196 / 6,631 | 3,33× | 110.752 / 109.037 |
+  | 1920×1080, Q100 | 188,116 / 244,029 | 40,778 / 49,015 | 4,61× | 2.116.270 / 2.116.270 |
+
+- Đo hai binary release nối tiếp trên Xvfb 640×480, Q70, trần 60 FPS,
+  40 lần cuộn chữ qua loopback bằng `NATIVE_REMOTE_BENCH`. Vẽ → WebSocket
+  p50/p95 giảm từ 30,2/40,9 xuống 20,2/29,2 ms. Với ACK giữ 200 ms mỗi lượt,
+  ACK → WebSocket giảm từ 23,2/43,2 xuống 12,8/19,5 ms. JPEG trung bình mỗi
+  cập nhật ở phép đo vẽ giảm từ 106.767 xuống 103.542 byte; đây là độ trễ
+  máy chủ đến socket, chưa gồm trình duyệt giải mã/vẽ hoặc mạng Internet.
+- Probe riêng dependency TurboJPEG đã cross-build/link release ARM64 Linux
+  musl với NEON và Windows x64 GNU với SSE2/AVX2, không phụ thuộc JPEG DLL.
+  Probe ARM64 chạy dưới QEMU đạt encode/decode 4:4:4, 4:2:0 và tái sử dụng
+  compressor sau lỗi thiếu bộ đệm. Đây chưa phải build/runtime toàn ứng dụng
+  trên hai target; Windows GNU vẫn dùng CRT hệ thống `msvcrt.dll`.
+- Đã chạy đúng binary mới ở cổng 8767 bằng thư mục dữ liệu tạm của lượt trước,
+  giữ cấu hình, hash mật khẩu và ID; trang đăng nhập, CSS và JS trả HTTP 200.
+  Chưa chạy hosted CI, toàn ứng dụng trên Windows/ARM64 hoặc nguồn DRM/KMS thật.
+
 ## Remote chỉ dùng JPEG để rút ngắn thời gian build — 2026-12-14
 
 - `Cargo.toml` và `Cargo.lock` bỏ `nanocodec`, `rusty_h264-encoder` và

@@ -198,8 +198,9 @@ Tốc độ thực tế phụ thuộc máy chủ, thiết bị xem và mạng. *
 giữ tỷ lệ màn hình gốc và không phóng lớn ảnh nguồn. Chọn **Tự động** để dùng
 thanh tỷ lệ. Nút ↻ tìm lại màn hình khi đổi thiết bị hiển thị.
 
-Remote chỉ truyền **JPEG**. Máy chủ nén ảnh trực tiếp trong `winmng` và tự
-dùng JPEG kể cả khi trình duyệt đã lưu định dạng khác từ bản cũ. Máy chủ gửi
+Remote chỉ truyền **JPEG**, nén bằng **libjpeg-turbo/TurboJPEG** liên kết tĩnh
+với SIMD. Máy chủ tái sử dụng bộ nén và đọc trực tiếp vùng ảnh BGRA; vẫn dùng
+JPEG kể cả khi trình duyệt đã lưu định dạng khác từ bản cũ. Máy chủ gửi
 ảnh đầy đủ khi kết nối, khi đổi kích thước và định kỳ mỗi 10 giây. Giữa các
 lần đó, máy chủ chỉ gửi vùng bao quanh phần màn hình thay đổi. Tối đa hai
 khung đang truyền hoặc chờ trình duyệt vẽ. Khi nhận xác nhận, máy chủ chụp
@@ -263,16 +264,34 @@ về định dạng repository và module QEMU cài riêng.
 
 ## Build từ source
 
-Linux/Termux cần Rust stable hỗ trợ edition 2024 và C compiler cho TLS:
+Build cần Rust stable hỗ trợ edition 2024, C compiler, CMake và Make hoặc
+Ninja. JPEG dùng crate `turbojpeg` với `default-features = false` và hai
+feature `cmake`, `require-simd`: Cargo biên dịch libjpeg-turbo từ source đi
+kèm `turbojpeg-sys`, liên kết tĩnh và dùng binding có sẵn. Không cần cài
+libjpeg-turbo riêng hoặc mang DLL/thư viện JPEG theo binary. Thiếu hỗ trợ
+SIMD sẽ làm build thất bại để tránh phát hành encoder chậm.
+
+Trên x64 cần thêm NASM 2.13 trở lên để build SIMD; ARM64 dùng NEON qua C
+compiler và không cần NASM. Ví dụ Linux Debian/Ubuntu:
 
 ```sh
+sudo apt-get install build-essential cmake nasm
 ./build.sh
-# Hoặc chọn target đã có compiler/linker phù hợp:
+# Build static musl trên máy Linux x64:
+sudo apt-get install musl-tools
 rustup target add x86_64-unknown-linux-musl
-./build.sh x86_64-unknown-linux-musl
+CC_x86_64_unknown_linux_musl=musl-gcc \
+CXX_x86_64_unknown_linux_musl=musl-gcc \
+CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc \
+  ./build.sh x86_64-unknown-linux-musl
 ```
 
-Windows chỉ cần cài Rust bằng rustup. Với lần cài mới, có thể chọn GNU từ đầu
+Trên Linux ARM64, dùng compiler musl bản địa và target
+`aarch64-unknown-linux-musl`; hậu tố biến tương ứng là
+`aarch64_unknown_linux_musl` / `AARCH64_UNKNOWN_LINUX_MUSL`.
+Termux cần `rust`, `clang`, `cmake`, `make`; thêm `nasm` nếu build x64.
+
+Windows cài Rust bằng rustup. Với lần cài mới, có thể chọn GNU từ đầu
 bằng `rustup-init.exe -y --default-host x86_64-pc-windows-gnu --default-toolchain stable --profile minimal`.
 Mở Command Prompt mới rồi chạy:
 
@@ -280,12 +299,20 @@ Mở Command Prompt mới rồi chạy:
 build.bat
 ```
 
-`build.bat` mặc định x64 GNU, tự chuẩn bị Rust GNU và LLVM-MinGW portable
-đã ghim SHA-256; lần đầu cần Internet. Compiler cache ở
+`build.bat` mặc định x64 GNU, tự chuẩn bị Rust GNU, LLVM-MinGW và công cụ
+build CMake/Ninja/NASM portable đã ghim SHA-256; lần đầu cần Internet. Cache ở
 `%LOCALAPPDATA%\WinMNG\toolchains`, không cần Visual Studio/admin và không đổi
 PATH hệ thống. Có sẵn MSVC/SDK thì có thể chọn
-`build.bat x86_64-pc-windows-msvc` hoặc `build.bat aarch64-pc-windows-msvc`
-(ARM64 cần Clang); MSVC bật `+crt-static`.
+`build.bat x86_64-pc-windows-msvc`; MSVC bật `+crt-static`. Windows ARM64
+cần Clang/clang-cl để biên dịch NEON của libjpeg-turbo. Trong Developer
+Command Prompt có SDK/compiler ARM64, CMake, Ninja và Clang trên PATH:
+
+```bat
+set CMAKE_GENERATOR=Ninja
+set CC_aarch64_pc_windows_msvc=clang-cl
+set CXX_aarch64_pc_windows_msvc=clang-cl
+build.bat aarch64-pc-windows-msvc
+```
 
 Hai script build release với `--locked`, chép binary ra gốc project, giữ
 cache và không tự chạy server. Linux mặc định target native của `rustc`;
@@ -300,7 +327,12 @@ CI tạo bốn artifact, mỗi artifact chỉ chứa binary:
 | Linux (musl) | `x86_64-unknown-linux-musl` | `aarch64-unknown-linux-musl` |
 | Windows (MSVC, CRT tĩnh) | `x86_64-pc-windows-msvc` | `aarch64-pc-windows-msvc` |
 
-Các job target build và kiểm tra linkage; checks Rust/Node chạy riêng.
+Workflow binary và installer đều build libjpeg-turbo static với SIMD trên
+bốn target; Linux dùng musl compiler bản địa, Windows dùng MSVC/SDK và
+Ninja, ARM64 chọn `clang-cl`. NASM chỉ được chuẩn bị cho x64. Cache Cargo
+tách theo target, bao gồm output CMake. Các job kiểm tra binary Linux không
+có ELF interpreter/shared dependency và Windows không nhập CRT/JPEG DLL;
+checks Rust/Node chạy riêng.
 Cross-build thành công không có nghĩa đã kiểm chứng runtime trên máy đích.
 
 ## Bảo trì và kiểm tra

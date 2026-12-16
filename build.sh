@@ -4,6 +4,7 @@ set -euo pipefail
 usage() {
     echo "Usage: $0 [rust-target]"
     echo "Build a locked release and copy winmng to the project directory."
+    echo "Requires Rust, a C compiler, CMake, make/Ninja and NASM for x86 targets."
 }
 
 if [[ ${1:-} == -h || ${1:-} == --help ]]; then
@@ -16,9 +17,9 @@ if (( $# > 1 )); then
 fi
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-for build_tool in cargo rustc; do
+for build_tool in cargo rustc cmake; do
     if ! command -v "$build_tool" >/dev/null 2>&1; then
-        echo "Missing $build_tool. Install Rust stable and a C compiler first." >&2
+        echo "Missing $build_tool. Install Rust stable, a C compiler, CMake and make/Ninja first." >&2
         exit 1
     fi
 done
@@ -28,6 +29,15 @@ if [[ -z $build_target || $build_target == -* ]]; then
     echo "Invalid Rust target: $build_target" >&2
     exit 2
 fi
+# ARM uses compiler intrinsics; x86 SIMD requires the NASM assembler.
+case "$build_target" in
+    x86_64-*|i?86-*)
+        if ! command -v nasm >/dev/null 2>&1; then
+            echo "Missing nasm. Install NASM 2.13+ for TurboJPEG SIMD on $build_target." >&2
+            exit 1
+        fi
+        ;;
+esac
 build_dir=${CARGO_TARGET_DIR:-target}
 build_executable=winmng
 case "$build_target" in
