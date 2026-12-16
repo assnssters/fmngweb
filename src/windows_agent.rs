@@ -294,6 +294,8 @@ mod native {
         fn GetCurrentProcess() -> Handle;
         fn GetCurrentProcessId() -> u32;
         fn ProcessIdToSessionId(pid: u32, sid: *mut u32) -> i32;
+        fn GetLastError() -> u32;
+        fn SetLastError(error: u32);
         fn CloseHandle(h: Handle) -> i32;
         fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
         fn TerminateProcess(h: Handle, code: u32) -> i32;
@@ -982,10 +984,39 @@ mod native {
         }
     }
     #[cfg(winmng_feature = "monitor")]
+    fn enable_privilege_checked(name: &str) -> Result<(), String> {
+        let mut token = null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), 0x20 | 8, &mut token) } == 0 {
+            return Err(last_error("OpenProcessToken for privilege"));
+        }
+        let token = OwnedHandle(token);
+        let mut privilege: Privileges = unsafe { zeroed() };
+        privilege.count = 1;
+        privilege.attributes = 2;
+        if unsafe { LookupPrivilegeValueW(null(), wide(name).as_ptr(), &mut privilege.luid) } == 0 {
+            return Err(last_error(&format!("LookupPrivilegeValueW({name})")));
+        }
+        unsafe {
+            SetLastError(0);
+        }
+        if unsafe { AdjustTokenPrivileges(token.0, 0, &privilege, 0, null_mut(), null_mut()) } == 0
+        {
+            return Err(last_error(&format!("AdjustTokenPrivileges({name})")));
+        }
+        let status = unsafe { GetLastError() };
+        if status != 0 {
+            return Err(format!(
+                "AdjustTokenPrivileges({name}): {}",
+                std::io::Error::from_raw_os_error(status as i32)
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(winmng_feature = "monitor")]
     fn agent_primary_token(sid: u32) -> Result<OwnedHandle, String> {
-        // The user's own token is preferred: it carries the correct profile
-        // and desktop permissions. WTSQueryUserToken is only callable by a
-        // LocalSystem token with SeTcbPrivilege.
+        // Prefer a real token from the target logon. If CreateProcessAsUser
+        // rejects it (some Windows session/desktop ACL configurations do),
+        // ensure_agent retries with a SYSTEM token assigned to this session.
         let mut user = null_mut();
         if unsafe { WTSQueryUserToken(sid, &mut user) } != 0 {
             let mut primary = null_mut();
@@ -1016,9 +1047,7 @@ mod native {
                 "{wts_error}; WinMNG must run as LocalSystem/service to control session {sid}"
             ));
         }
-        unsafe {
-            enable_privilege("SeTcbPrivilege");
-        }
+        enable_privilege_checked("SeTcbPrivilege")?;
         let mut primary = null_mut();
         if unsafe { DuplicateTokenEx(own.0, 0x02000000, null_mut(), 2, 1, &mut primary) } == 0 {
             return Err(last_error("DuplicateTokenEx for LocalSystem session agent"));
@@ -1038,6 +1067,39 @@ mod native {
                 "SetTokenInformation(TokenSessionId) for session {sid}: {}",
                 last_error("SetTokenInformation")
             ));
+        }
+        Ok(primary)
+    }
+
+    #[cfg(winmng_feature = "monitor")]
+    fn system_primary_token_for_session(sid: u32) -> Result<OwnedHandle, String> {
+        let mut own = null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), 8 | 2, &mut own) } == 0 {
+            return Err(last_error("OpenProcessToken for SYSTEM session fallback"));
+        }
+        let own = OwnedHandle(own);
+        if !is_system_token(own.0) {
+            return Err(
+                "WinMNG must run as LocalSystem/service to use the SYSTEM session fallback".into(),
+            );
+        }
+        enable_privilege_checked("SeTcbPrivilege")?;
+        let mut primary = null_mut();
+        if unsafe { DuplicateTokenEx(own.0, 0x02000000, null_mut(), 2, 1, &mut primary) } == 0 {
+            return Err(last_error("DuplicateTokenEx for SYSTEM session fallback"));
+        }
+        let primary = OwnedHandle(primary);
+        let session = sid;
+        if unsafe {
+            SetTokenInformation(
+                primary.0,
+                TOKEN_SESSION_ID,
+                (&raw const session).cast(),
+                size_of::<u32>() as u32,
+            )
+        } == 0
+        {
+            return Err(last_error("SetTokenInformation(TokenSessionId)"));
         }
         Ok(primary)
     }
@@ -1088,50 +1150,61 @@ mod native {
             }) {
                 return Err("The target session has no logged-in user or is unavailable".into());
             }
-            for p in [
-                "SeAssignPrimaryTokenPrivilege",
-                "SeIncreaseQuotaPrivilege",
-                "SeDebugPrivilege",
-            ] {
-                enable_privilege(p)
+            for p in ["SeAssignPrimaryTokenPrivilege", "SeIncreaseQuotaPrivilege"] {
+                enable_privilege_checked(p)?;
             }
-            let primary = agent_primary_token(sid)?;
-            let mut env = null_mut();
-            if CreateEnvironmentBlock(&mut env, primary.0, 0) == 0 {
-                return Err(last_error("CreateEnvironmentBlock"));
-            }
-            let mut cmd = wide(&format!(
+            let command = format!(
                 "\"{}\" --agent-session {sid} --agent-token {token} --agent-port {port}",
                 exe.display()
-            ));
+            );
             let mut desktop = wide("winsta0\\default");
             let mut si: StartupInfo = zeroed();
             si.cb = size_of::<StartupInfo>() as u32;
             si.desktop = desktop.as_mut_ptr();
-            let mut pi: ProcessInfo = zeroed();
-            let ok = CreateProcessAsUserW(
-                primary.0,
-                wide(&exe.to_string_lossy()).as_ptr(),
-                cmd.as_mut_ptr(),
-                null_mut(),
-                null_mut(),
-                0,
-                0x08000000 | 0x400,
-                env,
-                null(),
-                &si,
-                &mut pi,
-            );
-            let err = if ok == 0 {
-                Some(last_error("CreateProcessAsUserW"))
-            } else {
-                None
+            let launch = |primary: &OwnedHandle| -> Result<ProcessInfo, String> {
+                let mut env = null_mut();
+                if CreateEnvironmentBlock(&mut env, primary.0, 0) == 0 {
+                    return Err(last_error("CreateEnvironmentBlock"));
+                }
+                let mut cmd = wide(&command);
+                let mut process: ProcessInfo = zeroed();
+                let ok = CreateProcessAsUserW(
+                    primary.0,
+                    wide(&exe.to_string_lossy()).as_ptr(),
+                    cmd.as_mut_ptr(),
+                    null_mut(),
+                    null_mut(),
+                    0,
+                    0x08000000 | 0x400,
+                    env,
+                    null(),
+                    &si,
+                    &mut process,
+                );
+                // Do not try CreateProcessWithTokenW here: Windows explicitly
+                // runs that API in the caller's session, not the token's
+                // session. This agent must be started in the requested session.
+                let error = (ok == 0).then(|| last_error("CreateProcessAsUserW"));
+                DestroyEnvironmentBlock(env);
+                error.map_or(Ok(process), Err)
             };
-            DestroyEnvironmentBlock(env);
-            drop(primary);
-            if let Some(e) = err {
-                return Err(e);
-            }
+            let primary = agent_primary_token(sid)?;
+            let process = match launch(&primary) {
+                Ok(process) => process,
+                Err(user_error) => match system_primary_token_for_session(sid) {
+                    Ok(system) => launch(&system).map_err(|system_error| {
+                        format!(
+                            "Could not start session {sid} agent with either token; user token: {user_error}; SYSTEM token: {system_error}"
+                        )
+                    })?,
+                    Err(system_error) => {
+                        return Err(format!(
+                            "Could not start session {sid} agent with user token: {user_error}; SYSTEM fallback unavailable: {system_error}"
+                        ));
+                    }
+                },
+            };
+            let pi = process;
             CloseHandle(pi.thread);
             owned.insert(
                 sid,

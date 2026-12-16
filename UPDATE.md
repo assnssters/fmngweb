@@ -1,5 +1,23 @@
 # Nhật ký cập nhật
 
+## Sửa lỗi Access Denied khi tạo agent session Windows — 2026-12-17
+
+- Nếu `CreateProcessAsUserW` từ chối token user của session, thử tiếp
+  token LocalSystem, đặt `TokenSessionId` session đích rồi thử
+  `CreateProcessAsUserW` lần nữa (cần manager chạy LocalSystem/service).
+  Không dùng `CreateProcessWithTokenW` làm fallback vì Windows chạy tiến trình
+  theo session của caller, không phải session trong token.
+- Bật và xác nhận `SeAssignPrimaryTokenPrivilege`, `SeIncreaseQuotaPrivilege`
+  và `SeTcbPrivilege`; nếu không được cấp, log báo chính privilege thiếu thay
+  vì tiếp tục đến lỗi Access Denied chung.
+- Khi mọi nhánh thất bại, log giữ cả lỗi Win32 của từng cách thay vì chỉ lặp
+  `CreateProcessAsUserW: Access Denied`, giúp xác định nhánh/privilege tiếp theo.
+- Kiểm chứng: Clippy `-D warnings` Linux và Windows GNU, 181 test Rust, 284
+  test Node, build release Linux musl và Windows GNU đều đạt. Preview binary
+  mới tại `http://127.0.0.1:8767` trả HTTP 200 cho login/CSS/JS và giữ nguyên
+  dữ liệu thử tạm. Chưa thể xác nhận runtime hai session trên máy Linux này;
+  cần cài binary Windows mới để kiểm chứng end-to-end trên Windows.
+
 ## Sửa điều khiển session Windows khác — 2026-12-17
 
 - Tham khảo toàn bộ phần remote của `dwservice/agent`: dịch vụ chạy ở
