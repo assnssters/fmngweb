@@ -39,6 +39,6 @@ try {
         Remove-Item -LiteralPath $stdout, $stderr, $managerReport -Force -ErrorAction SilentlyContinue
     }
 } catch {
-    $_ | Out-String | Set-Content -LiteralPath $ResultPath -Encoding utf8
+    $_ | Out-String | Add-Content -LiteralPath $ResultPath -Encoding utf8
     throw
 }

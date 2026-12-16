@@ -252,7 +252,9 @@ jobs:
             }
             $report = Get-Content -LiteralPath $result -Raw
             Write-Output $report
-            if ($report -notmatch 'HEALTH=204') { throw 'No cross-session agent passed its authenticated health check' }
+            if ($report -notmatch 'HEALTH=204') {
+              throw "No cross-session agent passed its authenticated health check. Smoke report:`n$report"
+            }
           } finally {
             Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $result -Force -ErrorAction SilentlyContinue

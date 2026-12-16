@@ -12,6 +12,9 @@
   chỉ cung cấp một interactive session; test này xác nhận khởi chạy chéo từ
   session 0 vào session runner, nhưng không kiểm tra đồng thời hai user session
   độc lập hoặc desktop capture/input thực tế.
+- Lần chạy đầu của smoke test manager exit code 1 nhưng script orchestration
+  ghi đè mất stdout/stderr và báo cáo chẩn đoán. Đã sửa để giữ báo cáo và đính
+  kèm toàn bộ nội dung khi bước CI thất bại; cần chạy lại để lấy lỗi Win32 cụ thể.
 
 ## Thử lại khởi chạy agent khi desktop ACL bị từ chối — 2026-12-17
 
