@@ -97,6 +97,60 @@ pub fn stop_agents() {
     }
 }
 
+#[cfg(all(windows, winmng_feature = "monitor"))]
+pub async fn smoke_session_agent(session_id: u32) -> Result<(), String> {
+    if !native::current_process_is_system() {
+        return Err("Session-agent smoke must run as LocalSystem".into());
+    }
+    if session_id == 0 || session_id == native::own_session_id() {
+        return Err(format!(
+            "Smoke target session {session_id} must differ from manager session {}",
+            native::own_session_id()
+        ));
+    }
+    let token = crate::random_id();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|error| format!("Allocate smoke agent port: {error}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|error| format!("Read smoke agent port: {error}"))?
+        .port();
+    drop(listener);
+    println!(
+        "Session-agent smoke: LocalSystem session {}, target session {session_id}, port {port}",
+        native::own_session_id()
+    );
+
+    let result = async {
+        native::ensure_agent(session_id, &token, port)?;
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(400))
+            .build()
+            .map_err(|error| format!("Build smoke health client: {error}"))?;
+        for _ in 0..40 {
+            if client
+                .get(format!("http://127.0.0.1:{port}/health"))
+                .header("X-Winmng-Agent-Token", &token)
+                .send()
+                .await
+                .is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT)
+            {
+                println!(
+                    "Session-agent smoke passed: target session {session_id}, HTTP 204"
+                );
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        Err(format!(
+            "Session agent started for session {session_id} but did not return authenticated HTTP 204"
+        ))
+    }
+    .await;
+    native::stop_agents();
+    result
+}
+
 /// Relaunch with the user's UAC consent if this process is not elevated.
 pub fn elevate(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
@@ -908,6 +962,18 @@ mod native {
             let mut sid = 0;
             ProcessIdToSessionId(GetCurrentProcessId(), &mut sid);
             sid
+        }
+    }
+    #[cfg(winmng_feature = "monitor")]
+    pub fn current_process_is_system() -> bool {
+        unsafe {
+            let mut token = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), 8, &mut token) == 0 {
+                return false;
+            }
+            let is_system = is_system_token(token);
+            CloseHandle(token);
+            is_system
         }
     }
     #[cfg(winmng_feature = "monitor")]

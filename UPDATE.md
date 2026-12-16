@@ -1,5 +1,18 @@
 # Nhật ký cập nhật
 
+## Kiểm thử runtime agent session trên Windows Actions — 2026-12-17
+
+- Thêm chế độ nội bộ `--smoke-session-agent` để chạy chính
+  `windows_agent::ensure_agent` và xác thực health HTTP 204, cùng script CI
+  `scripts/windows_session_launch_smoke.ps1`. Job Windows x64 gọi binary này
+  từ Scheduled Task LocalSystem ở session 0, nhắm tới session interactive của
+  runner; vì thế test chạy đúng luồng production gồm WTS user token, SYSTEM
+  fallback, `CreateProcessAsUserW` và health check agent.
+- Kiểm chứng: đang chờ GitHub Actions chạy bước runtime mới. Bản Windows Actions
+  chỉ cung cấp một interactive session; test này xác nhận khởi chạy chéo từ
+  session 0 vào session runner, nhưng không kiểm tra đồng thời hai user session
+  độc lập hoặc desktop capture/input thực tế.
+
 ## Thử lại khởi chạy agent khi desktop ACL bị từ chối — 2026-12-17
 
 - `windows_agent.rs`: khi `CreateProcessAsUserW` với `winsta0\\default` bị từ

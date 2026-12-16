@@ -226,6 +226,38 @@ jobs:
           }
           if ($sharedJpeg) { throw "Shared JPEG library imports found: $sharedJpeg" }
 
+      - name: Smoke-test cross-session agent launch as LocalSystem
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $runnerSession = (Get-Process -Id $PID).SessionId
+          if ($runnerSession -eq 0) { throw 'The Windows Actions runner has no interactive user session' }
+          $binary = (Resolve-Path 'target\x86_64-pc-windows-msvc\release\winmng.exe').Path
+          $smoke = (Resolve-Path 'scripts\windows_session_launch_smoke.ps1').Path
+          $taskName = 'WinMNG-Session-Smoke-' + [guid]::NewGuid().ToString('N')
+          $result = Join-Path $env:RUNNER_TEMP ($taskName + '.txt')
+          $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -BinaryPath "{1}" -ResultPath "{2}" -TargetSession {3}' -f $smoke, $binary, $result, $runnerSession
+          $action = New-ScheduledTaskAction -Execute "$PSHOME\pwsh.exe" -Argument $arguments
+          $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+          Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
+          try {
+            Start-ScheduledTask -TaskName $taskName
+            $deadline = (Get-Date).AddMinutes(3)
+            while (-not (Test-Path -LiteralPath $result) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Seconds 1
+            }
+            if (-not (Test-Path -LiteralPath $result)) {
+              $taskInfo = Get-ScheduledTaskInfo -TaskName $taskName
+              throw "SYSTEM session smoke timed out; LastTaskResult=$($taskInfo.LastTaskResult)"
+            }
+            $report = Get-Content -LiteralPath $result -Raw
+            Write-Output $report
+            if ($report -notmatch 'HEALTH=204') { throw 'No cross-session agent passed its authenticated health check' }
+          } finally {
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $result -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Upload executable only
         uses: actions/upload-artifact@v4
         with:

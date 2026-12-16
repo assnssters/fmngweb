@@ -314,6 +314,7 @@ struct Options {
     agent_session: Option<u32>,
     agent_token: Option<String>,
     agent_port: Option<u16>,
+    smoke_session_agent: Option<u32>,
     state_file: Option<PathBuf>,
     remote_backend: Option<String>,
     remote_fps: Option<u32>,
@@ -418,6 +419,14 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
                         .map_err(|_| "Invalid agent port")?,
                 )
             }
+            "--smoke-session-agent" => {
+                opts.smoke_session_agent = Some(
+                    args.next()
+                        .ok_or("--smoke-session-agent requires a session ID")?
+                        .parse()
+                        .map_err(|_| "Invalid smoke session ID")?,
+                )
+            }
             _ => return Err(format!("Unknown option: {arg}. Use --help.")),
         }
     }
@@ -493,6 +502,20 @@ fn data_root(explicit: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::E
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let opts = options().map_err(std::io::Error::other)?;
+    if let Some(session_id) = opts.smoke_session_agent {
+        #[cfg(all(windows, winmng_feature = "monitor"))]
+        {
+            windows_agent::smoke_session_agent(session_id)
+                .await
+                .map_err(std::io::Error::other)?;
+            return Ok(());
+        }
+        #[cfg(not(all(windows, winmng_feature = "monitor")))]
+        {
+            let _ = session_id;
+            return Err("--smoke-session-agent requires the Windows monitor build".into());
+        }
+    }
     if opts.help {
         println!(
             "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\nwinmng --agent-session ID --agent-token TOKEN --agent-port PORT (internal session agent)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
