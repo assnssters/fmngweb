@@ -1,5 +1,27 @@
 # Nhật ký cập nhật
 
+## Sửa điều khiển session Windows khác — 2026-12-17
+
+- Tham khảo toàn bộ phần remote của `dwservice/agent`: dịch vụ chạy ở
+  session 0 rồi dùng `DuplicateTokenEx` + `SetTokenInformation(TokenSessionId)`
+  + `CreateProcessAsUserW` với `winsta0\default` để đưa tiến trình GUI/chụp vào
+  session đích; repo đó còn thiếu đường dẫn tới session không phải console.
+- `windows_agent.rs`: ưu tiên `WTSQueryUserToken` của session đích. Khi không
+  có token user, LocalSystem dùng token SYSTEM nhân ra, đổi `TokenSessionId`,
+  tạo env và chạy agent trong session đó; lỗi báo rõ cần chạy dịch vụ/
+  LocalSystem. `system_token()` ưu tiên `winlogon.exe` của session hiện tại
+  thay vì `services.exe` session 0 khi handoff từ admin.
+- Session Disconnected/Idle/Shadow có user đăng nhập được điều khiển; session
+  Down/Init hoặc không có user vẫn bị từ chối. `start_agents` dùng cùng quy tắc
+  với `ensure_agent`.
+- Mỗi agent nhận cổng loopback do manager cấp (`--agent-port`) thay vì cố định
+  `18000 + session`, tránh agent mồ côi chiếm cổng làm remote session đó hỏng.
+- Kiểm chứng: Clippy `-D warnings` cho Linux và Windows GNU, build release
+  Windows GNU và musl Linux thành công, 181 test Rust, 284 test Node và các
+  smoke discovery/native/standalone/browser/remote controls đạt. Chưa có máy
+  Windows hai session để thử runtime trực tiếp; phần Windows đã biên dịch và
+  được kiểm chứng logic bằng unit test.
+
 ## Remote tự dò và xác nhận nguồn X11, Wayland, DRM — 2026-12-16
 
 - `src/features/monitor/remote_discovery.rs` tìm socket X11 trong

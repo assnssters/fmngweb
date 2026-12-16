@@ -66,15 +66,26 @@ pub fn own_session_id() -> u32 {
         0
     }
 }
+/// A session is controllable when it still has a logged-in user. Disconnected
+/// and idle sessions are valid remote targets: their desktop still exists even
+/// though nobody is sitting at the console. Down/init sessions never do.
 #[cfg(winmng_feature = "monitor")]
-pub fn ensure_agent(session_id: u32, token: &str) -> Result<(), String> {
+pub fn session_controllable(session: &Value) -> bool {
+    session["user"]
+        .as_str()
+        .is_some_and(|user| !user.is_empty())
+        && matches!(session["state"].as_u64(), Some(0 | 1 | 3 | 4 | 5))
+}
+
+#[cfg(winmng_feature = "monitor")]
+pub fn ensure_agent(session_id: u32, token: &str, port: u16) -> Result<(), String> {
     #[cfg(windows)]
     {
-        native::ensure_agent(session_id, token)
+        native::ensure_agent(session_id, token, port)
     }
     #[cfg(not(windows))]
     {
-        let _ = (session_id, token);
+        let _ = (session_id, token, port);
         Err("Windows session agents are unavailable on this operating system".into())
     }
 }
@@ -281,9 +292,7 @@ mod native {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcess() -> Handle;
-        #[cfg(winmng_feature = "monitor")]
         fn GetCurrentProcessId() -> u32;
-        #[cfg(winmng_feature = "monitor")]
         fn ProcessIdToSessionId(pid: u32, sid: *mut u32) -> i32;
         fn CloseHandle(h: Handle) -> i32;
         fn GetExitCodeProcess(h: Handle, code: *mut u32) -> i32;
@@ -373,6 +382,7 @@ mod native {
             length: u32,
             returned: *mut u32,
         ) -> i32;
+        fn SetTokenInformation(token: Handle, class: u32, data: *const c_void, length: u32) -> i32;
         fn IsWellKnownSid(sid: *mut c_void, kind: u32) -> i32;
         fn CreateProcessWithTokenW(
             token: Handle,
@@ -472,6 +482,8 @@ mod native {
         let snapshot = OwnedHandle(snapshot);
         let mut entry: ProcessEntry = unsafe { zeroed() };
         entry.size = size_of::<ProcessEntry>() as u32;
+        let mut candidates = Vec::new();
+        let current = own_session_id();
         let mut next = unsafe { Process32FirstW(snapshot.0, &mut entry) };
         while next != 0 {
             let end = entry
@@ -484,37 +496,48 @@ mod native {
                 .iter()
                 .any(|candidate| name.eq_ignore_ascii_case(candidate))
             {
-                let process = unsafe { OpenProcess(0x1000, 0, entry.pid) };
-                if !process.is_null() {
-                    let process = OwnedHandle(process);
-                    let mut token = null_mut();
-                    if unsafe { OpenProcessToken(process.0, 8 | 2, &mut token) } != 0 {
-                        let token = OwnedHandle(token);
-                        if is_system_token(token.0) {
-                            let mut primary = null_mut();
-                            if unsafe {
-                                DuplicateTokenEx(
-                                    token.0,
-                                    0x02000000,
-                                    null_mut(),
-                                    2,
-                                    1,
-                                    &mut primary,
-                                )
-                            } != 0
-                            {
-                                return Ok(OwnedHandle(primary));
-                            }
-                        }
+                let mut session = u32::MAX;
+                unsafe {
+                    ProcessIdToSessionId(entry.pid, &mut session);
+                }
+                // Prefer winlogon in the caller's session. services.exe and
+                // wininit.exe only exist in session 0 and would strand an
+                // elevated handoff away from the interactive desktop.
+                let priority =
+                    u8::from(!(name.eq_ignore_ascii_case("winlogon.exe") && session == current));
+                candidates.push((priority, entry.pid));
+            }
+            next = unsafe { Process32NextW(snapshot.0, &mut entry) };
+        }
+        drop(snapshot);
+        candidates.sort_by_key(|candidate| candidate.0);
+        for (_, pid) in candidates {
+            let process = unsafe { OpenProcess(0x1000, 0, pid) };
+            if process.is_null() {
+                continue;
+            }
+            let process = OwnedHandle(process);
+            let mut token = null_mut();
+            if unsafe { OpenProcessToken(process.0, 8 | 2, &mut token) } != 0 {
+                let token = OwnedHandle(token);
+                if is_system_token(token.0) {
+                    let mut primary = null_mut();
+                    if unsafe {
+                        DuplicateTokenEx(token.0, 0x02000000, null_mut(), 2, 1, &mut primary)
+                    } != 0
+                    {
+                        return Ok(OwnedHandle(primary));
                     }
                 }
             }
-            next = unsafe { Process32NextW(snapshot.0, &mut entry) };
         }
         Err("Windows denied access to a LocalSystem primary token".into())
     }
 
     const READY_ENV: &str = "WINMNG_SYSTEM_READY_EVENT";
+    // TOKEN_INFORMATION_CLASS::TokenSessionId (winnt.h). Changing it requires
+    // SeTcbPrivilege, which a LocalSystem token has.
+    const TOKEN_SESSION_ID: u32 = 12;
     const CONSOLE_ENV: &str = "WINMNG_SYSTEM_PARENT_CONSOLE";
     const STDIO_ENV: &str = "WINMNG_SYSTEM_PARENT_STDIO";
     const STANDARD_STREAMS: [u32; 3] = [(-10i32) as u32, (-11i32) as u32, (-12i32) as u32];
@@ -959,14 +982,76 @@ mod native {
         }
     }
     #[cfg(winmng_feature = "monitor")]
-    pub fn ensure_agent(sid: u32, token: &str) -> Result<(), String> {
+    fn agent_primary_token(sid: u32) -> Result<OwnedHandle, String> {
+        // The user's own token is preferred: it carries the correct profile
+        // and desktop permissions. WTSQueryUserToken is only callable by a
+        // LocalSystem token with SeTcbPrivilege.
+        let mut user = null_mut();
+        if unsafe { WTSQueryUserToken(sid, &mut user) } != 0 {
+            let mut primary = null_mut();
+            let ok = unsafe { DuplicateTokenEx(user, 0x02000000, null_mut(), 2, 1, &mut primary) };
+            unsafe {
+                CloseHandle(user);
+            }
+            return if ok == 0 {
+                Err(last_error("DuplicateTokenEx"))
+            } else {
+                Ok(OwnedHandle(primary))
+            };
+        }
+        let wts_error = last_error("WTSQueryUserToken");
+        // Mirror dwservice/agent's startProcessInActiveConsole: a SYSTEM
+        // service can move its own primary token into the requested session
+        // when a session token is absent (for example after reconnect).
+        let mut own = null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), 8 | 2, &mut own) } == 0 {
+            return Err(format!(
+                "{wts_error}; opening the current token also failed: {}",
+                last_error("OpenProcessToken")
+            ));
+        }
+        let own = OwnedHandle(own);
+        if !is_system_token(own.0) {
+            return Err(format!(
+                "{wts_error}; WinMNG must run as LocalSystem/service to control session {sid}"
+            ));
+        }
+        unsafe {
+            enable_privilege("SeTcbPrivilege");
+        }
+        let mut primary = null_mut();
+        if unsafe { DuplicateTokenEx(own.0, 0x02000000, null_mut(), 2, 1, &mut primary) } == 0 {
+            return Err(last_error("DuplicateTokenEx for LocalSystem session agent"));
+        }
+        let primary = OwnedHandle(primary);
+        let session = sid;
+        let changed = unsafe {
+            SetTokenInformation(
+                primary.0,
+                TOKEN_SESSION_ID,
+                (&raw const session).cast(),
+                size_of::<u32>() as u32,
+            )
+        };
+        if changed == 0 {
+            return Err(format!(
+                "SetTokenInformation(TokenSessionId) for session {sid}: {}",
+                last_error("SetTokenInformation")
+            ));
+        }
+        Ok(primary)
+    }
+
+    #[cfg(winmng_feature = "monitor")]
+    pub fn ensure_agent(sid: u32, token: &str, port: u16) -> Result<(), String> {
         if sid == 0
             || sid > 47535
+            || port == 0
             || token.len() < 32
             || token.len() > 256
             || !token.chars().all(|c| c.is_ascii_hexdigit())
         {
-            return Err("Invalid session or agent token".into());
+            return Err("Invalid session, agent token or port".into());
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut owned = processes()
@@ -999,39 +1084,24 @@ mod native {
                 owned.remove(&sid);
             }
             if !sessions().iter().any(|s| {
-                s["session_id"].as_u64() == Some(sid as u64)
-                    && s["user"].as_str().is_some_and(|s| !s.is_empty())
-                    && matches!(s["state"].as_u64(), Some(0 | 1))
+                s["session_id"].as_u64() == Some(sid as u64) && super::session_controllable(s)
             }) {
-                return Err("The target session has no active logged-in user".into());
+                return Err("The target session has no logged-in user or is unavailable".into());
             }
             for p in [
-                "SeTcbPrivilege",
                 "SeAssignPrimaryTokenPrivilege",
                 "SeIncreaseQuotaPrivilege",
                 "SeDebugPrivilege",
             ] {
                 enable_privilege(p)
             }
-            let mut user = null_mut();
-            if WTSQueryUserToken(sid, &mut user) == 0 {
-                return Err(last_error(
-                    "WTSQueryUserToken (requires SYSTEM/session-token privileges)",
-                ));
-            }
-            let mut primary = null_mut();
-            let ok = DuplicateTokenEx(user, 0x02000000, null_mut(), 2, 1, &mut primary);
-            CloseHandle(user);
-            if ok == 0 {
-                return Err(last_error("DuplicateTokenEx"));
-            }
+            let primary = agent_primary_token(sid)?;
             let mut env = null_mut();
-            if CreateEnvironmentBlock(&mut env, primary, 0) == 0 {
-                CloseHandle(primary);
+            if CreateEnvironmentBlock(&mut env, primary.0, 0) == 0 {
                 return Err(last_error("CreateEnvironmentBlock"));
             }
             let mut cmd = wide(&format!(
-                "\"{}\" --agent-session {sid} --agent-token {token}",
+                "\"{}\" --agent-session {sid} --agent-token {token} --agent-port {port}",
                 exe.display()
             ));
             let mut desktop = wide("winsta0\\default");
@@ -1040,7 +1110,7 @@ mod native {
             si.desktop = desktop.as_mut_ptr();
             let mut pi: ProcessInfo = zeroed();
             let ok = CreateProcessAsUserW(
-                primary,
+                primary.0,
                 wide(&exe.to_string_lossy()).as_ptr(),
                 cmd.as_mut_ptr(),
                 null_mut(),
@@ -1058,7 +1128,7 @@ mod native {
                 None
             };
             DestroyEnvironmentBlock(env);
-            CloseHandle(primary);
+            drop(primary);
             if let Some(e) = err {
                 return Err(e);
             }
@@ -1105,6 +1175,23 @@ mod tests {
             redirected_stdio_handles("0,99999999999999999999999999999999999999,0"),
             None
         );
+    }
+
+    #[cfg(winmng_feature = "monitor")]
+    #[test]
+    fn session_controllable_allows_disconnected_logon_sessions() {
+        let session = |state: u32, user: &str| {
+            serde_json::json!({
+                "state": state, "user": user, "session_id": 7
+            })
+        };
+        for state in [0, 1, 3, 4, 5] {
+            assert!(session_controllable(&session(state, "user")));
+        }
+        for state in [2, 6, 7, 8, 9, 10] {
+            assert!(!session_controllable(&session(state, "user")));
+        }
+        assert!(!session_controllable(&session(0, "")));
     }
 
     #[test]

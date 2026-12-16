@@ -313,6 +313,7 @@ struct Options {
     windows_service: bool,
     agent_session: Option<u32>,
     agent_token: Option<String>,
+    agent_port: Option<u16>,
     state_file: Option<PathBuf>,
     remote_backend: Option<String>,
     remote_fps: Option<u32>,
@@ -409,6 +410,14 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
                 )
             }
             "--agent-token" => opts.agent_token = Some(args.next().ok_or("Agent token required")?),
+            "--agent-port" => {
+                opts.agent_port = Some(
+                    args.next()
+                        .ok_or("Agent port required")?
+                        .parse()
+                        .map_err(|_| "Invalid agent port")?,
+                )
+            }
             _ => return Err(format!("Unknown option: {arg}. Use --help.")),
         }
     }
@@ -423,6 +432,7 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
             || opts.password_file.is_some()
             || opts.agent_session.is_some()
             || opts.agent_token.is_some()
+            || opts.agent_port.is_some()
         {
             return Err("--windows-service cannot be combined with admin, relay, credentials, ID reset or session-agent commands".into());
         }
@@ -485,13 +495,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let opts = options().map_err(std::io::Error::other)?;
     if opts.help {
         println!(
-            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
+            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\nwinmng --agent-session ID --agent-token TOKEN --agent-port PORT (internal session agent)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
         );
         return Ok(());
     }
     if let Some(id) = opts.agent_session {
         #[cfg(winmng_feature = "monitor")]
-        return remote::agent_main(id, opts.agent_token.ok_or("Agent token required")?).await;
+        return remote::agent_main(
+            id,
+            opts.agent_token.ok_or("Agent token required")?,
+            opts.agent_port.ok_or("Agent port required")?,
+        )
+        .await;
         #[cfg(not(winmng_feature = "monitor"))]
         {
             let _ = id;
@@ -816,6 +831,21 @@ mod cli_tests {
         assert!(opts.windows_service);
     }
 
+    #[test]
+    fn parses_session_agent_endpoint() {
+        let opts = parse(&[
+            "--agent-session",
+            "7",
+            "--agent-token",
+            "abcdef0123456789abcdef0123456789",
+            "--agent-port",
+            "19001",
+        ])
+        .unwrap();
+        assert_eq!(opts.agent_session, Some(7));
+        assert_eq!(opts.agent_port, Some(19001));
+    }
+
     #[cfg(windows)]
     #[test]
     fn service_rejects_one_shot_commands_and_elevation() {
@@ -827,6 +857,7 @@ mod cli_tests {
             vec!["--reg-pass-once-file", "unused"],
             vec!["--agent-session", "1"],
             vec!["--agent-token", "unused"],
+            vec!["--agent-port", "19001"],
         ] {
             let mut args = vec!["--windows-service", "--root", r"C:\ProgramData\WinMNG"];
             args.extend(extra);

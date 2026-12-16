@@ -230,7 +230,11 @@ trực tiếp API hệ thống.
 
 Trên Windows, `--admin` yêu cầu UAC. Manager đã elevated tự thử LocalSystem,
 giữ thư mục dữ liệu và fallback Administrator khi thất bại; tài khoản thường
-giữ quyền hiện tại. MSI có tùy chọn cài service. Android/Termux có thể hạn chế
+giữ quyền hiện tại. MSI có tùy chọn cài service. Điều khiển session khác
+(active/connected/disconnected/idle có user) cần LocalSystem/service: manager
+tạo agent riêng trong session đích bằng token user hoặc token SYSTEM được chuyển
+session, không chụp thay từ session của manager. Mỗi agent dùng cổng loopback
+do manager cấp, không chiếm cố định một cổng. Android/Termux có thể hạn chế
 `/proc` và các thao tác hệ thống; bản Linux musl không thay bản Android.
 
 **Module:** manifest tự định nghĩa HTML/file phụ, input/toggle, nút hành

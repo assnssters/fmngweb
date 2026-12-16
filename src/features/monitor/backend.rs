@@ -524,12 +524,21 @@ async fn agent(state: &RemoteState, sid: u32) -> Result<(u16, String), ApiError>
         }
         tokens.entry(sid).or_insert_with(crate::random_id).clone()
     };
+    // Reserve a free loopback port for this owned child. A fixed 18000+sid
+    // port could be held by an orphan from an older manager, which made every
+    // later connection to that session fail even though the desktop was alive.
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .map_err(|e| desktop_error(format!("Allocate session agent port: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| desktop_error(format!("Read session agent port: {e}")))?
+        .port();
+    drop(listener);
     let t = token.clone();
-    tokio::task::spawn_blocking(move || crate::windows_agent::ensure_agent(sid, &t))
+    tokio::task::spawn_blocking(move || crate::windows_agent::ensure_agent(sid, &t, port))
         .await
         .map_err(|e| desktop_error(e.to_string()))?
         .map_err(desktop_error)?;
-    let port = 18000 + sid as u16;
     for _ in 0..30 {
         if state
             .client
@@ -1923,8 +1932,7 @@ pub fn start_agents(state: &Arc<RemoteState>) {
                 .await
                 .unwrap_or_default();
             for session in sessions {
-                if matches!(session["state"].as_u64(), Some(0 | 1))
-                    && session["user"].as_str().is_some_and(|s| !s.is_empty())
+                if crate::windows_agent::session_controllable(&session)
                     && let Some(sid) = session["session_id"].as_u64().filter(|s| *s <= 47535)
                     && sid as u32 != crate::windows_agent::own_session_id()
                     && let Err(e) = agent(&state, sid as u32).await
@@ -1943,7 +1951,7 @@ pub fn stop_agents() {
 }
 /// Agent mode intentionally has its own loopback router and never serves the
 /// manager's files or API. Every request requires the launcher's random token.
-pub async fn agent_main(sid: u32, token: String) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn agent_main(sid: u32, token: String, port: u16) -> Result<(), Box<dyn std::error::Error>> {
     if !cfg!(windows) {
         return Err("Session agents require Windows".into());
     }
@@ -1956,7 +1964,7 @@ pub async fn agent_main(sid: u32, token: String) -> Result<(), Box<dyn std::erro
     }
     let state = Arc::new(RemoteState::new(Path::new(".")));
     let router = agent_router(state, token);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 18000 + sid as u16)).await?;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     axum::serve(listener, router).await?;
     Ok(())
 }
