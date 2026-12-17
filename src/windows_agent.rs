@@ -624,6 +624,9 @@ mod native {
     // TOKEN_INFORMATION_CLASS::TokenSessionId (winnt.h). Changing it requires
     // SeTcbPrivilege, which a LocalSystem token has.
     const TOKEN_SESSION_ID: u32 = 12;
+    // TOKEN_ALL_ACCESS: CreateProcessAsUserW needs QUERY, DUPLICATE and
+    // ASSIGN_PRIMARY; the session fallback also changes TokenSessionId.
+    const TOKEN_ALL_ACCESS: u32 = 0x000F01FF;
     const CONSOLE_ENV: &str = "WINMNG_SYSTEM_PARENT_CONSOLE";
     const STDIO_ENV: &str = "WINMNG_SYSTEM_PARENT_STDIO";
     const STANDARD_STREAMS: [u32; 3] = [(-10i32) as u32, (-11i32) as u32, (-12i32) as u32];
@@ -1116,7 +1119,8 @@ mod native {
         let mut user = null_mut();
         if unsafe { WTSQueryUserToken(sid, &mut user) } != 0 {
             let mut primary = null_mut();
-            let ok = unsafe { DuplicateTokenEx(user, 0x02000000, null_mut(), 2, 1, &mut primary) };
+            let ok =
+                unsafe { DuplicateTokenEx(user, TOKEN_ALL_ACCESS, null_mut(), 2, 1, &mut primary) };
             unsafe {
                 CloseHandle(user);
             }
@@ -1145,7 +1149,8 @@ mod native {
         }
         enable_privilege_checked("SeTcbPrivilege")?;
         let mut primary = null_mut();
-        if unsafe { DuplicateTokenEx(own.0, 0x02000000, null_mut(), 2, 1, &mut primary) } == 0 {
+        if unsafe { DuplicateTokenEx(own.0, TOKEN_ALL_ACCESS, null_mut(), 2, 1, &mut primary) } == 0
+        {
             return Err(last_error("DuplicateTokenEx for LocalSystem session agent"));
         }
         let primary = OwnedHandle(primary);
@@ -1181,7 +1186,8 @@ mod native {
         }
         enable_privilege_checked("SeTcbPrivilege")?;
         let mut primary = null_mut();
-        if unsafe { DuplicateTokenEx(own.0, 0x02000000, null_mut(), 2, 1, &mut primary) } == 0 {
+        if unsafe { DuplicateTokenEx(own.0, TOKEN_ALL_ACCESS, null_mut(), 2, 1, &mut primary) } == 0
+        {
             return Err(last_error("DuplicateTokenEx for SYSTEM session fallback"));
         }
         let primary = OwnedHandle(primary);
@@ -1246,7 +1252,11 @@ mod native {
             }) {
                 return Err("The target session has no logged-in user or is unavailable".into());
             }
-            for p in ["SeAssignPrimaryTokenPrivilege", "SeIncreaseQuotaPrivilege"] {
+            for p in [
+                "SeAssignPrimaryTokenPrivilege",
+                "SeIncreaseQuotaPrivilege",
+                "SeTcbPrivilege",
+            ] {
                 enable_privilege_checked(p)?;
             }
             let command = format!(

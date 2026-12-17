@@ -15,6 +15,12 @@
 - Lần chạy đầu của smoke test manager exit code 1 nhưng script orchestration
   ghi đè mất stdout/stderr và báo cáo chẩn đoán. Đã sửa để giữ báo cáo và đính
   kèm toàn bộ nội dung khi bước CI thất bại; cần chạy lại để lấy lỗi Win32 cụ thể.
+- Runtime Actions `49936753927` đã thực sự chạy manager LocalSystem ở session 0
+  nhắm session 2: cả user/SYSTEM token và cả desktop chỉ định/để trống đều trả
+  `CreateProcessAsUserW: Access is denied (os error 5)`. Do đó retry desktop
+  không khắc phục lỗi. Đã đổi duplicate-token access thành `TOKEN_ALL_ACCESS`
+  tường minh và bật thêm `SeTcbPrivilege` trước launch; chờ Actions xác nhận
+  giả thuyết này hoặc cung cấp lỗi tiếp theo.
 
 ## Thử lại khởi chạy agent khi desktop ACL bị từ chối — 2026-12-17
 
