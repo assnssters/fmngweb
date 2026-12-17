@@ -148,9 +148,6 @@ jobs:
     name: Native client / Android arm64 debug APK
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      CARGO_APK_DEV_KEYSTORE: ${{ runner.temp }}/winmng-native-debug.keystore
-      CARGO_APK_DEV_KEYSTORE_PASSWORD: android
     steps:
       - uses: actions/checkout@v4
 
@@ -193,11 +190,14 @@ jobs:
         shell: bash
         run: |
           keytool -genkeypair -noprompt -storetype JKS \
-            -keystore "$CARGO_APK_DEV_KEYSTORE" -storepass android -keypass android \
+            -keystore "$RUNNER_TEMP/winmng-native-debug.keystore" -storepass android -keypass android \
             -alias androiddebugkey -dname 'CN=Android Debug,O=Android,C=US' \
             -keyalg RSA -keysize 2048 -validity 10000
 
       - name: Package NativeActivity library and verify APK signature
+        env:
+          CARGO_APK_DEV_KEYSTORE: ${{ runner.temp }}/winmng-native-debug.keystore
+          CARGO_APK_DEV_KEYSTORE_PASSWORD: android
         run: bash scripts/build-native-client.sh android
 
       - name: Verify arm64 native library is packaged
