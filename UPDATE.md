@@ -28,6 +28,13 @@
   đường dẫn image, PID hoặc lỗi API. CI cũng in thuộc tính và ACL của image.
   Đây là phép phân biệt lỗi token/session với quyền thực thi/đọc binary; chưa
   có kết quả cho tới khi Actions chạy commit kế tiếp.
+- Kết quả `49939401741`: cả `whoami.exe` trong `System32` và WinMNG đều lỗi 5
+  với cả hai token, trong khi cả hai token báo đúng session 2. Vì vậy loại trừ
+  ACL riêng của image. Probe tiếp theo bổ sung launch không environment/cờ,
+  launch bằng token caller tại session 0, kiểm tra privilege cần thiết và
+  so sánh `CreateProcessWithTokenW`, đồng thời ghi lại session thực của process
+  nếu API đó thành công; vẫn không dùng API này cho production vì không nhắm
+  session token.
 
 ## Thử lại khởi chạy agent khi desktop ACL bị từ chối — 2026-12-17
 

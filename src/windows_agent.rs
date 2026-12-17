@@ -1211,7 +1211,13 @@ mod native {
 
     #[cfg(winmng_feature = "monitor")]
     pub fn session_launch_diagnostics(sid: u32) -> Vec<String> {
-        fn probe(label: &str, token: &OwnedHandle, app: &std::path::Path, args: &str) -> String {
+        fn probe(
+            label: &str,
+            token: &OwnedHandle,
+            app: &std::path::Path,
+            args: &str,
+            environment: bool,
+        ) -> String {
             unsafe {
                 let mut session = u32::MAX;
                 let mut returned = 0;
@@ -1228,9 +1234,9 @@ mod native {
                     session.to_string()
                 };
                 let mut env = null_mut();
-                if CreateEnvironmentBlock(&mut env, token.0, 0) == 0 {
+                if environment && CreateEnvironmentBlock(&mut env, token.0, 0) == 0 {
                     return format!(
-                        "Launch diagnostic {label}: token_session={session_info}, CreateEnvironmentBlock failed: {}",
+                        "Launch diagnostic {label}: CreateEnvironmentBlock failed: {}",
                         last_error("CreateEnvironmentBlock")
                     );
                 }
@@ -1246,14 +1252,16 @@ mod native {
                     null_mut(),
                     null_mut(),
                     0,
-                    0x08000000 | 0x400,
+                    if environment { 0x08000000 | 0x400 } else { 0 },
                     env,
                     null(),
                     &startup,
                     &mut process,
                 );
                 let create_error = (ok == 0).then(|| last_error("CreateProcessAsUserW diagnostic"));
-                DestroyEnvironmentBlock(env);
+                if !env.is_null() {
+                    DestroyEnvironmentBlock(env);
+                }
                 if ok == 0 {
                     return format!(
                         "Launch diagnostic {label}: token_session={session_info}, image={}, CreateProcessAsUserW failed: {}",
@@ -1272,8 +1280,62 @@ mod native {
                 )
             }
         }
+        fn probe_with_token(token: &OwnedHandle, app: &std::path::Path) -> String {
+            unsafe {
+                let app_arg = format!("\"{}\"", app.display());
+                let app_wide = wide(&app_arg);
+                let mut cmd = app_wide.clone();
+                let mut startup: StartupInfo = zeroed();
+                startup.cb = size_of::<StartupInfo>() as u32;
+                let mut process: ProcessInfo = zeroed();
+                let ok = CreateProcessWithTokenW(
+                    token.0,
+                    0,
+                    app_wide.as_ptr(),
+                    cmd.as_mut_ptr(),
+                    0,
+                    null_mut(),
+                    null(),
+                    &startup,
+                    &mut process,
+                );
+                if ok == 0 {
+                    return format!(
+                        "Launch diagnostic CreateProcessWithTokenW: {}",
+                        last_error("CreateProcessWithTokenW")
+                    );
+                }
+                let _process = OwnedHandle(process.process);
+                let _thread = OwnedHandle(process.thread);
+                let mut actual_session = u32::MAX;
+                let session_result = ProcessIdToSessionId(process.pid, &mut actual_session);
+                let _ = TerminateProcess(process.process, 0);
+                let _ = WaitForSingleObject(process.process, 2_000);
+                format!(
+                    "Launch diagnostic CreateProcessWithTokenW succeeded (pid={}, process_session={})",
+                    process.pid,
+                    if session_result == 0 {
+                        last_error("ProcessIdToSessionId")
+                    } else {
+                        actual_session.to_string()
+                    }
+                )
+            }
+        }
 
         let mut results = Vec::new();
+        for privilege in [
+            "SeAssignPrimaryTokenPrivilege",
+            "SeIncreaseQuotaPrivilege",
+            "SeTcbPrivilege",
+            "SeImpersonatePrivilege",
+        ] {
+            if let Err(error) = enable_privilege_checked(privilege) {
+                results.push(format!(
+                    "Launch diagnostic privilege {privilege} unavailable: {error}"
+                ));
+            }
+        }
         let user = unsafe {
             let mut token = null_mut();
             if WTSQueryUserToken(sid, &mut token) == 0 {
@@ -1325,6 +1387,14 @@ mod native {
                 token,
                 system_exe,
                 r#""C:\Windows\System32\whoami.exe""#,
+                true,
+            ));
+            results.push(probe(
+                &format!("{label} / Windows whoami without environment"),
+                token,
+                system_exe,
+                r#""C:\Windows\System32\whoami.exe""#,
+                false,
             ));
             results.push(probe(
                 &format!("{label} / WinMNG image"),
@@ -1335,7 +1405,37 @@ mod native {
                     manager_exe.display(),
                     "0".repeat(32)
                 ),
+                true,
             ));
+        }
+        if let Some(token) = user.as_ref() {
+            results.push(probe_with_token(token, system_exe));
+        }
+        unsafe {
+            let mut own = null_mut();
+            if OpenProcessToken(GetCurrentProcess(), 8 | 2, &mut own) == 0 {
+                results.push(format!(
+                    "Launch diagnostic current token open failed: {}",
+                    last_error("OpenProcessToken")
+                ));
+            } else {
+                let own = OwnedHandle(own);
+                let mut primary = null_mut();
+                if DuplicateTokenEx(own.0, TOKEN_ALL_ACCESS, null_mut(), 2, 1, &mut primary) == 0 {
+                    results.push(format!(
+                        "Launch diagnostic current token duplication failed: {}",
+                        last_error("DuplicateTokenEx")
+                    ));
+                } else {
+                    results.push(probe(
+                        "SYSTEM / whoami in caller session",
+                        &OwnedHandle(primary),
+                        system_exe,
+                        r#""C:\Windows\System32\whoami.exe""#,
+                        false,
+                    ));
+                }
+            }
         }
         results
     }
