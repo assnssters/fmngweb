@@ -1,0 +1,500 @@
+//! Optional persistent FFmpeg H.264 encoders; no linked multimedia dependency.
+//!
+//! Protocol 1 is explicitly requested with `video_protocol:1,codec:"h264"`.
+//! Each binary message is `[x,y,width,height]` (four little-endian i32 values)
+//! followed by exactly one Annex B access unit, bounded to 24 MiB including the
+//! header. H.264 always has x=y=0. Immediately before it, `desktop_format` gives
+//! `video_protocol`, `codec`, `encoder`, `preset`, `bitstream:"annexb"`, the
+//! SPS-derived `codec_string`, visible `width,height`, even `coded_width,height`,
+//! `stream_id`, `sequence`, monotonic `timestamp` in microseconds, `key`, and
+//! `packet_bytes` (including the 16-byte header). SPS/PPS accompany each IDR.
+//! `stream_id` changes whenever the encoder restarts; decode the first frame as
+//! a key frame, without an AVCDecoderConfigurationRecord. Ordered `frame_ack`
+//! acknowledges one successfully drawn binary frame for either codec. JPEG's
+//! existing header, damage rectangles and metadata are unchanged. A
+//! `codec_fallback` JSON message announces a switch to JPEG after encoder error.
+
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::{Child, ChildStderr, ChildStdin, ChildStdout, Command},
+};
+
+const MAX_PACKET: usize = 24 * 1024 * 1024;
+const MAX_METADATA: usize = 32 * 1024;
+const MAX_PROBE: usize = 256 * 1024;
+pub(super) const ENCODE_TIMEOUT: Duration = Duration::from_secs(4);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum EncoderChoice {
+    #[default]
+    Auto,
+    Cpu,
+    Gpu,
+    Nvenc,
+    Qsv,
+    Amf,
+    Vaapi,
+}
+impl EncoderChoice {
+    pub(super) fn parse(name: &str) -> Option<Self> {
+        match name {
+            "auto" => Some(Self::Auto),
+            "cpu" | "libx264" => Some(Self::Cpu),
+            "gpu" => Some(Self::Gpu),
+            "h264_nvenc" => Some(Self::Nvenc),
+            "h264_qsv" => Some(Self::Qsv),
+            "h264_amf" => Some(Self::Amf),
+            "h264_vaapi" => Some(Self::Vaapi),
+            _ => None,
+        }
+    }
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Cpu => "libx264",
+            Self::Gpu => "gpu",
+            Self::Nvenc => "h264_nvenc",
+            Self::Qsv => "h264_qsv",
+            Self::Amf => "h264_amf",
+            Self::Vaapi => "h264_vaapi",
+        }
+    }
+    fn actual(self) -> Self {
+        if self == Self::Auto { Self::Cpu } else { self }
+    }
+    fn candidates(self) -> Vec<Self> {
+        if self != Self::Gpu { return vec![self.actual()]; }
+        if let Ok(name) = std::env::var("WINMNG_H264_GPU_ENCODER") {
+            return Self::parse(&name).filter(|c| matches!(c, Self::Nvenc | Self::Qsv | Self::Amf | Self::Vaapi)).into_iter().collect();
+        }
+        let mut candidates = vec![Self::Nvenc, Self::Qsv];
+        if cfg!(windows) { candidates.push(Self::Amf); }
+        if cfg!(target_os = "linux") { candidates.push(Self::Vaapi); }
+        candidates
+    }
+}
+
+fn executable() -> Option<PathBuf> {
+    if std::env::var_os("WINMNG_FFMPEG").is_none_or(|v| v != "1") {
+        return None;
+    }
+    // Only the service environment controls executable/device paths. Client
+    // fields are allowlisted enums and bounded numbers, never shell arguments.
+    if let Some(path) = std::env::var_os("WINMNG_FFMPEG_PATH") {
+        let path = PathBuf::from(path);
+        return (path.is_absolute() && is_executable(&path)).then_some(path);
+    }
+    let path = std::env::var_os("PATH")?;
+    let name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    std::env::split_paths(&path)
+        .take(128)
+        .filter(|directory| directory.is_absolute())
+        .map(|directory| directory.join(name))
+        .find(|program| is_executable(program))
+}
+fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            metadata.is_file()
+        }
+    })
+}
+
+/// One child per capture slot, no reader/writer tasks or unbounded channels.
+/// Unix process groups and Windows kill-on-close jobs also own descendants.
+struct Process {
+    child: Child,
+    #[cfg(unix)]
+    group: i32,
+    #[cfg(windows)]
+    _job: windows_job::Job,
+}
+impl Process {
+    fn spawn(mut command: Command) -> Result<Self, String> {
+        command.kill_on_drop(true);
+        #[cfg(unix)]
+        command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let child = command.spawn().map_err(|e| format!("Start FFmpeg: {e}"))?;
+        #[cfg(unix)]
+        let group = child.id().ok_or("FFmpeg has no process ID")? as i32;
+        #[cfg(windows)]
+        let job = windows_job::Job::attach(&child)?;
+        Ok(Self {
+            child,
+            #[cfg(unix)]
+            group,
+            #[cfg(windows)]
+            _job: job,
+        })
+    }
+    async fn stop(&mut self) {
+        #[cfg(unix)]
+        unsafe { libc::kill(-self.group, libc::SIGKILL); }
+        let _ = self.child.start_kill();
+        // Tokio also reaps kill_on_drop children if cancellation wins this wait.
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await;
+    }
+}
+impl Drop for Process {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        unsafe { libc::kill(-self.group, libc::SIGKILL); }
+        let _ = self.child.start_kill();
+    }
+}
+
+#[cfg(windows)]
+mod windows_job {
+    use super::Child;
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicLimits {
+        process_time: i64,
+        job_time: i64,
+        flags: u32,
+        min_working_set: usize,
+        max_working_set: usize,
+        process_limit: u32,
+        affinity: usize,
+        priority: u32,
+        scheduling: u32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct ExtendedLimits {
+        basic: BasicLimits,
+        io: [u64; 6],
+        process_memory: usize,
+        job_memory: usize,
+        peak_process_memory: usize,
+        peak_job_memory: usize,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
+        fn SetInformationJobObject(job: Handle, class: i32, data: *const c_void, size: u32) -> i32;
+        fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+    pub(super) struct Job(Handle);
+    // The handle has a single owner and is never used after close.
+    unsafe impl Send for Job {}
+    impl Job {
+        pub(super) fn attach(child: &Child) -> Result<Self, String> {
+            let raw = child.raw_handle().ok_or("FFmpeg has no process handle")?;
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() { return Err(format!("Create FFmpeg job: {}", std::io::Error::last_os_error())); }
+            let job = Self(handle);
+            let mut limits = ExtendedLimits::default();
+            limits.basic.flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if unsafe {
+                SetInformationJobObject(handle, 9, (&limits as *const ExtendedLimits).cast(), std::mem::size_of_val(&limits) as u32)
+            } == 0 || unsafe { AssignProcessToJobObject(handle, raw.cast()) } == 0 {
+                return Err(format!("Own FFmpeg job: {}", std::io::Error::last_os_error()));
+            }
+            Ok(job)
+        }
+    }
+    impl Drop for Job {
+        fn drop(&mut self) { unsafe { CloseHandle(self.0); } }
+    }
+}
+
+pub(super) async fn capabilities() -> Value {
+    let mut value = json!({"available":false,"encoders":[],"detail":"H.264 requires WINMNG_FFMPEG=1 and FFmpeg with an H.264 encoder; JPEG is built in"});
+    let Some(program) = executable() else { return value; };
+    let result = async {
+        let mut command = Command::new(program);
+        command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-encoders"])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut process = Process::spawn(command)?;
+        let mut bytes = Vec::new();
+        let result = tokio::time::timeout(Duration::from_secs(3), async {
+            let stdout = process.child.stdout.take().ok_or("FFmpeg has no probe output")?;
+            stdout.take((MAX_PROBE + 1) as u64).read_to_end(&mut bytes).await.map_err(|e| e.to_string())?;
+            if bytes.len() > MAX_PROBE { return Err("FFmpeg encoder list exceeds 256 KiB".into()); }
+            if !process.child.wait().await.map_err(|e| e.to_string())?.success() { return Err("FFmpeg encoder probe failed".into()); }
+            Ok::<_, String>(listed_encoders(&String::from_utf8_lossy(&bytes)))
+        }).await.map_err(|_| "FFmpeg encoder probe timed out".to_owned()).and_then(|r| r);
+        process.stop().await;
+        result
+    }.await;
+    match result {
+        Ok(encoders) => {
+            value["available"] = json!(!encoders.is_empty());
+            value["encoders"] = json!(encoders);
+            value["detail"] = json!("FFmpeg encoder names are compiled capabilities; GPU availability is verified when a stream starts. auto uses CPU libx264. Restart the server after changing FFmpeg.");
+        }
+        Err(error) => value["detail"] = json!(error),
+    }
+    value
+}
+fn listed_encoders(text: &str) -> Vec<Value> {
+    [EncoderChoice::Cpu, EncoderChoice::Nvenc, EncoderChoice::Qsv, EncoderChoice::Amf, EncoderChoice::Vaapi]
+        .into_iter()
+        .filter(|encoder| text.lines().any(|line| {
+            let mut fields = line.split_whitespace();
+            fields.next().is_some_and(|flags| flags.starts_with('V')) && fields.next() == Some(encoder.name())
+        }))
+        .map(|encoder| json!({"codec":"h264","encoder":encoder.name(),"hardware":encoder!=EncoderChoice::Cpu,"verified":false,"device":if encoder==EncoderChoice::Cpu {"cpu"} else {"gpu"},"codec_string":"avc1.42E01F","bitstream":"annexb","video_protocol":1,"presets":["low-latency"],"default_preset":"low-latency"}))
+        .collect()
+}
+
+fn vaapi_device() -> Result<PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let device = std::env::var_os("WINMNG_VAAPI_DEVICE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/dev/dri/renderD128"));
+        let name = device.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let valid = name.strip_prefix("renderD").and_then(|n| n.parse::<u16>().ok()).is_some_and(|n| (128..=255).contains(&n));
+        if device.parent() != Some(Path::new("/dev/dri")) || !valid || !std::fs::symlink_metadata(&device).is_ok_and(|m| m.file_type().is_char_device()) {
+            return Err("VAAPI needs a /dev/dri/renderD128..255 character device (WINMNG_VAAPI_DEVICE)".into());
+        }
+        Ok(device)
+    }
+    #[cfg(not(target_os = "linux"))]
+    { Err("VAAPI encoding is supported on Linux".into()) }
+}
+
+fn dimensions(width: u32, height: u32) -> Result<(u32, u32), String> {
+    let coded = (width.saturating_add(1) & !1, height.saturating_add(1) & !1);
+    if width == 0 || height == 0 || coded.0 > 8192 || coded.1 > 8192 || coded.0 as u64 * coded.1 as u64 > 8_388_608 {
+        return Err("H.264 dimensions exceed 8192 per edge or 8 megapixels after even padding".into());
+    }
+    Ok(coded)
+}
+
+pub(super) struct Encoder {
+    process: Process,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    metadata: Vec<u8>,
+    diagnostic: String,
+    width: u32,
+    height: u32,
+    coded: (u32, u32),
+    choice: EncoderChoice,
+    codec: Option<String>,
+}
+pub(super) struct Encoded {
+    pub packet: Vec<u8>,
+    pub format: Value,
+}
+#[derive(Clone, Copy)]
+pub(super) struct EncodeConfig {
+    pub choice: EncoderChoice,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub quality: u8,
+}
+impl Encoder {
+    pub(super) fn new(choice: EncoderChoice, width: u32, height: u32, fps: u32, quality: u8) -> Result<Self, String> {
+        let coded = dimensions(width, height)?;
+        let program = executable().ok_or("H.264 requires WINMNG_FFMPEG=1 and an executable FFmpeg")?;
+        let choice = choice.actual();
+        let mut command = Command::new(program);
+        command.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-threads", "1", "-filter_threads", "1"]);
+        if choice == EncoderChoice::Vaapi { command.arg("-vaapi_device").arg(vaapi_device()?); }
+        let fps = fps.clamp(1, 120);
+        let quality = quality.clamp(10, 100);
+        let quantizer = (40u32 - (quality as u32 - 10) * 28 / 90).to_string();
+        command.args(["-f", "rawvideo", "-pixel_format", "bgra", "-video_size", &format!("{width}x{height}"), "-framerate", &fps.to_string(), "-i", "pipe:0", "-an", "-map", "0:v:0", "-c:v", choice.name(), "-threads", "1", "-bf", "0", "-g", &(fps * 2).to_string(), "-flags", "-global_header"]);
+        let mut filter = "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=yuv420p".to_owned();
+        match choice {
+            EncoderChoice::Auto | EncoderChoice::Gpu => return Err("An encoder candidate must name CPU or a GPU backend".into()),
+            EncoderChoice::Cpu => {
+                command.args(["-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "baseline", "-crf", &quantizer, "-x264-params", "repeat-headers=1:aud=1:scenecut=0:sync-lookahead=0:rc-lookahead=0"]);
+            }
+            EncoderChoice::Nvenc => {
+                command.args(["-preset", "p1", "-tune", "ull", "-profile:v", "baseline", "-rc", "constqp", "-qp", &quantizer, "-delay", "0", "-zerolatency", "1", "-rc-lookahead", "0", "-surfaces", "2"]);
+            }
+            EncoderChoice::Qsv => {
+                command.args(["-preset", "veryfast", "-profile:v", "baseline", "-async_depth", "1", "-look_ahead", "0", "-global_quality", &quantizer]);
+                filter = "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=nv12".into();
+            }
+            EncoderChoice::Amf => {
+                command.args(["-usage", "ultralowlatency", "-quality", "speed", "-profile:v", "baseline", "-rc", "cqp", "-qp_i", &quantizer, "-qp_p", &quantizer, "-header_insertion_mode", "gop"]);
+            }
+            EncoderChoice::Vaapi => {
+                command.args(["-profile:v", "constrained_baseline", "-async_depth", "1", "-qp", &quantizer]);
+                filter = "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=nv12,hwupload".into();
+            }
+        }
+        // tee writes the same AVPacket to Annex B stdout and framecrc stderr.
+        // Reading both concurrently avoids pipe deadlock and guessing AU ends
+        // from a quiet period or waiting for the next frame (ACK window=1).
+        command.args(["-vf", &filter, "-flush_packets", "1", "-f", "tee", "[f=h264:flush_packets=1]pipe:1|[f=framecrc:flush_packets=1]pipe:2"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut process = Process::spawn(command)?;
+        Ok(Self {
+            stdin: process.child.stdin.take().ok_or("FFmpeg has no input pipe")?,
+            stdout: process.child.stdout.take().ok_or("FFmpeg has no video pipe")?,
+            stderr: process.child.stderr.take().ok_or("FFmpeg has no metadata pipe")?,
+            process, metadata: Vec::new(), diagnostic: String::new(), width, height, coded, choice, codec: None,
+        })
+    }
+    pub(super) fn size(&self) -> (u32, u32) { (self.width, self.height) }
+
+    pub(super) async fn start(config: EncodeConfig, pixels: &[u8], stream_id: u64, sequence: u64, timestamp: u64) -> Result<(Self, Encoded), String> {
+        let EncodeConfig { choice, width, height, fps, quality } = config;
+        let mut errors = Vec::new();
+        for candidate in choice.candidates() {
+            let mut encoder = match Self::new(candidate, width, height, fps, quality) {
+                Ok(encoder) => encoder,
+                Err(error) => { errors.push(error); continue; }
+            };
+            let result = tokio::time::timeout(ENCODE_TIMEOUT, encoder.encode(pixels, stream_id, sequence, timestamp)).await
+                .map_err(|_| format!("{} H.264 encoder timed out", candidate.name())).and_then(|r| r);
+            match result {
+                Ok(frame) => return Ok((encoder, frame)),
+                Err(error) => { errors.push(format!("{}: {error}", candidate.name())); encoder.stop().await; }
+            }
+        }
+        Err(format!("H.264 {} unavailable: {}", choice.name(), errors.join("; ").chars().take(1024).collect::<String>()))
+    }
+
+    pub(super) async fn encode(&mut self, pixels: &[u8], stream_id: u64, sequence: u64, timestamp: u64) -> Result<Encoded, String> {
+        if pixels.len() as u64 != self.width as u64 * self.height as u64 * 4 { return Err("Invalid H.264 BGRA frame length".into()); }
+        let read = read_packet(&mut self.stdout, &mut self.stderr, &mut self.metadata, &mut self.diagnostic);
+        let ((), mut packet) = tokio::try_join!(async { self.stdin.write_all(pixels).await.map_err(|e| format!("FFmpeg input: {e}")) }, read)?;
+        let (key, codec, parameters) = annex_b_info(&packet)?;
+        if key && !parameters { return Err("H.264 IDR is missing inline SPS/PPS".into()); }
+        if let Some(codec) = codec { self.codec = Some(codec); }
+        let codec = self.codec.as_ref().ok_or("H.264 stream did not start with SPS")?;
+        let mut framed = Vec::with_capacity(packet.len() + 16);
+        for n in [0, 0, self.width, self.height] { framed.extend_from_slice(&(n as i32).to_le_bytes()); }
+        framed.append(&mut packet);
+        let format = json!({"type":"desktop_format","codec":"h264","video_protocol":1,"encoder":self.choice.name(),"preset":"low-latency","bitstream":"annexb","codec_string":codec,"width":self.width,"height":self.height,"coded_width":self.coded.0,"coded_height":self.coded.1,"stream_id":stream_id,"sequence":sequence,"timestamp":timestamp,"key":key,"packet_bytes":framed.len()});
+        Ok(Encoded { packet: framed, format })
+    }
+    pub(super) async fn stop(&mut self) { self.process.stop().await; }
+}
+
+async fn read_packet(stdout: &mut ChildStdout, stderr: &mut ChildStderr, metadata: &mut Vec<u8>, diagnostic: &mut String) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::with_capacity(64 * 1024);
+    let (mut output, mut errors) = ([0; 16 * 1024], [0; 4096]);
+    let mut expected = None;
+    let mut output_closed = false;
+    loop {
+        while let Some(end) = metadata.iter().position(|&b| b == b'\n') {
+            let line = String::from_utf8_lossy(&metadata[..end]);
+            if let Some(size) = packet_size(&line)? {
+                if expected.replace(size).is_some() { return Err("FFmpeg returned reordered or extra packets".into()); }
+            } else if !line.starts_with('#') && !line.trim().is_empty() {
+                *diagnostic = line.chars().take(512).collect();
+            }
+            metadata.drain(..=end);
+        }
+        if let Some(size) = expected {
+            if bytes.len() == size { return Ok(bytes); }
+            if bytes.len() > size || output_closed { return Err("FFmpeg access unit length differs from its packet metadata".into()); }
+        }
+        tokio::select! {
+            count = stdout.read(&mut output), if !output_closed => {
+                let count = count.map_err(|e| format!("FFmpeg video: {e}"))?;
+                if count == 0 { output_closed = true; }
+                if bytes.len().saturating_add(count) > MAX_PACKET - 16 { return Err("H.264 access unit exceeds 24 MiB".into()); }
+                bytes.extend_from_slice(&output[..count]);
+            }
+            count = stderr.read(&mut errors) => {
+                let count = count.map_err(|e| format!("FFmpeg metadata: {e}"))?;
+                if count == 0 { return Err(format!("FFmpeg encoder stopped: {}", if diagnostic.is_empty() { "no complete access unit" } else { diagnostic })); }
+                if metadata.len().saturating_add(count) > MAX_METADATA { return Err("FFmpeg metadata exceeds 32 KiB".into()); }
+                metadata.extend_from_slice(&errors[..count]);
+            }
+        }
+    }
+}
+fn packet_size(line: &str) -> Result<Option<usize>, String> {
+    let mut fields = line.split(',').map(str::trim);
+    if fields.next() != Some("0") { return Ok(None); }
+    let fields: Vec<_> = fields.take(5).collect();
+    if fields.len() < 5 || fields[..3].iter().any(|v| v.parse::<i64>().is_err()) {
+        return Err("Invalid FFmpeg framecrc metadata".into());
+    }
+    let size = fields[3].parse::<usize>().ok().filter(|&n| n > 0 && n <= MAX_PACKET - 16).ok_or("Invalid FFmpeg access unit size")?;
+    Ok(Some(size))
+}
+
+/// Inspect start codes, not byte patterns inside escaped RBSP data.
+fn annex_b_info(packet: &[u8]) -> Result<(bool, Option<String>, bool), String> {
+    let mut at = 0;
+    let (mut key, mut codec, mut sps, mut pps, mut slice) = (false, None, false, false, false);
+    while at + 3 < packet.len() {
+        let start = if packet[at..].starts_with(&[0, 0, 0, 1]) { Some(at + 4) }
+            else if packet[at..].starts_with(&[0, 0, 1]) { Some(at + 3) } else { None };
+        if let Some(start) = start {
+            let Some(&header) = packet.get(start) else { return Err("Truncated H.264 NAL unit".into()); };
+            if header & 0x80 != 0 { return Err("Invalid H.264 NAL header".into()); }
+            match header & 31 {
+                1 => slice = true,
+                5 => { key = true; slice = true; },
+                7 => {
+                    let profile = packet.get(start + 1..start + 4).ok_or("Truncated H.264 SPS")?;
+                    codec = Some(format!("avc1.{:02X}{:02X}{:02X}", profile[0], profile[1], profile[2]));
+                    sps = true;
+                }
+                8 => pps = true,
+                _ => {}
+            }
+            at = start + 1;
+        } else { at += 1; }
+    }
+    if !slice || !(packet.starts_with(&[0, 0, 0, 1]) || packet.starts_with(&[0, 0, 1])) { return Err("FFmpeg did not return an Annex B H.264 access unit".into()); }
+    Ok((key, codec, sps && pps))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn encoder_names_never_accept_arguments_or_paths() {
+        for name in ["auto", "cpu", "gpu", "libx264", "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi"] { assert!(EncoderChoice::parse(name).is_some()); }
+        for name in ["", "ffmpeg", "/tmp/libx264", "libx264 -threads 100", "h264_nvenc;id", "builtin"] { assert!(EncoderChoice::parse(name).is_none()); }
+    }
+    #[test]
+    fn packet_lengths_accept_side_data_but_reject_unbounded_or_malformed_metadata() {
+        assert_eq!(packet_size("#tb 0: 1/25").unwrap(), None);
+        assert_eq!(packet_size("0, 0, 0, 1, 643, 0xbf3dd638, S=1, Quality stats, 8").unwrap(), Some(643));
+        for line in ["0, 0, 0", "0, 0, 0, 1, -1, 0", "0, 0, 0, 1, 0, 0", "0, x, 0, 1, 20, 0", "0, 0, 0, 1, 25165824, 0"] { assert!(packet_size(line).is_err(), "{line}"); }
+    }
+    #[test]
+    fn annex_b_reports_actual_sps_codec_and_idr_with_both_start_code_lengths() {
+        let bytes = [0,0,0,1,0x67,0x42,0xc0,0x1f,0,0,1,0x68,0x80,0,0,0,1,0x65,0x80];
+        assert_eq!(annex_b_info(&bytes).unwrap(), (true, Some("avc1.42C01F".into()), true));
+        assert_eq!(annex_b_info(&[0,0,1,0x41,0x80]).unwrap(), (false, None, false));
+        for invalid in [&b"not h264"[..], &[0,0,0,1,0x67,0x42][..], &[0,0,1,0xc1,0x80][..]] { assert!(annex_b_info(invalid).is_err()); }
+    }
+    #[test]
+    fn even_padding_is_bounded_and_preserves_visible_dimensions() {
+        assert_eq!(dimensions(641, 481).unwrap(), (642, 482));
+        assert_eq!(dimensions(1, 1).unwrap(), (2, 2));
+        for (width, height) in [(0,1), (8193,1), (4096,4096), (u32::MAX,1)] { assert!(dimensions(width,height).is_err()); }
+    }
+    #[test]
+    fn compiled_gpu_encoders_are_never_reported_as_verified_hardware() {
+        let encoders = listed_encoders(" V....D libx264 software\n V....D h264_nvenc NVIDIA\n A..... h264_amf wrong media\n V....D h264_nvenc_extra bad name");
+        assert_eq!(encoders.len(), 2);
+        assert_eq!(encoders[0]["encoder"], "libx264");
+        assert_eq!(encoders[1]["hardware"], true);
+        assert_eq!(encoders[1]["verified"], false);
+    }
+}

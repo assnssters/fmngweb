@@ -21,3 +21,6 @@
 /.winmng/
 __pycache__/
 /.runtime/
+/client/target/
+/client/*.apk
+/client/*.keystore

@@ -198,13 +198,25 @@ Tốc độ thực tế phụ thuộc máy chủ, thiết bị xem và mạng. *
 giữ tỷ lệ màn hình gốc và không phóng lớn ảnh nguồn. Chọn **Tự động** để dùng
 thanh tỷ lệ. Nút ↻ tìm lại màn hình khi đổi thiết bị hiển thị.
 
-Remote chỉ truyền **JPEG**, nén bằng **libjpeg-turbo/TurboJPEG** liên kết tĩnh
-với SIMD. Máy chủ tái sử dụng bộ nén và đọc trực tiếp vùng ảnh BGRA; vẫn dùng
-JPEG kể cả khi trình duyệt đã lưu định dạng khác từ bản cũ. Máy chủ gửi
+Mặc định Remote truyền **JPEG**, nén bằng **libjpeg-turbo/TurboJPEG** liên kết
+tĩnh với SIMD. Máy chủ tái sử dụng bộ nén và đọc trực tiếp vùng ảnh BGRA; vẫn
+dùng JPEG kể cả khi trình duyệt đã lưu định dạng khác từ bản cũ. Máy chủ gửi
 ảnh đầy đủ khi kết nối, khi đổi kích thước và định kỳ mỗi 10 giây. Giữa các
 lần đó, máy chủ chỉ gửi vùng bao quanh phần màn hình thay đổi. Tối đa hai
 khung đang truyền hoặc chờ trình duyệt vẽ. Khi nhận xác nhận, máy chủ chụp
 ảnh mới từ desktop hiện tại.
+
+Client native hoặc client gửi `video_protocol: 1` có thể yêu cầu **H.264**
+qua WebSocket `/ws/rdp`. Máy chủ chỉ bật H.264 khi có `WINMNG_FFMPEG=1` và
+FFmpeg có encoder H.264 trong danh sách cho phép (`libx264`, `h264_nvenc`,
+`h264_qsv`, `h264_amf`, `h264_vaapi`); `encoder: "auto"` dùng CPU `libx264`,
+`"gpu"` thử NVENC/QSV/AMF/VAAPI và không tự hạ xuống CPU. Mỗi khung là một
+access unit Annex B đầy đủ sau header 16 byte `[0,0,width,height]`, có
+`desktop_format` ngay trước và SPS/PPS lặp lại cùng IDR. Nếu encoder không
+khởi động hoặc lỗi, máy chủ gửi `codec_fallback` rồi tiếp tục JPEG; không có
+cấu hình hay client cũ nào bị đổi giao thức. Bật bằng cách chạy server với
+`WINMNG_FFMPEG=1` (có thể đặt `WINMNG_FFMPEG_PATH`); `WINMNG_H264_GPU_ENCODER`
+chọn encoder GPU khi muốn giới hạn thử nghiệm.
 
 Khi cuộn nhanh hoặc xem nội dung chuyển động, JPEG có thể dùng nhiều băng
 thông. Nếu mạng chậm, chọn **Tiết kiệm**, giảm chất lượng hoặc giới hạn
@@ -275,6 +287,17 @@ Nhóm mặc định luôn giữ Terminal, Remote, Task Manager và các mục t�
 Có thể kéo cạnh drawer hoặc dùng phím mũi tên trên tay nắm để đổi chiều rộng.
 `/app_modules` và các API cũ tiếp tục hoạt động. Xem [modules/README.md](modules/README.md)
 về định dạng repository và module QEMU cài riêng.
+
+## Client native
+
+Client Rust native dùng wgpu/egui, không dùng HTML/WebView, cho Android arm64,
+Windows x64 và Linux x64. Client nhận IP hoặc URL, tự dò HTTPS/HTTP, đăng nhập
+qua API hiện có và hỗ trợ Task Manager, File Manager, Console, Remote Desktop,
+Module Store và Settings. `--render auto|cpu|gpu` chọn adapter vẽ; Remote có
+thêm lựa chọn decoder CPU/GPU và tự báo backend thực tế đã dùng. Build, cài
+dependency và giới hạn nền tảng nằm trong [client/README.md](client/README.md).
+Workflow `native-client.yml` tạo binary Linux/Windows và APK Android debug đã
+ký; đây là artifact riêng, không thay đổi binary server.
 
 ## Build từ source
 

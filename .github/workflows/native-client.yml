@@ -1,0 +1,221 @@
+name: Native Rust client
+
+on:
+  push:
+    paths:
+      - 'client/**'
+      - 'scripts/build-native-client.*'
+      - '.github/workflows/native-client.yml'
+  pull_request:
+    paths:
+      - 'client/**'
+      - 'scripts/build-native-client.*'
+      - '.github/workflows/native-client.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-client-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  desktop:
+    name: Native client / ${{ matrix.artifact }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            executable: winmng-native
+            artifact: winmng-native-linux-x64
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            executable: winmng-native.exe
+            artifact: winmng-native-windows-x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux native window and software Vulkan tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential pkg-config cmake nasm \
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
+            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libvulkan-dev \
+            libgl1-mesa-dri mesa-vulkan-drivers xvfb xauth jq
+
+      - name: Configure MSVC
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install NASM for Windows native codecs
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+        with:
+          version: '2.16.03'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+          components: rustfmt, clippy
+
+      - name: Cache independent client workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client -> target
+          shared-key: native-client-${{ matrix.target }}
+          key: ${{ hashFiles('client/Cargo.lock') }}
+          cache-on-failure: true
+
+      - name: Check Rust formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --manifest-path client/Cargo.toml --all -- --check
+
+      - name: Check client workspace with Clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --manifest-path client/Cargo.toml --workspace --all-targets --locked --target ${{ matrix.target }} -- -D warnings
+
+      - name: Test client workspace
+        if: runner.os == 'Linux'
+        run: cargo test --manifest-path client/Cargo.toml --workspace --locked --target ${{ matrix.target }}
+
+      - name: Build Linux client release
+        if: runner.os == 'Linux'
+        run: bash scripts/build-native-client.sh desktop '${{ matrix.target }}'
+
+      - name: Build Windows client release with static CRT
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: ./scripts/build-native-client.ps1 -Platform desktop -Target '${{ matrix.target }}'
+
+      - name: Run native UI with Mesa CPU Vulkan in Xvfb
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          WINIT_UNIX_BACKEND: x11
+          WGPU_BACKEND: vulkan
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/native-client-smoke"
+          mkdir -p "$evidence"
+          export XDG_RUNTIME_DIR
+          XDG_RUNTIME_DIR=$(mktemp -d "$RUNNER_TEMP/native-client-runtime.XXXXXX")
+          chmod 700 "$XDG_RUNTIME_DIR"
+          timeout 90s xvfb-run -a -s '-screen 0 1280x800x24' \
+            'client/target/${{ matrix.target }}/release/winmng-native' \
+            --render cpu --smoke-ui "$evidence/report.json"
+          jq --exit-status 'type == "object"' "$evidence/report.json"
+          test -n "$(find "$evidence" -maxdepth 1 -type f -name '*.png' -print -quit)"
+
+      - name: Upload native UI evidence
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: winmng-native-linux-x64-ui-smoke
+          path: |
+            ${{ runner.temp }}/native-client-smoke/*.json
+            ${{ runner.temp }}/native-client-smoke/*.png
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload native executable only
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: client/target/${{ matrix.target }}/release/${{ matrix.executable }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  android:
+    name: Native client / Android arm64 debug APK
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_APK_DEV_KEYSTORE: ${{ runner.temp }}/winmng-native-debug.keystore
+      CARGO_APK_DEV_KEYSTORE_PASSWORD: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends build-essential pkg-config cmake nasm unzip
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018'
+
+      - name: Select Android NDK
+        shell: bash
+        run: |
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache independent Android client workspace
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client -> target
+          shared-key: native-client-aarch64-linux-android-cargo-apk-0.10.0-ndk-27
+          key: ${{ hashFiles('client/Cargo.lock') }}
+          cache-on-failure: true
+
+      - name: Install pinned cargo-apk
+        run: cargo install cargo-apk --version 0.10.0 --locked
+
+      - name: Create temporary Android debug signing key
+        shell: bash
+        run: |
+          keytool -genkeypair -noprompt -storetype JKS \
+            -keystore "$CARGO_APK_DEV_KEYSTORE" -storepass android -keypass android \
+            -alias androiddebugkey -dname 'CN=Android Debug,O=Android,C=US' \
+            -keyalg RSA -keysize 2048 -validity 10000
+
+      - name: Package NativeActivity library and verify APK signature
+        run: bash scripts/build-native-client.sh android
+
+      - name: Verify arm64 native library is packaged
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=client/target/debug/apk/winmng-native.apk
+          unzip -Z1 "$apk" | grep -Fx 'lib/arm64-v8a/libwinmng_native.so'
+          if unzip -Z1 "$apk" | grep -E '^lib/' | grep -Ev '^lib/arm64-v8a/'; then
+            echo '::error::Unexpected native ABI in arm64 APK'
+            exit 1
+          fi
+
+      - name: Upload signed debug APK only
+        uses: actions/upload-artifact@v4
+        with:
+          name: winmng-native-android-arm64-debug
+          path: client/target/debug/apk/winmng-native.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

@@ -1,5 +1,5 @@
-//! Native desktop streaming. The browser receives little-endian x/y/w/h plus
-//! JPEG damage rectangles. No Python, C++ helper process, or image framework.
+//! Desktop streaming with built-in JPEG damage rectangles and explicitly
+//! negotiated optional FFmpeg H.264 full frames. Both use the same capture API.
 use crate::config;
 use crate::{ApiError, AppState};
 use axum::{
@@ -23,6 +23,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
+#[path = "remote_h264.rs"]
+mod remote_h264;
 #[cfg(not(windows))]
 #[path = "remote_gpu.rs"]
 mod remote_gpu;
@@ -82,6 +84,7 @@ pub struct RemoteState {
     #[cfg(not(windows))]
     discovery: Arc<remote_linux::Discovery>,
     settings_write: Mutex<()>,
+    video_capabilities: tokio::sync::OnceCell<Value>,
 }
 impl RemoteState {
     pub fn new(root: &Path) -> Self {
@@ -123,6 +126,7 @@ impl RemoteState {
             #[cfg(not(windows))]
             discovery: Arc::new(remote_linux::Discovery::default()),
             settings_write: Mutex::new(()),
+            video_capabilities: tokio::sync::OnceCell::new(),
         }
     }
 }
@@ -187,6 +191,7 @@ struct CaptureConfig {
     allow_input: bool,
     frame_ack: bool,
     frame_window: usize,
+    h264: Option<remote_h264::EncoderChoice>,
 }
 impl Default for CaptureConfig {
     fn default() -> Self {
@@ -205,6 +210,7 @@ impl Default for CaptureConfig {
             allow_input: false,
             frame_ack: false,
             frame_window: 1,
+            h264: None,
         }
     }
 }
@@ -220,6 +226,13 @@ fn capture_scale(width: u32, height: u32, scale: f64, resolution: Option<(u32, u
 }
 impl CaptureConfig {
     fn update(&mut self, v: &Value) {
+        if let Some(codec) = v.get("codec").and_then(Value::as_str) {
+            // An old saved codec name is not negotiation. New peers explicitly
+            // opt into Annex B protocol 1; unknown names stay on built-in JPEG.
+            self.h264 = if codec == "h264" && v["video_protocol"].as_u64() == Some(1) {
+                remote_h264::EncoderChoice::parse(v["encoder"].as_str().unwrap_or("auto"))
+            } else { None };
+        }
         if let Some(ack) = v.get("frame_ack").and_then(Value::as_bool) {
             self.frame_ack = ack;
         }
@@ -266,7 +279,14 @@ impl CaptureConfig {
     }
     fn json(&self) -> Value {
         let resolution = self.resolution.map_or_else(|| "auto".into(), |(w, h)| format!("{w}x{h}"));
-        json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"resolution":resolution,"backend":self.backend,"session_id":self.session_id,"source":self.source,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"frame_window":self.frame_window,"codec":"jpeg","encoder":"builtin","preset":"auto"})
+        let mut value = json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"resolution":resolution,"backend":self.backend,"session_id":self.session_id,"source":self.source,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"frame_window":self.frame_window,"codec":"jpeg","encoder":"builtin","preset":"auto"});
+        if let Some(encoder) = self.h264 {
+            value["codec"] = json!("h264");
+            value["encoder"] = json!(encoder.name());
+            value["preset"] = json!("low-latency");
+            value["video_protocol"] = json!(1);
+        }
+        value
     }
 }
 fn capture_config(state: &RemoteState) -> CaptureConfig {
@@ -294,6 +314,7 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         allow_input: c.allow_input,
         frame_ack: false,
         frame_window: 1,
+        h264: None,
     }
 }
 fn remember(state: &RemoteState, key: &str, cfg: &CaptureConfig) {
@@ -808,6 +829,7 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
     cfg.frame_ack = false;
     cfg.frame_window = 1;
     cfg.resolution = None;
+    cfg.h264 = None;
     if let Ok(Some(Ok(Message::Text(t)))) =
         tokio::time::timeout(Duration::from_secs(3), socket.recv()).await
         && let Ok(v) = serde_json::from_str::<Value>(&t)
@@ -848,7 +870,7 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
     if send_socket(
         &mut socket,
         Message::Text(
-            json!({"type":"capabilities","input_ws":true,"input_ack":true,"input_ws_path":"/ws/rdp/input","frame_ack":frame_ack,"frame_window":window})
+            json!({"type":"capabilities","input_ws":true,"input_ack":true,"input_ws_path":"/ws/rdp/input","frame_ack":frame_ack,"frame_window":window,"video_protocol":1,"max_frame_bytes":MAX_JPEG_BYTES})
                 .to_string()
                 .into(),
         ),
@@ -877,7 +899,10 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
                 Some(Ok(frame))=>{
                     if let Some((width,height))=frame.size
                         && send_socket(&mut socket,Message::Text(json!({"type":"desktop_size","width":width,"height":height}).to_string().into())).await.is_err(){break}
-                    if send_socket(&mut socket,Message::Text(JPEG_FORMAT.into())).await.is_err(){break}
+                    if let Some(reason) = frame.fallback
+                        && send_socket(&mut socket,Message::Text(json!({"type":"codec_fallback","requested_codec":"h264","codec":"jpeg","reason":reason}).to_string().into())).await.is_err(){break}
+                    let format = frame.format.map_or_else(|| JPEG_FORMAT.to_owned(), |format| format.to_string());
+                    if send_socket(&mut socket,Message::Text(format.into())).await.is_err(){break}
                     if send_socket(&mut socket,Message::Binary(frame.packet.into())).await.is_err(){break}
                     if frame_ack { awaiting.push_back((Instant::now(), frame.credit)); }
                 },
@@ -1040,15 +1065,23 @@ fn capture_loop(
     let mut previous = Vec::new();
     let mut last_full = Instant::now();
     let mut last_size = (0, 0);
+    let mut video: Option<remote_h264::Encoder> = None;
+    let mut video_failed = false;
+    let mut stream_id = 0u64;
+    let mut sequence = 0u64;
+    let started = Instant::now();
     loop {
         if STOPPING.load(Ordering::Acquire) || tx.is_closed() || config.has_changed().is_err() {
             break;
         }
         let cfg = config.borrow_and_update().clone();
-        let identity = ((cfg.source.clone(), cfg.monitor, cfg.scale.to_bits(), cfg.resolution), cfg.fps, cfg.quality);
+        let identity = ((cfg.source.clone(), cfg.monitor, cfg.scale.to_bits(), cfg.resolution), cfg.fps, cfg.quality, cfg.h264);
         if current.as_ref() != Some(&identity) {
             if current.as_ref().is_none_or(|old| old.0 != identity.0) { capturer = None; }
             previous.clear();
+            video = None;
+            video_failed = false;
+            stream_id += 1;
             current = Some(identity);
         }
         if capturer.is_none() {
@@ -1096,14 +1129,62 @@ fn capture_loop(
                 break;
             }
         };
-        let force = previous.len() != pixels.len()
+        let mut force = previous.len() != pixels.len()
             || last_size != (width, height)
             || last_full.elapsed() >= Duration::from_secs(10);
-        if let Some(rect) = damage_rect(pixels, &previous, width, height, force) {
-            match encoder.encode_rect(pixels, width, rect, cfg.quality) {
+        if let Some(mut rect) = damage_rect(pixels, &previous, width, height, force) {
+            let mut fallback = None;
+            let mut format = None;
+            let mut video_packet = None;
+            if let Some(choice) = cfg.h264.filter(|_| !video_failed) {
+                if video.as_ref().is_some_and(|e| e.size() != (width, height)) {
+                    video = None;
+                    stream_id += 1;
+                }
+                sequence += 1;
+                let timestamp = started.elapsed().as_micros().min(9_007_199_254_740_991) as u64;
+                let result = tokio::runtime::Handle::current().block_on(async {
+                    tokio::select! {
+                        biased;
+                        _ = tx.closed() => None,
+                        result = async {
+                            if let Some(encoder) = video.as_mut() {
+                                tokio::time::timeout(remote_h264::ENCODE_TIMEOUT, encoder.encode(pixels, stream_id, sequence, timestamp)).await
+                                    .map_err(|_| "H.264 encoder timed out".to_owned()).and_then(|r| r)
+                            } else {
+                                let options = remote_h264::EncodeConfig { choice, width, height, fps: cfg.fps, quality: cfg.quality };
+                                let (encoder, frame) = remote_h264::Encoder::start(options, pixels, stream_id, sequence, timestamp).await?;
+                                video = Some(encoder);
+                                Ok(frame)
+                            }
+                        } => Some(result)
+                    }
+                });
+                match result {
+                    None => break,
+                    Some(Ok(frame)) => {
+                        format = Some(frame.format);
+                        video_packet = Some(frame.packet);
+                        // H.264 encodes the whole image, including unchanged
+                        // pixels used as inter-frame references.
+                        force = true;
+                    }
+                    Some(Err(error)) => {
+                        if let Some(mut encoder) = video.take() {
+                            tokio::runtime::Handle::current().block_on(encoder.stop());
+                        }
+                        video_failed = true;
+                        fallback = Some(error);
+                        force = true;
+                        rect = Rect { x: 0, y: 0, width, height };
+                    }
+                }
+            }
+            let packet = video_packet.map_or_else(|| encoder.encode_rect(pixels, width, rect, cfg.quality), Ok);
+            match packet {
                 Ok(packet) => {
                     let size = (last_size != (width, height)).then_some((width, height));
-                    if tx.try_send(Ok(DesktopFrame { packet, size, credit })).is_err() { break; }
+                    if tx.try_send(Ok(DesktopFrame { packet, size, credit, format, fallback })).is_err() { break; }
                     last_size = (width, height);
                     if force {
                         previous.clear();
@@ -1133,6 +1214,8 @@ struct DesktopFrame {
     credit: OwnedSemaphorePermit,
     packet: Vec<u8>,
     size: Option<(u32, u32)>,
+    format: Option<Value>,
+    fallback: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Rect {
@@ -1708,6 +1791,7 @@ async fn rdp_capabilities(
 ) -> Result<Json<Value>, ApiError> {
     let mut cfg = request_selection(&state.remote, &headers, &query);
     resolve_selection(&state.remote, &mut cfg).await?;
+    let video = state.remote.video_capabilities.get_or_init(remote_h264::capabilities).await.clone();
     #[cfg(not(windows))]
     let sources = state.remote.discovery.sources(&state.remote.desktop_environment, false).await.map_err(desktop_error)?;
     let value = tokio::task::spawn_blocking(move || {
@@ -1728,6 +1812,13 @@ async fn rdp_capabilities(
         value["frame_ack"] = json!(true);
         value["frame_window"] = json!(FRAME_ACK_WINDOW);
         value["codecs"] = json!([{"codec":"jpeg","encoder":"builtin","codec_string":"","hardware":false,"device":"cpu","presets":[],"default_preset":"auto"}]);
+        if let Some(encoders) = video["encoders"].as_array() {
+            value["codecs"].as_array_mut().unwrap().extend(encoders.iter().cloned());
+        }
+        value["h264"] = video;
+        value["video_protocol"] = json!(1);
+        value["max_frame_bytes"] = json!(MAX_JPEG_BYTES);
+        value["video_framing"] = json!({"header_bytes":16,"rectangle":"four signed int32 little-endian x,y,width,height","h264":"one full-frame Annex B access unit per binary message; x=y=0; inline SPS/PPS on every IDR","metadata":"desktop_format immediately precedes its binary frame","timestamp_unit":"microseconds","encoder_aliases":{"auto":"CPU libx264","cpu":"libx264","gpu":"try NVENC, QSV, then platform AMF/VAAPI; never CPU"},"fallback":"codec_fallback JSON then desktop_format codec=jpeg and existing JPEG rectangle protocol"});
         value
     }).await.map_err(|e| desktop_error(e.to_string()))?;
     Ok(Json(value))
@@ -3196,6 +3287,29 @@ mod tests {
             assert_eq!(forwarded["fps"], 30);
             assert_eq!(forwarded["quality"], 81);
             assert_eq!(forwarded["frame_window"], 2);
+        }
+    }
+    #[test]
+    fn h264_requires_explicit_protocol_and_survives_session_agent_forwarding() {
+        for encoder in ["auto", "cpu", "gpu", "libx264", "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi"] {
+            let mut cfg = CaptureConfig::default();
+            cfg.update(&json!({"codec":"h264","encoder":encoder}));
+            assert!(cfg.h264.is_none());
+            cfg.update(&json!({"codec":"h264","encoder":encoder,"video_protocol":1,"frame_ack":true,"frame_window":1}));
+            assert!(cfg.h264.is_some());
+            let mut forwarded = CaptureConfig::default();
+            forwarded.update(&cfg.json());
+            assert_eq!(forwarded.h264, cfg.h264);
+            assert_eq!(forwarded.frame_window, 1);
+            forwarded.update(&json!({"fps":60}));
+            assert_eq!(forwarded.h264, cfg.h264, "capture-only changes preserve negotiation");
+            forwarded.update(&json!({"codec":"jpeg"}));
+            assert!(forwarded.h264.is_none());
+        }
+        for value in [json!({"codec":"h264","video_protocol":2}), json!({"codec":"h264","video_protocol":1,"encoder":"libx264 -i /etc/passwd"})] {
+            let mut cfg = CaptureConfig::default();
+            cfg.update(&value);
+            assert!(cfg.h264.is_none());
         }
     }
     #[test]
