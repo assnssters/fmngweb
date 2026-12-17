@@ -125,6 +125,9 @@ pub async fn smoke_session_agent(
         report(report_path, &message);
         return Err(message);
     }
+    for line in native::session_launch_diagnostics(session_id) {
+        report(report_path, &line);
+    }
     let token = crate::random_id();
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
         .map_err(|error| format!("Allocate smoke agent port: {error}"))?;
@@ -1204,6 +1207,137 @@ mod native {
             return Err(last_error("SetTokenInformation(TokenSessionId)"));
         }
         Ok(primary)
+    }
+
+    #[cfg(winmng_feature = "monitor")]
+    pub fn session_launch_diagnostics(sid: u32) -> Vec<String> {
+        fn probe(label: &str, token: &OwnedHandle, app: &std::path::Path, args: &str) -> String {
+            unsafe {
+                let mut session = u32::MAX;
+                let mut returned = 0;
+                let session_result = GetTokenInformation(
+                    token.0,
+                    TOKEN_SESSION_ID,
+                    (&raw mut session).cast(),
+                    size_of::<u32>() as u32,
+                    &mut returned,
+                );
+                let session_info = if session_result == 0 {
+                    last_error("GetTokenInformation(TokenSessionId)")
+                } else {
+                    session.to_string()
+                };
+                let mut env = null_mut();
+                if CreateEnvironmentBlock(&mut env, token.0, 0) == 0 {
+                    return format!(
+                        "Launch diagnostic {label}: token_session={session_info}, CreateEnvironmentBlock failed: {}",
+                        last_error("CreateEnvironmentBlock")
+                    );
+                }
+                let mut cmd = wide(args);
+                let mut startup: StartupInfo = zeroed();
+                startup.cb = size_of::<StartupInfo>() as u32;
+                let mut process: ProcessInfo = zeroed();
+                let app_wide = wide(&app.to_string_lossy());
+                let ok = CreateProcessAsUserW(
+                    token.0,
+                    app_wide.as_ptr(),
+                    cmd.as_mut_ptr(),
+                    null_mut(),
+                    null_mut(),
+                    0,
+                    0x08000000 | 0x400,
+                    env,
+                    null(),
+                    &startup,
+                    &mut process,
+                );
+                let create_error = (ok == 0).then(|| last_error("CreateProcessAsUserW diagnostic"));
+                DestroyEnvironmentBlock(env);
+                if ok == 0 {
+                    return format!(
+                        "Launch diagnostic {label}: token_session={session_info}, image={}, CreateProcessAsUserW failed: {}",
+                        app.display(),
+                        create_error.unwrap_or_else(|| "unknown error".into())
+                    );
+                }
+                let _process = OwnedHandle(process.process);
+                let _thread = OwnedHandle(process.thread);
+                let _ = TerminateProcess(process.process, 0);
+                let _ = WaitForSingleObject(process.process, 2_000);
+                format!(
+                    "Launch diagnostic {label}: token_session={session_info}, image={}, CreateProcessAsUserW succeeded (pid={})",
+                    app.display(),
+                    process.pid
+                )
+            }
+        }
+
+        let mut results = Vec::new();
+        let user = unsafe {
+            let mut token = null_mut();
+            if WTSQueryUserToken(sid, &mut token) == 0 {
+                results.push(format!(
+                    "Launch diagnostic user token unavailable: {}",
+                    last_error("WTSQueryUserToken")
+                ));
+                None
+            } else {
+                let mut primary = null_mut();
+                let duplicated =
+                    DuplicateTokenEx(token, TOKEN_ALL_ACCESS, null_mut(), 2, 1, &mut primary);
+                CloseHandle(token);
+                if duplicated == 0 {
+                    results.push(format!(
+                        "Launch diagnostic user token duplication failed: {}",
+                        last_error("DuplicateTokenEx")
+                    ));
+                    None
+                } else {
+                    Some(OwnedHandle(primary))
+                }
+            }
+        };
+        let (system, system_error) = match system_primary_token_for_session(sid) {
+            Ok(token) => (Some(token), None),
+            Err(error) => (None, Some(error)),
+        };
+        let system_exe = std::path::Path::new(r"C:\Windows\System32\whoami.exe");
+        let manager_exe = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(error) => {
+                results.push(format!("Launch diagnostic current_exe failed: {error}"));
+                return results;
+            }
+        };
+        for (label, token) in [("user", user.as_ref()), ("SYSTEM", system.as_ref())] {
+            let Some(token) = token else {
+                if label == "SYSTEM" {
+                    results.push(format!(
+                        "Launch diagnostic SYSTEM token unavailable: {}",
+                        system_error.as_deref().unwrap_or("unknown error")
+                    ));
+                }
+                continue;
+            };
+            results.push(probe(
+                &format!("{label} / Windows whoami"),
+                token,
+                system_exe,
+                r#""C:\Windows\System32\whoami.exe""#,
+            ));
+            results.push(probe(
+                &format!("{label} / WinMNG image"),
+                token,
+                &manager_exe,
+                &format!(
+                    "\"{}\" --agent-session {sid} --agent-token {} --agent-port 51099",
+                    manager_exe.display(),
+                    "0".repeat(32)
+                ),
+            ));
+        }
+        results
     }
 
     #[cfg(winmng_feature = "monitor")]

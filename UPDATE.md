@@ -21,6 +21,13 @@
   không khắc phục lỗi. Đã đổi duplicate-token access thành `TOKEN_ALL_ACCESS`
   tường minh và bật thêm `SeTcbPrivilege` trước launch; chờ Actions xác nhận
   giả thuyết này hoặc cung cấp lỗi tiếp theo.
+- Actions `49937997584` tiếp tục xác nhận cùng lỗi 5 sau thay đổi quyền token.
+  Đã thêm phép thử chẩn đoán ngay trước production smoke: cùng API, desktop,
+  environment và cờ tạo process sẽ lần lượt thử `C:\Windows\System32\whoami.exe`
+  và chính image WinMNG với token user/SYSTEM; log gồm session ID của token,
+  đường dẫn image, PID hoặc lỗi API. CI cũng in thuộc tính và ACL của image.
+  Đây là phép phân biệt lỗi token/session với quyền thực thi/đọc binary; chưa
+  có kết quả cho tới khi Actions chạy commit kế tiếp.
 
 ## Thử lại khởi chạy agent khi desktop ACL bị từ chối — 2026-12-17
 

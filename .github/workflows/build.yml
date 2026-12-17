@@ -233,6 +233,10 @@ jobs:
           $runnerSession = (Get-Process -Id $PID).SessionId
           if ($runnerSession -eq 0) { throw 'The Windows Actions runner has no interactive user session' }
           $binary = (Resolve-Path 'target\x86_64-pc-windows-msvc\release\winmng.exe').Path
+          Write-Output "Runner-side WinMNG image details: $binary"
+          Get-Item -LiteralPath $binary | Select-Object FullName,Length,Attributes | Format-List | Out-String | Write-Output
+          & icacls $binary
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect WinMNG image ACL' }
           $smoke = (Resolve-Path 'scripts\windows_session_launch_smoke.ps1').Path
           $taskName = 'WinMNG-Session-Smoke-' + [guid]::NewGuid().ToString('N')
           $result = Join-Path $env:RUNNER_TEMP ($taskName + '.txt')
