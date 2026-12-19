@@ -39,7 +39,7 @@ try {
     $principal = New-ScheduledTaskPrincipal -UserId $targetAccount `
         -LogonType Interactive -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet `
-        -AllowDemandStart -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $taskName -Action $action `
         -Principal $principal -Settings $settings -Force | Out-Null

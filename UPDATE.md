@@ -61,6 +61,10 @@
   session ID hợp lệ và user rỗng sẽ chạy dưới interactive user của session đó.
   Nếu đạt, đây là broker khác với lời gọi trực tiếp bị lỗi; vẫn phải thiết kế
   lifecycle/stop an toàn trước khi đưa vào launcher production.
+- Actions `50552793634` đã chạy tới helper nhưng dừng trước `RunEx`: tham số
+  `-AllowDemandStart` không tồn tại trong phiên bản ScheduledTasks của runner.
+  Cmdlet mặc định cho phép demand start; đã bỏ tham số sai để thử lại. Lượt này
+  không cung cấp kết luận về khả năng chạy task/session.
 - Local sau candidate: fmt, `git diff --check`, Windows GNU
   `cargo check --all-targets`/Clippy và Linux Clippy đạt; Rust 187/187, Node
   283 đạt/2 skip. Debug build, standalone smoke đạt; binary mới đã restart bằng
