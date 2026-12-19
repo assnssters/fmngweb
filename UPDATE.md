@@ -1,5 +1,20 @@
 # Nhật ký cập nhật
 
+## Làm mới native client theo giao diện web — 2026-12-19
+
+- Bổ sung theme/palette dùng chung theo giao diện web, tùy chọn riêng của native
+  (sáng/tối, tiếng Việt, cỡ chữ terminal), login, navbar, drawer, appearance và
+  màn hình settings. Restyle dashboard, file manager, module store và remote
+  desktop; hỗ trợ chuyển tới tab do từng module manifest cung cấp.
+- Nối dashboard shell mới với các panel và tải lại danh sách module sau thay
+  đổi. Sửa UI module drawer để phân biệt active built-in/modules. Settings native
+  giữ chức năng quản trị HTTP/HTTPS phía server, bên cạnh các tùy chọn cục bộ.
+- Thêm/cập nhật kiểm thử theme/prefs; lint native sạch với `clippy -D warnings`.
+- Kiểm chứng cục bộ: `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, native client 14 test đạt, server 187 test đạt và Node tests đạt (có test được skip do môi trường). Cả server và native client release đều build thành công.
+- Chạy server release trên `127.0.0.1:18765` với root tạm; native API smoke xác thực thành công và kiểm tra metrics, files, modules, monitors, settings cùng PTY. Standalone smoke đạt.
+- Chụp UI smoke cho login/dashboard/files/terminal/remote/modules/settings bằng Xvfb và Vulkan llvmpipe; ảnh PNG đặt trong `/tmp/opencode/native-smoke-final/ui/`. Browser smoke không chạy được vì môi trường thiếu `chromium-browser`.
+- Chưa kiểm chứng runtime APK Android hoặc binary Windows native trong lượt này.
+
 ## Kiểm thử runtime agent session trên Windows Actions — 2026-12-17
 
 - Thêm chế độ nội bộ `--smoke-session-agent` để chạy chính
