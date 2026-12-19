@@ -596,12 +596,10 @@ fn launch_with_token(
             None
         }
     };
-    // The LocalSystem manager may live in a job. Cross-session launches try to
-    // break away, while the agent lifetime remains owned through its process handle.
-    let mut base_flags = CREATE_BREAKAWAY_FROM_JOB;
-    if !request.visible {
-        base_flags |= CREATE_NO_WINDOW;
-    }
+    // Try to detach from the manager job first. If an outer runner job prevents
+    // breakaway, retry without that flag and keep the agent owned by the job/handle.
+    let window_flags = if request.visible { 0 } else { CREATE_NO_WINDOW };
+    let hidden_console_flags = (window_flags & !CREATE_NO_WINDOW) | CREATE_NEW_CONSOLE;
     let application = application_name(&request.cmdline)
         .ok_or_else(|| "Launch command line must begin with a quoted executable path".to_owned())?;
     if application.is_empty() || application.contains('\0') {
@@ -613,13 +611,22 @@ fn launch_with_token(
     let mut last_failure = String::new();
 
     // Windows service launchers commonly request a fresh console for a process
-    // in another interactive session. Try both hidden-window/no-window and a
-    // hidden new console without inheriting any handle.
+    // in another interactive session. Try both breakaway modes with and without
+    // a new console; the in-job variants are the fallback if an outer job blocks
+    // CREATE_BREAKAWAY_FROM_JOB. No handles are inherited in any mode.
     let creation_modes = [
-        (base_flags | CREATE_SUSPENDED, "suspended-no-window"),
         (
-            (base_flags & !CREATE_NO_WINDOW) | CREATE_NEW_CONSOLE | CREATE_SUSPENDED,
-            "suspended-new-hidden-console",
+            window_flags | CREATE_BREAKAWAY_FROM_JOB | CREATE_SUSPENDED,
+            "suspended-default-breakaway",
+        ),
+        (window_flags | CREATE_SUSPENDED, "suspended-default-in-job"),
+        (
+            hidden_console_flags | CREATE_BREAKAWAY_FROM_JOB | CREATE_SUSPENDED,
+            "suspended-new-console-breakaway",
+        ),
+        (
+            hidden_console_flags | CREATE_SUSPENDED,
+            "suspended-new-console-in-job",
         ),
     ];
     // If an environment block was created but Windows still denies process
@@ -627,6 +634,7 @@ fn launch_with_token(
     // Retry explicit, session-selected (empty), then inherited desktop choices.
     let environment_attempts = if environment.is_some() { 2 } else { 1 };
     for (creation_flags, creation_mode) in creation_modes {
+        let breakaway = creation_flags & CREATE_BREAKAWAY_FROM_JOB != 0;
         for environment_attempt in 0..environment_attempts {
             let use_environment = environment_attempt == 0 && environment.is_some();
             let env_ptr = if use_environment {
@@ -691,7 +699,7 @@ fn launch_with_token(
                 }
                 if let Some(error) = launch_error {
                     log.push(format!(
-                    "{label}: {error}, creation={creation_mode}, desktop={desktop:?}, environment={}, impersonation={}, CREATE_BREAKAWAY_FROM_JOB=true",
+                    "{label}: {error}, creation={creation_mode}, desktop={desktop:?}, environment={}, impersonation={}, CREATE_BREAKAWAY_FROM_JOB={breakaway}",
                     if use_environment { "block" } else { "none" },
                     if impersonate_target { "target" } else { "none" }
                 ));
@@ -730,6 +738,14 @@ fn launch_with_token(
                     last_failure = error;
                     continue;
                 }
+                let mut in_job = 0;
+                let child_job_membership =
+                    if unsafe { IsProcessInJob(process.hProcess, null_handle(), &mut in_job) } == 0
+                    {
+                        None
+                    } else {
+                        Some(in_job != 0)
+                    };
                 if unsafe { ResumeThread(process.hThread) } == u32::MAX {
                     let error = last_error("ResumeThread(cross-session child)");
                     unsafe {
@@ -745,7 +761,7 @@ fn launch_with_token(
                 unsafe { CloseHandle(process.hThread) };
                 let pid = process.dwProcessId;
                 log.push(format!(
-                "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} creation={creation_mode} desktop={desktop:?} environment={} impersonation={} CREATE_BREAKAWAY_FROM_JOB=true",
+                "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} creation={creation_mode} desktop={desktop:?} environment={} impersonation={} CREATE_BREAKAWAY_FROM_JOB={breakaway} child_in_job={child_job_membership:?}",
                 if use_environment { "block" } else { "none" },
                 if impersonate_target { "target" } else { "none" }
             ));

@@ -38,13 +38,20 @@
   tests và các target khác đạt; riêng smoke Windows x64 vẫn lỗi 5, không đạt
   `HEALTH=204`. Các token đều xác minh session 2; caller control session 0 và
   PsExec `-s -i 2` chạy được. Không coi thay đổi executable path là bản sửa lỗi.
-- Bước kế tiếp chỉ bổ sung chẩn đoán bằng helper chạy qua PsExec trực tiếp trong
-  session đích: ghi SID/logon SID từ WTS user token và SDDL của window station/
-  desktop thực tại session đó. Không sửa ACL trong probe; dùng kết quả để xác
-  định quyền/đối tượng còn thiếu trước khi thay đổi production.
-- Local Rust checks/build và debug server HTTP 200 đạt trước thay đổi script;
-  môi trường Linux không có PowerShell nên chưa chạy helper tại chỗ. Actions kế
-  cần kiểm tra helper/PowerShell và tiếp tục xác nhận smoke Windows runtime.
+- Probe trong Actions `50550950771` chạy thành công qua PsExec ngay tại session
+  2: logon SID của WTS user token có ACE `WINSTA_ALL` trên `WinSta0` và full
+  access trên desktop `Default`. Vì vậy chưa có bằng chứng thiếu ACL; không sửa
+  DACL. Các build/kiểm tra khác đạt, nhưng smoke x64 vẫn lỗi 5.
+- Ứng viên chẩn đoán kế tiếp thêm fallback không dùng
+  `CREATE_BREAKAWAY_FROM_JOB`, đồng thời log job membership thực của child sau
+  khi tạo thành công. Breakaway path hiện tại vẫn được thử trước; Actions sẽ
+  xác định liệu child-session creation bị giới hạn bởi job của runner hay không.
+- Local sau khi thêm fallback: fmt, `git diff --check`, Windows GNU
+  `cargo check --all-targets`/Clippy và Linux Clippy đạt; Rust 187/187, Node
+  283 đạt/2 skip. Debug build, standalone smoke đạt; binary mới đã restart bằng
+  root tạm, `/login` và CSS HTTP 200 tại `http://127.0.0.1:18766`.
+- Môi trường Linux không có PowerShell nên helper chưa chạy tại chỗ. Chưa có
+  runtime Windows cho nhánh không-breakaway; Actions kế cần kiểm chứng.
 
 ## Khắc phục tạo agent xuyên session trong job Windows — 2026-12-19
 
