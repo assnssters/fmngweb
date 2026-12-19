@@ -187,8 +187,8 @@ mod windows_job {
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> Handle;
-        fn SetInformationJobObject(job: Handle, class: i32, data: *const c_void, size: u32) -> i32;
+        fn CreateJobObjectW(attributes: *mut c_void, name: *const u16) -> Handle;
+        fn SetInformationJobObject(job: Handle, class: u32, data: *const c_void, size: u32) -> i32;
         fn AssignProcessToJobObject(job: Handle, process: Handle) -> i32;
         fn CloseHandle(handle: Handle) -> i32;
     }
@@ -198,7 +198,7 @@ mod windows_job {
     impl Job {
         pub(super) fn attach(child: &Child) -> Result<Self, String> {
             let raw = child.raw_handle().ok_or("FFmpeg has no process handle")?;
-            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            let handle = unsafe { CreateJobObjectW(std::ptr::null_mut(), std::ptr::null()) };
             if handle.is_null() { return Err(format!("Create FFmpeg job: {}", std::io::Error::last_os_error())); }
             let job = Self(handle);
             let mut limits = ExtendedLimits::default();

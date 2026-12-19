@@ -3,6 +3,14 @@
     "source": "https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css",
     "sha256": "1edb1725a9ea8ca4dcf2f5508cee183218aa1685e47c1b23056717f754f58ebf"
   },
+  "tabler.min.css": {
+    "source": "https://cdn.jsdelivr.net/npm/@tabler/core@1.8.4/dist/css/tabler.min.css",
+    "sha256": "f5df6727862f0c998e8dd82b365d6cecd8a1bb9b205463407142d6dc25c6034d"
+  },
+  "licenses/tabler-LICENSE.md": {
+    "source": "https://raw.githubusercontent.com/tabler/tabler/v1.8.4/LICENSE",
+    "sha256": "4f88a82d13be3c5c63a12c5631eae914aa4381b6dc17641bf1ab85f3f8f6c8a5"
+  },
   "chart.umd.min.js": {
     "source": "https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js",
     "sha256": "c40877e88de4df7201532014e14fb707f0f07a196a4ec63e070544b80184fb00"

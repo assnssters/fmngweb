@@ -50,13 +50,29 @@ unsafe impl Send for Job {}
 unsafe impl Sync for Job {}
 impl Job {
     pub fn assign(process: Handle) -> io::Result<Self> {
+        Self::assign_with_flags(process, 0x0000_2000)
+    }
+
+    /// Use only for the LocalSystem manager job: its explicitly tracked
+    /// cross-session agents need to break away, while shell/module jobs must not.
+    pub fn assign_allow_breakaway(process: Handle) -> io::Result<Self> {
+        Self::assign_with_flags(process, 0x0000_2000 | 0x0000_0800)
+    }
+
+    /// Test-only job membership for the Windows cross-session smoke. It omits
+    /// KILL_ON_JOB_CLOSE so closing the test handle cannot terminate the caller.
+    pub fn assign_smoke_breakaway(process: Handle) -> io::Result<Self> {
+        Self::assign_with_flags(process, 0x0000_0800)
+    }
+
+    fn assign_with_flags(process: Handle, flags: u32) -> io::Result<Self> {
         let handle = unsafe { CreateJobObjectW(ptr::null_mut(), ptr::null()) };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
         let job = Self(handle);
         let mut limits: ExtendedLimits = unsafe { std::mem::zeroed() };
-        limits.basic.flags = 0x0000_2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        limits.basic.flags = flags;
         if unsafe {
             SetInformationJobObject(
                 handle,

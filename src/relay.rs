@@ -4,15 +4,16 @@ use axum::{
     Router,
     body::{Body, Bytes},
     extract::{
-        DefaultBodyLimit, OriginalUri, Path, Query, State, WebSocketUpgrade,
+        ConnectInfo, DefaultBodyLimit, OriginalUri, Path, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
-    http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
+    http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{any, get},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use futures_util::{SinkExt, StreamExt, stream};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -137,6 +138,11 @@ struct Inner {
 struct Relay {
     inner: Mutex<Inner>,
     state_path: PathBuf,
+    admin_root: PathBuf,
+    admin_hash: Mutex<Option<String>>,
+    admin_sessions: Mutex<HashMap<String, Instant>>,
+    admin_attempts: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    admin_crypto: Arc<Semaphore>,
     /// Optional shared secret for agent registration.  It is deliberately
     /// kept out of the persisted relay state and never echoed in responses.
     token: Option<String>,
@@ -185,15 +191,27 @@ fn response_body(rx: ByteRx, guard: PendingGuard, error: Arc<Mutex<Option<String
     ))
 }
 
-fn text_field<'a>(v: &'a Value, k: &str) -> &'a str {
+fn text_field<'a>(v: &'a Value, k: &'a str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
+fn bounded_text(value: &Value, key: &str, limit: usize) -> String {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .chars()
+        .take(limit)
+        .collect()
+}
 fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
+    (1..=128).contains(&id.len())
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn valid_client_id(id: &str) -> bool {
+    (8..=128).contains(&id.len()) && valid_id(id)
 }
 #[allow(dead_code)]
 fn configured_token() -> Option<String> {
@@ -282,7 +300,21 @@ fn same_origin(headers: &HeaderMap) -> bool {
 fn state_router(state: Shared) -> Router {
     Router::new()
         .route("/", get(home))
+        .route("/settings", get(settings_page))
+        .route("/static/{*path}", get(relay_static))
         .route("/api/clients", get(clients))
+        .route(
+            "/api/admin/settings",
+            get(admin_settings).put(save_admin_settings),
+        )
+        .route(
+            "/api/admin/login",
+            axum::routing::post(admin_login).layer(DefaultBodyLimit::max(8 * 1024)),
+        )
+        .route(
+            "/api/admin/logout",
+            axum::routing::post(admin_logout).layer(DefaultBodyLimit::max(1024)),
+        )
         .route("/winmng/ws", get(control_upgrade))
         .route("/winmng/{client_id}/web", any(proxy_http))
         .route("/winmng/{client_id}/web/", any(proxy_http))
@@ -316,6 +348,22 @@ pub async fn serve_with_token_tls(
     token: Option<String>,
     tls: Option<Arc<tokio_rustls::rustls::ServerConfig>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let admin_root = state_path
+        .parent()
+        .unwrap_or_else(|| FsPath::new("."))
+        .to_path_buf();
+    serve_with_token_tls_and_root(host, port, state_path, admin_root, token, tls).await
+}
+
+pub async fn serve_with_token_tls_and_root(
+    host: &str,
+    port: u16,
+    state_path: PathBuf,
+    admin_root: PathBuf,
+    token: Option<String>,
+    tls: Option<Arc<tokio_rustls::rustls::ServerConfig>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let admin_hash = read_admin_hash(&admin_root)?;
     let records = match tokio::fs::read(&state_path).await {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
             .ok()
@@ -331,6 +379,11 @@ pub async fn serve_with_token_tls(
             ..Default::default()
         }),
         state_path,
+        admin_root,
+        admin_hash: Mutex::new(admin_hash),
+        admin_sessions: Mutex::new(HashMap::new()),
+        admin_attempts: Mutex::new(HashMap::new()),
+        admin_crypto: Arc::new(Semaphore::new(1)),
         token,
     });
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
@@ -458,18 +511,25 @@ async fn control(socket: WebSocket, state: Shared) {
             }
             let requested = text_field(&data, "id");
             let id = if requested.is_empty() {
-                crate::random_id()
+                crate::client_id()
             } else {
                 requested.to_owned()
             };
-            if !valid_id(&id) {
+            if !valid_client_id(&id) {
                 break;
             }
-            let admitted = {
+            let (admitted, collision) = {
                 let mut inner = state.inner.lock().unwrap();
-                if inner.live.len() >= MAX_CLIENTS && !inner.live.contains_key(&id) {
-                    false
+                let occupied = inner
+                    .live
+                    .get(&id)
+                    .is_some_and(|live| live.last_seen.elapsed() < IDLE);
+                if occupied {
+                    (false, true)
+                } else if inner.live.len() >= MAX_CLIENTS && !inner.live.contains_key(&id) {
+                    (false, false)
                 } else {
+                    inner.live.remove(&id);
                     inner.live.insert(
                         id.clone(),
                         Live {
@@ -488,10 +548,27 @@ async fn control(socket: WebSocket, state: Shared) {
                     record["last_seen"] = json!(crate::now() as u64);
                     record["online"] = json!(true);
                     let addr = text_field(&data, "addr");
-                    record["meta"] = json!({"port":data["port"].as_u64().filter(|p|(1..=65535).contains(p)).unwrap_or(80),"addr":if addr.len()<=512{addr}else{""}});
-                    true
+                    record["meta"] = json!({
+                        "port":data["port"].as_u64().filter(|p|(1..=65535).contains(p)).unwrap_or(80),
+                        "addr":if addr.len()<=512{addr}else{""},
+                        "hostname":bounded_text(&data,"hostname",255),
+                        "os":bounded_text(&data,"os",255),
+                        "os_version":bounded_text(&data,"os_version",255),
+                        "arch":bounded_text(&data,"arch",64),
+                        "cpu":bounded_text(&data,"cpu",255),
+                        "cpu_cores":data["cpu_cores"].as_u64().filter(|v| *v <= 4096),
+                        "ram_gb":data["ram_gb"].as_f64().filter(|v| v.is_finite() && (0.0..=1_048_576.0).contains(v)),
+                        "version":bounded_text(&data,"version",64)
+                    });
+                    (true, false)
                 }
             };
+            if collision {
+                let _ = tx
+                    .send(json!({"type":"hello_error","error":"Client ID is already online"}))
+                    .await;
+                break;
+            }
             if !admitted {
                 break;
             }
@@ -1156,41 +1233,222 @@ fn rewrite_prefix(source: &str, needle: &str, replacement: &str) -> String {
 }
 const URL_BOOTSTRAP: &str = r#"<script>(function(){'use strict';const base='/winmng/__CLIENT__/web',wsp='/winmng/__CLIENT__/wsp';function route(value,ws){if(typeof value!=='string')return value;try{const u=new URL(value,location.href);if(u.host!==location.host||u.pathname.startsWith('/winmng/'))return value;return(ws?wsp:base)+u.pathname+u.search+u.hash;}catch(_){}return value;}const fetch0=window.fetch;window.fetch=function(input,init){if(typeof input==='string'||input instanceof URL)input=route(String(input),false);else if(input instanceof Request)input=new Request(new URL(route(input.url,false),location.href),input);return fetch0.call(this,input,init);};const open0=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(method,url,...rest){return open0.call(this,method,route(String(url),false),...rest);};const WS=window.WebSocket;window.WebSocket=new Proxy(WS,{construct(target,args){let value=String(args[0]);try{const u=new URL(value,location.href);if(u.host===location.host&&!u.pathname.startsWith('/winmng/')){u.pathname=wsp+u.pathname;value=u.href;}}catch(_){}args[0]=value;return Reflect.construct(target,args);}});document.addEventListener('click',function(event){const a=event.target.closest&&event.target.closest('a[href]');if(a)a.setAttribute('href',route(a.getAttribute('href'),false));},true);})();</script>"#;
 
-async fn home(
-    State(state): State<Shared>,
-    Query(query): Query<HashMap<String, String>>,
-) -> Html<String> {
-    let q = query
-        .get("q")
-        .map(|s| s.trim().to_ascii_lowercase())
-        .unwrap_or_default();
-    let mut rows = {
-        let inner = state.inner.lock().unwrap();
-        inner
-            .records
-            .iter()
-            .filter(|(id, _)| {
-                valid_id(id) && (q.is_empty() || id.to_ascii_lowercase().contains(&q))
-            })
-            .map(|(id, record)| {
-                (
-                    id.clone(),
-                    inner
-                        .live
-                        .get(id)
-                        .is_some_and(|l| l.last_seen.elapsed() < IDLE),
-                    record["last_seen"].as_u64().unwrap_or(0),
-                    record["meta"]["port"].as_u64().unwrap_or(80),
-                )
-            })
-            .collect::<Vec<_>>()
+async fn home() -> Html<&'static str> {
+    Html(HOME_HTML)
+}
+
+async fn settings_page() -> Html<&'static str> {
+    Html(SETTINGS_HTML)
+}
+
+async fn relay_static(Path(path): Path<String>) -> Response {
+    let Some((content_type, bytes)) = crate::assets::static_asset(&path) else {
+        return StatusCode::NOT_FOUND.into_response();
     };
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    let env = minijinja::Environment::new();
-    Html(
-        env.render_str(HOME_HTML, minijinja::context! {q=>q,rows=>rows})
-            .unwrap_or_else(|e| format!("Template error: {e}")),
+    let mut response = bytes.into_response();
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdminLogin {
+    password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RelaySettingsPatch {
+    http: crate::config::HttpConfig,
+}
+
+fn read_admin_hash(root: &FsPath) -> io::Result<Option<String>> {
+    let path = root.join("pass.hash");
+    match std::fs::read_to_string(path) {
+        Ok(value) => {
+            let hash = value.trim().to_owned();
+            if !hash.starts_with("scrypt:") && !hash.starts_with("pbkdf2:sha256:") {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Unsupported admin password hash format",
+                ));
+            }
+            Ok(Some(hash))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn admin_cookie(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(header::COOKIE)?
+        .to_str()
+        .ok()?
+        .split(';')
+        .map(str::trim)
+        .find_map(|part| part.strip_prefix("svtwinmng_admin="))
+}
+
+fn admin_authorized(state: &Relay, headers: &HeaderMap) -> bool {
+    let Some(token) = admin_cookie(headers) else {
+        return false;
+    };
+    let Ok(mut sessions) = state.admin_sessions.lock() else {
+        return false;
+    };
+    match sessions.get(token) {
+        Some(created) if created.elapsed() < Duration::from_secs(4 * 60 * 60) => true,
+        _ => {
+            sessions.remove(token);
+            false
+        }
+    }
+}
+
+fn unauthorized() -> Response {
+    (
+        StatusCode::UNAUTHORIZED,
+        axum::Json(json!({"error":"Admin password required"})),
     )
+        .into_response()
+}
+
+async fn admin_login(
+    State(state): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    axum::Json(form): axum::Json<AdminLogin>,
+) -> Response {
+    if !same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if form.password.len() > 4096 {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    {
+        let mut attempts = state.admin_attempts.lock().unwrap();
+        let now = Instant::now();
+        attempts.retain(|_, (at, _)| now.duration_since(*at) < Duration::from_secs(60));
+        let attempt = attempts.entry(peer.ip()).or_insert((now, 0));
+        attempt.1 += 1;
+        if attempt.1 > 10 {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
+    }
+    let hash = state.admin_hash.lock().unwrap().clone();
+    let Some(hash) = hash else {
+        return unauthorized();
+    };
+    let Ok(permit) = state.admin_crypto.clone().try_acquire_owned() else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
+    let password = form.password;
+    let valid = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::auth::verify(&hash, &password)
+    })
+    .await
+    .unwrap_or(false);
+    if !valid {
+        return unauthorized();
+    }
+    state.admin_attempts.lock().unwrap().remove(&peer.ip());
+    let token = crate::random_id();
+    {
+        let mut sessions = state.admin_sessions.lock().unwrap();
+        sessions.retain(|_, created| created.elapsed() < Duration::from_secs(4 * 60 * 60));
+        if sessions.len() >= 1024
+            && let Some(oldest) = sessions
+                .iter()
+                .min_by_key(|(_, created)| *created)
+                .map(|(key, _)| key.clone())
+        {
+            sessions.remove(&oldest);
+        }
+        sessions.insert(token.clone(), Instant::now());
+    }
+    let mut response = axum::Json(json!({"status":"ok"})).into_response();
+    let secure = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|origin| origin.starts_with("https://"));
+    let cookie = format!(
+        "svtwinmng_admin={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400{}",
+        if secure { "; Secure" } else { "" }
+    );
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
+async fn admin_logout(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    if !same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if let Some(token) = admin_cookie(&headers) {
+        state.admin_sessions.lock().unwrap().remove(token);
+    }
+    let secure = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|origin| origin.starts_with("https://"));
+    let mut response = axum::Json(json!({"status":"ok"})).into_response();
+    let cookie = format!(
+        "svtwinmng_admin=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}",
+        if secure { "; Secure" } else { "" }
+    );
+    if let Ok(value) = HeaderValue::from_str(&cookie) {
+        response.headers_mut().insert(header::SET_COOKIE, value);
+    }
+    response
+}
+
+async fn admin_settings(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    if !admin_authorized(&state, &headers) {
+        return unauthorized();
+    }
+    let root = state.admin_root.clone();
+    match tokio::task::spawn_blocking(move || crate::config::load(&root)).await {
+        Ok(Ok(config)) => axum::Json(json!({"http":config.http})).into_response(),
+        Ok(Err(error)) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    }
+}
+
+async fn save_admin_settings(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    axum::Json(patch): axum::Json<RelaySettingsPatch>,
+) -> Response {
+    if !same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !admin_authorized(&state, &headers) {
+        return unauthorized();
+    }
+    if let Err(error) = patch.http.validate() {
+        return (StatusCode::BAD_REQUEST, error.to_string()).into_response();
+    }
+    let root = state.admin_root.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::transport::load_tls(&root, &patch.http)?;
+        crate::config::update(&root, |config| {
+            config.http = patch.http;
+            Ok(())
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(config)) => {
+            axum::Json(json!({"http":config.http,"restart_required":true})).into_response()
+        }
+        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    }
 }
 
 async fn clients(
@@ -1199,21 +1457,46 @@ async fn clients(
 ) -> axum::Json<Value> {
     let q = query
         .get("q")
-        .map(|q| q.trim().to_ascii_lowercase())
+        .map(|q| {
+            q.trim()
+                .chars()
+                .take(128)
+                .collect::<String>()
+                .to_lowercase()
+        })
         .unwrap_or_default();
     let mut clients = {
         let inner = state.inner.lock().unwrap();
         inner
             .records
             .iter()
-            .filter(|(id, _)| {
-                valid_id(id) && (q.is_empty() || id.to_ascii_lowercase().contains(&q))
+            .filter(|(id, record)| {
+                valid_id(id)
+                    && (q.is_empty()
+                        || [
+                            id.as_str(),
+                            record["meta"]["hostname"].as_str().unwrap_or(""),
+                            record["meta"]["os"].as_str().unwrap_or(""),
+                            record["meta"]["addr"].as_str().unwrap_or(""),
+                            record["meta"]["cpu"].as_str().unwrap_or(""),
+                        ]
+                        .iter()
+                        .any(|field| field.to_lowercase().contains(&q)))
             })
             .map(|(id, record)| {
                 json!({
                     "id":id,
                     "online":inner.live.get(id).is_some_and(|live| live.last_seen.elapsed() < IDLE),
                     "last_seen":record["last_seen"].as_u64().unwrap_or(0),
+                    "hostname":record["meta"]["hostname"],
+                    "os":record["meta"]["os"],
+                    "os_version":record["meta"]["os_version"],
+                    "arch":record["meta"]["arch"],
+                    "addr":record["meta"]["addr"],
+                    "cpu":record["meta"]["cpu"],
+                    "cpu_cores":record["meta"]["cpu_cores"],
+                    "ram_gb":record["meta"]["ram_gb"],
+                    "version":record["meta"]["version"],
                     "connect_url":format!("/winmng/{id}/web/")
                 })
             })
@@ -1223,11 +1506,9 @@ async fn clients(
     axum::Json(json!({"clients":clients}))
 }
 
-const HOME_HTML: &str = r#"<html><head><meta charset="utf-8"><title>svtwinmng</title>
-<style>body{font-family:system-ui,Segoe UI,Arial,sans-serif;background:#0f0f0f;color:#eee;margin:20px;}input,button{padding:8px 10px;border-radius:8px;border:1px solid #333;background:#1a1a1a;color:#eee;}a{color:#7aa2ff;text-decoration:none;}table{width:100%;border-collapse:collapse;margin-top:12px;}th,td{padding:10px;border-bottom:1px solid #222;font-size:14px;}.on{color:#28a745;font-weight:700;}.off{color:#888;font-weight:700;}.mono{font-family:ui-monospace,Consolas,monospace;font-size:13px;}</style></head><body>
-<h2>svtwinmng</h2><p>Connected machines use an outbound tunnel. Choose Connect to open a machine's manager and Remote desktop.</p><form method="get" action="/" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><input name="q" placeholder="Search id (partial ok)..." value="{{q|escape}}" style="min-width:280px;"><button type="submit">Search</button><a href="/">Clear</a></form>
-<table><thead><tr><th>ID</th><th>Status</th><th>Last seen</th><th>Open</th></tr></thead><tbody id="relay-clients">{% for cid,online,last_seen,port in rows %}<tr><td class="mono">{{cid|escape}}</td><td>{% if online %}<span class="on">ONLINE</span>{% else %}<span class="off">OFFLINE</span>{% endif %}</td><td class="mono">{{last_seen}}</td><td>{% if online %}<a href="/winmng/{{cid}}/web/">Connect</a>{% else %}<span class="off">Offline</span>{% endif %}</td></tr>{% endfor %}</tbody></table>
-<p id="relay-status" role="status"></p><script>(function(){'use strict';let timer,controller,closed=false;async function refresh(){if(closed)return;if(document.hidden){timer=setTimeout(refresh,5000);return;}controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),8000);try{const response=await fetch('/api/clients'+location.search,{signal:controller.signal,cache:'no-store'});if(!response.ok)throw new Error('Relay unavailable');const data=await response.json();const rows=document.createDocumentFragment();for(const item of data.clients){const row=document.createElement('tr');for(const value of [item.id,item.online?'ONLINE':'OFFLINE',String(item.last_seen)]){const cell=document.createElement('td');cell.textContent=value;row.appendChild(cell);}row.children[0].className='mono';row.children[1].className=item.online?'on':'off';row.children[2].className='mono';const action=document.createElement('td');if(item.online){const link=document.createElement('a');link.href=item.connect_url;link.textContent='Connect';action.appendChild(link);}else{action.textContent='Offline';action.className='off';}row.appendChild(action);rows.appendChild(row);}document.getElementById('relay-clients').replaceChildren(rows);document.getElementById('relay-status').textContent='';}catch(error){if(!closed)document.getElementById('relay-status').textContent='Connection interrupted. Retrying…';}finally{clearTimeout(timeout);controller=null;if(!closed)timer=setTimeout(refresh,5000);}}timer=setTimeout(refresh,3000);addEventListener('pagehide',()=>{closed=true;clearTimeout(timer);controller?.abort();});})();</script></body></html>"#;
+const HOME_HTML: &str = crate::assets::RELAY_HOME;
+
+const SETTINGS_HTML: &str = crate::assets::RELAY_SETTINGS;
 
 // Outbound manager connection -------------------------------------------------
 fn control_url(server: &str) -> String {
@@ -1294,16 +1575,17 @@ pub async fn start_client_with_token(
 ) {
     let local_addr = local_endpoint(local_addr);
     let path = root.join("winmng_client_id.txt");
-    let id = tokio::fs::read_to_string(&path)
-        .await
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| valid_id(s))
-        .unwrap_or_else(crate::random_id);
-    if let Err(e) = tokio::fs::write(path, &id).await {
-        eprintln!("[Forward] cannot persist client id: {e}");
-        return;
-    }
+    let id = match tokio::fs::read_to_string(&path).await {
+        Ok(value) if valid_id(value.trim()) => value.trim().to_owned(),
+        _ => {
+            let id = crate::client_id();
+            if let Err(error) = tokio::fs::write(path, &id).await {
+                eprintln!("[Forward] cannot persist client id: {error}");
+                return;
+            }
+            id
+        }
+    };
     let http = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -1399,7 +1681,26 @@ async fn client_connection_with_token(
         let _ = sink.close().await;
     });
     let _writer_guard = AbortOnDrop(writer.abort_handle());
-    let mut hello = json!({"type":"hello","id":id,"port":local_addr.port(),"addr":local_addr.ip().to_string(),"stream":true,"binary_ws":true,"ws_flow_control":true});
+    let mut host = sysinfo::System::new();
+    host.refresh_memory();
+    host.refresh_cpu_list(sysinfo::CpuRefreshKind::nothing());
+    let cpu = host
+        .cpus()
+        .first()
+        .map(|cpu| cpu.brand().trim().to_owned())
+        .unwrap_or_default();
+    let mut hello = json!({
+        "type":"hello","id":id,"port":local_addr.port(),"addr":local_addr.ip().to_string(),
+        "hostname":sysinfo::System::host_name().unwrap_or_default(),
+        "os":sysinfo::System::name().unwrap_or_default(),
+        "os_version":sysinfo::System::os_version().unwrap_or_default(),
+        "arch":std::env::consts::ARCH,
+        "cpu":cpu,
+        "cpu_cores":std::thread::available_parallelism().map(usize::from).unwrap_or(1),
+        "ram_gb":host.total_memory() as f64 / 1_073_741_824.0,
+        "version":env!("CARGO_PKG_VERSION"),
+        "stream":true,"binary_ws":true,"ws_flow_control":true
+    });
     if let Some(token) = relay_token {
         hello["token"] = Value::String(token);
     }
@@ -1446,6 +1747,9 @@ async fn client_connection_with_token(
                         binary_ws=data["binary_ws"].as_bool().unwrap_or(false);
                         ws_flow_control=data["ws_flow_control"].as_bool().unwrap_or(false);
                         heartbeat_ack=data["heartbeat_ack"].as_bool().unwrap_or(false);
+                    },
+                    "hello_error"=>{
+                        return Err(text_field(&data,"error").to_owned());
                     },
                     "http_request"=>{
                         let key=text_field(&data,"req_id").to_owned();
@@ -1841,6 +2145,11 @@ mod tests {
         let state = Arc::new(Relay {
             inner: Mutex::new(Inner::default()),
             state_path: PathBuf::new(),
+            admin_root: PathBuf::new(),
+            admin_hash: Mutex::new(None),
+            admin_sessions: Mutex::new(HashMap::new()),
+            admin_attempts: Mutex::new(HashMap::new()),
+            admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
         });
         {
@@ -1881,6 +2190,11 @@ mod tests {
         let state = Arc::new(Relay {
             inner: Mutex::new(Inner::default()),
             state_path: PathBuf::new(),
+            admin_root: PathBuf::new(),
+            admin_hash: Mutex::new(None),
+            admin_sessions: Mutex::new(HashMap::new()),
+            admin_attempts: Mutex::new(HashMap::new()),
+            admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
         });
         let (wire, _) = Wire::channel(1);
@@ -1975,7 +2289,11 @@ mod tests {
     }
     #[test]
     fn rejects_ids_that_could_escape_html_or_routes() {
-        assert!(valid_id("e9cee752aea14c3dbc990b196d012049"));
+        assert!(valid_client_id("Ab3dE5xZ"));
+        assert!(valid_client_id("e9cee752aea14c3dbc990b196d012049"));
+        assert!(!valid_client_id("short7"));
+        assert!(!valid_client_id("test"));
+        assert!(valid_id("test"));
         assert!(!valid_id("../../x"));
         assert!(!valid_id("<script>"));
         assert!(!valid_id(""));
@@ -2071,7 +2389,13 @@ mod tests {
         });
         let control = format!("ws://127.0.0.1:{relay_port}/winmng/ws");
         let outbound = tokio::spawn(async move {
-            client_connection(&control, "testclient", local_addr, reqwest::Client::new()).await
+            client_connection(
+                &control,
+                "testclient123",
+                local_addr,
+                reqwest::Client::new(),
+            )
+            .await
         });
         let head = tokio::time::timeout(Duration::from_secs(3), head_rx)
             .await
@@ -2169,6 +2493,11 @@ mod tests {
         let state = Arc::new(Relay {
             inner: Mutex::new(Inner::default()),
             state_path: std::env::temp_dir().join(format!("relay-{}.json", crate::random_id())),
+            admin_root: PathBuf::new(),
+            admin_hash: Mutex::new(None),
+            admin_sessions: Mutex::new(HashMap::new()),
+            admin_attempts: Mutex::new(HashMap::new()),
+            admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
         });
         let relay = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -2186,11 +2515,17 @@ mod tests {
         let control_url = format!("ws://127.0.0.1:{relay_port}/winmng/ws");
         let outbound_http = client.clone();
         let outbound = tokio::spawn(async move {
-            client_connection(&control_url, "testclient", local_addr, outbound_http).await
+            client_connection(&control_url, "testclient123", local_addr, outbound_http).await
         });
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if state.inner.lock().unwrap().live.contains_key("testclient") {
+                if state
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .live
+                    .contains_key("testclient123")
+                {
                     break;
                 }
                 tokio::task::yield_now().await;
@@ -2198,7 +2533,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let base = format!("http://127.0.0.1:{relay_port}/winmng/testclient/web");
+        let base = format!("http://127.0.0.1:{relay_port}/winmng/testclient123/web");
         let login = client
             .post(format!("{base}/login"))
             .header("origin", format!("http://127.0.0.1:{relay_port}"))
@@ -2206,14 +2541,17 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(login.status(), StatusCode::SEE_OTHER);
-        assert_eq!(login.headers()["location"], "/winmng/testclient/web/shell");
+        assert_eq!(
+            login.headers()["location"],
+            "/winmng/testclient123/web/shell"
+        );
         assert_eq!(login.headers().get_all("set-cookie").iter().count(), 2);
         assert!(
             login
                 .headers()
                 .get_all("set-cookie")
                 .iter()
-                .all(|v| v.to_str().unwrap().contains("Path=/winmng/testclient/"))
+                .all(|v| v.to_str().unwrap().contains("Path=/winmng/testclient123/"))
         );
         let denied = client
             .post(format!("{base}/login"))
@@ -2270,7 +2608,7 @@ mod tests {
         assert!(total > V1_LIMIT);
         for endpoint in ["shell?sid=test", "modules/qemu?id=qemu%2Etest"] {
             let mut request =
-                format!("ws://127.0.0.1:{relay_port}/winmng/testclient/wsp/ws/{endpoint}")
+                format!("ws://127.0.0.1:{relay_port}/winmng/testclient123/wsp/ws/{endpoint}")
                     .into_client_request()
                     .unwrap();
             request
@@ -2321,7 +2659,13 @@ mod tests {
         let _ = outbound.await;
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if !state.inner.lock().unwrap().live.contains_key("testclient") {
+                if !state
+                    .inner
+                    .lock()
+                    .unwrap()
+                    .live
+                    .contains_key("testclient123")
+                {
                     break;
                 }
                 tokio::task::yield_now().await;

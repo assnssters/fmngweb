@@ -44,7 +44,7 @@ async function main() {
         await fs.writeFile(path.join(data, 'config.json'), JSON.stringify(custom));
         await run(['--reset-id']);
         assert.deepEqual(JSON.parse(await fs.readFile(path.join(data, 'config.json'), 'utf8')), custom);
-        assert.ok((await fs.readFile(path.join(data, 'winmng_client_id.txt'), 'utf8')).trim().length >= 32);
+        assert.match((await fs.readFile(path.join(data, 'winmng_client_id.txt'), 'utf8')).trim(), /^[A-Za-z0-9_-]{8}$/);
         server = spawn(executable, [], { cwd: bin, env, stdio: 'pipe' });
         server.stdout.on('data', bytes => { output += bytes; });
         server.stderr.on('data', bytes => { output += bytes; });

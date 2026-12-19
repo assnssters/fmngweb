@@ -129,6 +129,18 @@ pub async fn smoke_session_agent(
         report(report_path, &message);
         return Err(message);
     }
+    let _smoke_job = crate::common::windows_job::Job::assign_smoke_breakaway(unsafe {
+        windows_sys::Win32::System::Threading::GetCurrentProcess()
+    })
+    .map_err(|error| {
+        let message = format!("Could not enroll smoke manager in breakaway job: {error}");
+        report(report_path, &message);
+        message
+    })?;
+    report(
+        report_path,
+        "Smoke manager enrolled in a breakaway-enabled Windows job",
+    );
     for line in native::session_launch_diagnostics(session_id) {
         report(report_path, &line);
     }
@@ -790,7 +802,7 @@ mod native {
         }
         let child = OwnedHandle(process.process);
         let _thread = OwnedHandle(process.thread);
-        let job = match crate::common::windows_job::Job::assign(child.0) {
+        let job = match crate::common::windows_job::Job::assign_allow_breakaway(child.0) {
             Ok(job) => job,
             Err(error) => {
                 // Closing a process handle alone never stops its process. Do

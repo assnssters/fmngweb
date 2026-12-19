@@ -4,6 +4,10 @@
 //! files. `--root` selects writable data, while these source files remain the
 //! canonical editable client assets and are included again on the next build.
 
+/// Relay web pages are standalone embedded HTML so the relay has no runtime asset dependency.
+pub const RELAY_HOME: &str = include_str!("ui/relay_home.html");
+pub const RELAY_SETTINGS: &str = include_str!("ui/relay_settings.html");
+
 /// The templates used by the manager's MiniJinja environment.
 pub const TEMPLATES: &[(&str, &str)] = &[
     ("document.html", include_str!("ui/document.html")),
@@ -53,6 +57,43 @@ pub fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/css; charset=utf-8",
             include_bytes!("../static/vendor/fontawesome.min.css") as &'static [u8],
         )),
+        "vendor/licenses/tabler-LICENSE.md" => Some((
+            "text/markdown; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/tabler-LICENSE.md") as &'static [u8],
+        )),
+        "vendor/licenses/ace-LICENSE.txt" => Some((
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/ace-LICENSE.txt") as &'static [u8],
+        )),
+        "vendor/licenses/fontawesome-LICENSE.txt" => Some((
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/fontawesome-LICENSE.txt") as &'static [u8],
+        )),
+        "vendor/licenses/chartjs-LICENSE.md" => Some((
+            "text/markdown; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/chartjs-LICENSE.md") as &'static [u8],
+        )),
+        "vendor/licenses/xterm-LICENSE.txt" => Some((
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/xterm-LICENSE.txt") as &'static [u8],
+        )),
+        "vendor/licenses/xterm-addon-fit-LICENSE.txt" => Some((
+            "text/plain; charset=utf-8",
+            include_bytes!("../static/vendor/licenses/xterm-addon-fit-LICENSE.txt")
+                as &'static [u8],
+        )),
+        "vendor/UPSTREAM_SHA256.json" => Some((
+            "application/json; charset=utf-8",
+            include_bytes!("../static/vendor/UPSTREAM_SHA256.json") as &'static [u8],
+        )),
+        "vendor/README.md" => Some((
+            "text/markdown; charset=utf-8",
+            include_bytes!("../static/vendor/README.md") as &'static [u8],
+        )),
+        "vendor/tabler.min.css" => Some((
+            "text/css; charset=utf-8",
+            include_bytes!("../static/vendor/tabler.min.css") as &'static [u8],
+        )),
         "vendor/xterm.min.css" => Some((
             "text/css; charset=utf-8",
             include_bytes!("../static/vendor/xterm.min.css") as &'static [u8],
@@ -84,23 +125,6 @@ pub fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "vendor/webfonts/fa-v4compatibility.woff2" => Some((
             "font/woff2",
             include_bytes!("../static/vendor/webfonts/fa-v4compatibility.woff2") as &'static [u8],
-        )),
-        "vendor/licenses/fontawesome-LICENSE.txt" => Some((
-            "text/plain; charset=utf-8",
-            include_bytes!("../static/vendor/licenses/fontawesome-LICENSE.txt") as &'static [u8],
-        )),
-        "vendor/licenses/chartjs-LICENSE.md" => Some((
-            "text/plain; charset=utf-8",
-            include_bytes!("../static/vendor/licenses/chartjs-LICENSE.md") as &'static [u8],
-        )),
-        "vendor/licenses/xterm-LICENSE.txt" => Some((
-            "text/plain; charset=utf-8",
-            include_bytes!("../static/vendor/licenses/xterm-LICENSE.txt") as &'static [u8],
-        )),
-        "vendor/licenses/xterm-addon-fit-LICENSE.txt" => Some((
-            "text/plain; charset=utf-8",
-            include_bytes!("../static/vendor/licenses/xterm-addon-fit-LICENSE.txt")
-                as &'static [u8],
         )),
         "vendor/ace/ace.js" => Some((
             "text/javascript; charset=utf-8",
@@ -177,10 +201,6 @@ pub fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
         "vendor/ace/mode-text.js" => Some((
             "text/javascript; charset=utf-8",
             include_bytes!("../static/vendor/ace/mode-text.js") as &'static [u8],
-        )),
-        "vendor/licenses/ace-LICENSE.txt" => Some((
-            "text/plain; charset=utf-8",
-            include_bytes!("../static/vendor/licenses/ace-LICENSE.txt") as &'static [u8],
         )),
         _ => crate::builtins::STATIC_ASSETS
             .iter()

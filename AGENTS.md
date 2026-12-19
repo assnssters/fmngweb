@@ -40,11 +40,13 @@
 - Yêu cầu mới nhất (2026-12-09): cài công cụ Rust, build và chạy cục bộ sau
   khi sửa. Yêu cầu này thay thế hạn chế không compile/test cục bộ trước đây;
   dùng dữ liệu tạm khi kiểm tra và không đổi dữ liệu thật.
-- Yêu cầu mới nhất (2026-12-11): sửa code hoặc client xong phải tự kiểm tra,
-  build release và chạy ngay bản vừa sửa, không chờ người dùng nhắc hoặc hỏi
-  xác nhận. Nếu server của lượt làm việc đang chạy bản cũ, khởi động lại bằng
-  binary mới với cùng thư mục dữ liệu tạm; xác nhận HTTP hoạt động rồi báo URL.
-  Chỉ coi công việc hoàn tất khi bản mới đã chạy thành công, không chỉ build.
+- Yêu cầu mới nhất (2026-12-19): trong quá trình phát triển app, tự kiểm tra,
+  build debug (`cargo build --locked`) và chạy ngay binary `target/debug/winmng`
+  với dữ liệu tạm; không cần build release. Chỉ build/chạy release khi người dùng
+  yêu cầu tạo bản phân phối hoặc chạy ngoài môi trường thật. Nếu server của lượt
+  làm việc đang chạy bản cũ, khởi động lại bằng binary mới và cùng thư mục dữ
+  liệu tạm; xác nhận HTTP hoạt động rồi báo URL. Chỉ coi công việc hoàn tất khi
+  bản mới đã chạy thành công, không chỉ build.
 
 ## Quy trình làm việc
 
@@ -55,7 +57,7 @@
    bản đã sửa. Chỉ báo các kiểm tra đã thực sự hoàn tất; phân biệt kết quả
    cục bộ với CI. Sửa HTML/CSS phải build lại binary mới áp dụng.
 4. Cập nhật `UPDATE.md` khi hoàn tất thay đổi có ý nghĩa: tính năng/lỗi, file/vùng liên quan, kiểm chứng và giới hạn còn lại. Không ghi thông tin bí mật hoặc giá trị token/mật khẩu.
-5. Khi được yêu cầu build, tạo và kiểm tra binary chạy được trước khi dọn `target/`. Nếu yêu cầu giữ binary gọn ở thư mục dự án, chép `target/release/winmng` ra `./winmng` rồi mới chạy `cargo clean`.
+5. Trong phát triển, kiểm tra/chạy `target/debug/winmng`; chỉ khi được yêu cầu bản phân phối hoặc chạy ngoài thật mới build release. Trước khi dọn `target/`, phải tạo và kiểm tra binary cần dùng. Nếu yêu cầu giữ binary gọn ở thư mục dự án, chép đúng binary debug/release được yêu cầu ra `./winmng` rồi mới chạy `cargo clean`.
 6. Chỉ dọn output/cache được sinh ra (`target/`, cache, build cũ). Không xoá HTML/client, `static/`, `modules/`, file dữ liệu, cấu hình người dùng hoặc file cần cho lúc chạy.
 7. Giữ `/winmng`, `/winmng.exe`, hash mật khẩu, ID client và trạng thái relay ngoài Git/artifact. Không xoá dữ liệu module do người dùng cài đặt khi loại bỏ example khỏi mã nguồn.
 
@@ -66,6 +68,14 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 node --test tests/*.test.cjs
+cargo build --locked
+node tests/browser_smoke.cjs ./target/debug/winmng
+node tests/standalone_smoke.cjs ./target/debug/winmng
+```
+
+Chỉ khi được yêu cầu tạo bản phân phối hoặc chạy ngoài môi trường thật:
+
+```sh
 cargo build --release --locked
 node tests/browser_smoke.cjs ./target/release/winmng
 node tests/standalone_smoke.cjs ./target/release/winmng

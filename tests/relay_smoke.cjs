@@ -102,6 +102,7 @@ async function main() {
     const state = path.join(temporary, 'relay-state.json');
     const token = crypto.randomBytes(24).toString('hex');
     const roots = [path.join(temporary, 'first'), path.join(temporary, 'second')];
+    const relayRoot = path.join(temporary, 'relay');
     const tlsManager = process.env.RELAY_SMOKE_TLS_MANAGER === '1';
     const tlsRelay = process.env.RELAY_SMOKE_TLS_RELAY === '1';
     let relayCA;
@@ -148,6 +149,7 @@ async function main() {
     try {
         await setup(roots[0], 'relay-first-password');
         await setup(roots[1], 'relay-second-password');
+        await setup(relayRoot, 'relay-admin-password');
         let relayArgs = [];
         if (tlsRelay) {
             const { cert, key } = await certificate(path.join(temporary, 'relay'));
@@ -155,7 +157,7 @@ async function main() {
             env.WINMNG_RELAY_CA_CERT = cert;
             relayArgs = ['--protocol', 'https', '--tls-cert', cert, '--tls-key', key];
         }
-        relay = start(['--root', path.join(temporary, 'relay'), '--relay', '--host', '127.0.0.1', '--port', '0', '--state-file', state, ...relayArgs]);
+        relay = start(['--root', relayRoot, '--relay', '--host', '127.0.0.1', '--port', '0', '--state-file', state, ...relayArgs]);
         const base = await until(() => relay.output.match(/listening on (https?:\/\/[^\s]+)/)?.[1], 'relay listen');
         const relayPort = new URL(base).port;
         first = start(['--root', roots[0], '--outbound-only', '--server', base]);
@@ -169,9 +171,47 @@ async function main() {
         await until(async () => (await list()).filter(client => client.online).length === 2, 'two outbound managers online');
         const id = (await fs.readFile(path.join(roots[0], 'winmng_client_id.txt'), 'utf8')).trim();
         const otherId = (await fs.readFile(path.join(roots[1], 'winmng_client_id.txt'), 'utf8')).trim();
+        assert.match(id, /^[A-Za-z0-9_-]{8}$/, 'new relay client ID is exactly 8 route-safe characters');
+        assert.match(otherId, /^[A-Za-z0-9_-]{8}$/);
+        assert.notEqual(id, otherId, 'independent clients receive different IDs');
+        const clients = await list();
+        const firstClient = clients.find(client => client.id === id);
+        assert.ok(firstClient?.hostname, 'relay exposes hostname metadata');
+        assert.ok(Number.isInteger(firstClient?.cpu_cores) && firstClient.cpu_cores > 0, 'relay stores CPU core metadata');
+        assert.ok(Number.isFinite(firstClient?.ram_gb) && firstClient.ram_gb > 0, 'relay stores RAM metadata');
         assert.match(first.output, /outbound-only/);
         const home = await (await fetch(base)).text();
-        assert.ok(home.includes(`/winmng/${id}/web/`) && home.includes('Connect'));
+        assert.ok(home.includes('Server Relay') && home.includes('Máy đã đăng ký'));
+        assert.ok(home.includes('tabler.min.css'), 'relay uses locally embedded Tabler theme');
+        assert.equal((await fetch(base + '/static/vendor/tabler.min.css')).status, 200);
+        assert.ok(home.includes('item.connect_url') && home.includes('Vào máy'));
+        assert.equal(firstClient.connect_url, `/winmng/${id}/web/`, 'client API provides the relay route');
+        const settingsPage = await fetch(base + '/settings');
+        assert.equal(settingsPage.status, 200);
+        assert.match(await settingsPage.text(), /Xác thực quản trị/);
+        assert.equal((await fetch(base + '/api/admin/settings')).status, 401, 'relay settings require admin authentication');
+        const adminLogin = await fetch(base + '/api/admin/login', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', origin: base },
+            body: JSON.stringify({ password: 'relay-admin-password' })
+        });
+        assert.equal(adminLogin.status, 200, 'relay admin password authenticates');
+        const adminCookie = adminLogin.headers.get('set-cookie').split(';')[0];
+        assert.match(adminLogin.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
+        const adminSettings = await fetch(base + '/api/admin/settings', { headers: { cookie: adminCookie } });
+        assert.equal(adminSettings.status, 200);
+        assert.equal((await adminSettings.json()).http.protocol, 'http');
+        const savedSettings = await fetch(base + '/api/admin/settings', {
+            method: 'PUT',
+            headers: { cookie: adminCookie, origin: base, 'content-type': 'application/json' },
+            body: JSON.stringify({ http: { protocol: 'http', cert_path: null, key_path: null } })
+        });
+        assert.equal(savedSettings.status, 200, 'authenticated relay settings save');
+        assert.equal((await savedSettings.json()).restart_required, true);
+        assert.equal((await fetch(base + '/api/admin/settings', {
+            method: 'PUT', headers: { origin: 'https://other.example', 'content-type': 'application/json', cookie: adminCookie },
+            body: JSON.stringify({ http: { protocol: 'http', cert_path: null, key_path: null } })
+        })).status, 403, 'relay settings deny cross-origin mutations');
         assert.equal((await fetch(base + '/api/clients?q=' + id)).status, 200);
         assert.equal((await (await fetch(base + '/api/clients?q=' + id)).json()).clients.length, 1);
         const prefix = base + `/winmng/${id}/web`;
@@ -219,8 +259,13 @@ async function main() {
         first = start(['--root', roots[0], '--outbound-only', '--server', base]);
         await until(async () => (await list()).find(client => client.id === id)?.online, 'client reconnect preserves ID');
         assert.equal(await fs.readFile(path.join(roots[0], 'winmng_client_id.txt'), 'utf8'), beforeId);
+        await stop(first);
+        await fs.rm(path.join(roots[0], 'config.json'), { force: true });
+        first = start(['--root', roots[0], '--outbound-only', '--server', base]);
+        await until(async () => (await list()).find(client => client.id === id)?.online, 'client ID persists after config deletion');
+        assert.equal((await fs.readFile(path.join(roots[0], 'winmng_client_id.txt'), 'utf8')).trim(), id);
         await stop(relay);
-        relay = start(['--root', path.join(temporary, 'relay'), '--relay', '--host', '127.0.0.1', '--port', relayPort, '--state-file', state, ...relayArgs]);
+        relay = start(['--root', relayRoot, '--relay', '--host', '127.0.0.1', '--port', relayPort, '--state-file', state, ...relayArgs]);
         await until(async () => (await list()).filter(client => client.online).length === 2, 'both clients reconnect after relay restart', 30000);
         assert.ok(!(await fs.readFile(state, 'utf8')).includes(token), 'token excluded from relay state');
         assert.ok(children.every(child => !child.output.includes(token)), 'token excluded from output');

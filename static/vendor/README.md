@@ -11,6 +11,7 @@ The source versions match the URLs used by the client before vendoring:
 | xterm.js | 5.3.0 | jsDelivr, `xterm@5.3.0` | MIT; see `licenses/xterm-LICENSE.txt` |
 | xterm-addon-fit | 0.8.0 | jsDelivr, `xterm-addon-fit@0.8.0` | MIT; see `licenses/xterm-addon-fit-LICENSE.txt` |
 | Ace | 1.32.7 | cdnjs, `ace/1.32.7` | BSD; see `licenses/ace-LICENSE.txt` |
+| Tabler | 1.8.4 | jsDelivr, `@tabler/core@1.8.4` | MIT; see `licenses/tabler-LICENSE.md` |
 
 Font Awesome CSS uses local `webfonts/` paths and WOFF2 fonts. The original
 TTF fallbacks are omitted to keep the binary small. JavaScript source map URL

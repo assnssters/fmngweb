@@ -274,8 +274,11 @@ jobs:
             }
             $report = Get-Content -LiteralPath $result -Raw
             Write-Output $report
-            if ($report -notmatch 'HEALTH=204') {
-              throw "No cross-session agent passed its authenticated health check. Smoke report:`n$report"
+            if ($report -notmatch 'Smoke manager enrolled in a breakaway-enabled Windows job' -or
+                $report -notmatch 'caller is in a Windows job=True' -or
+                $report -notmatch 'CREATE_BREAKAWAY_FROM_JOB=true' -or
+                $report -notmatch 'HEALTH=204') {
+              throw "Cross-session smoke did not prove breakaway launch and authenticated health. Smoke report:`n$report"
             }
           } finally {
             Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue

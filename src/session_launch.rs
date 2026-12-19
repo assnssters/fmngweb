@@ -29,15 +29,16 @@ use windows_sys::Win32::{
             TH32CS_SNAPPROCESS,
         },
         Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock},
+        JobObjects::IsProcessInJob,
         RemoteDesktop::{
             ProcessIdToSessionId, WTS_SESSION_INFOW, WTSEnumerateSessionsW, WTSFreeMemory,
             WTSQueryUserToken,
         },
         Threading::{
-            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess,
-            GetCurrentProcessId, GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
-            PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
-            TerminateProcess, WaitForSingleObject,
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
+            CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess,
+            OpenProcess, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+            STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
         },
     },
 };
@@ -512,7 +513,14 @@ fn launch_with_token(
             None
         }
     };
-    let mut flags = if request.visible { 0 } else { CREATE_NO_WINDOW };
+    // The LocalSystem manager may live in WinMNG's kill-on-close job. Windows
+    // rejects cross-session CreateProcessAsUserW from that job unless the child
+    // explicitly breaks away and the owning job opted into BREAKAWAY_OK. Agent
+    // lifetime is tracked separately through its process handle.
+    let mut flags = CREATE_BREAKAWAY_FROM_JOB;
+    if !request.visible {
+        flags |= CREATE_NO_WINDOW;
+    }
     if environment.is_some() {
         flags |= CREATE_UNICODE_ENVIRONMENT;
     }
@@ -554,7 +562,9 @@ fn launch_with_token(
         };
         if launched == 0 {
             let error = last_error("CreateProcessAsUserW");
-            log.push(format!("{label}: {error}, desktop={desktop:?}"));
+            log.push(format!(
+                "{label}: {error}, desktop={desktop:?}, CREATE_BREAKAWAY_FROM_JOB=true"
+            ));
             last_failure = error;
             continue;
         }
@@ -592,7 +602,7 @@ fn launch_with_token(
         }
         let pid = process.dwProcessId;
         log.push(format!(
-            "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} desktop={desktop:?}"
+            "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} desktop={desktop:?} CREATE_BREAKAWAY_FROM_JOB=true"
         ));
         return Ok(LaunchOutcome {
             pid,
@@ -639,6 +649,12 @@ pub fn launch_in_session(
             ));
         } else {
             log.push(last_error("ProcessIdToSessionId(caller)"));
+        }
+        let mut in_job = 0;
+        if IsProcessInJob(GetCurrentProcess(), null_handle(), &mut in_job) != 0 {
+            log.push(format!("caller is in a Windows job={}", in_job != 0));
+        } else {
+            log.push(last_error("IsProcessInJob(caller)"));
         }
     }
     log.extend(enable_privileges(&[

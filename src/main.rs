@@ -83,6 +83,26 @@ pub fn random_id() -> String {
     getrandom::fill(&mut bytes).expect("operating system random number generator unavailable");
     hex(&bytes)
 }
+
+/// Generate a compact, route-safe persistent relay client ID (48 random bits).
+pub fn client_id() -> String {
+    const ALPHABET: &[u8; 64] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+    let mut bytes = [0u8; 6];
+    getrandom::fill(&mut bytes).expect("operating system random number generator unavailable");
+    let mut id = String::with_capacity(8);
+    for index in 0..8 {
+        let bit = index * 6;
+        let mut value = 0u8;
+        for offset in 0..6 {
+            let source_bit = bit + offset;
+            let set = (bytes[source_bit / 8] >> (7 - source_bit % 8)) & 1;
+            value = (value << 1) | set;
+        }
+        id.push(ALPHABET[value as usize] as char);
+    }
+    id
+}
+
 pub fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -600,10 +620,24 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .clone()
             .or_else(|| std::env::var("WINMNG_RELAY_TOKEN").ok());
         let tls = transport::load_tls(&root, &config.http)?;
-        return relay::serve_with_token_tls(&host, port, path, relay_token, tls).await;
+        if !root.join("pass.hash").try_exists()?
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+        {
+            auth::setup_password_interactive(&root)?;
+        }
+        return relay::serve_with_token_tls_and_root(
+            &host,
+            port,
+            path,
+            root.clone(),
+            relay_token,
+            tls,
+        )
+        .await;
     }
     if opts.reset_id {
-        let id = random_id();
+        let id = client_id();
         std::fs::write(root.join("winmng_client_id.txt"), &id)?;
         println!("Forward client ID reset: {id}");
         return Ok(());

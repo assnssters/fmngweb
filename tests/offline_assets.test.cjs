@@ -7,6 +7,7 @@ const { project, templates, sourcePath, sourceAvailable } = require('./source_pa
 
 const vendor = path.join(project, 'static', 'vendor');
 const embedded = fs.readFileSync(path.join(project, 'src', 'assets.rs'), 'utf8');
+const upstream = JSON.parse(fs.readFileSync(path.join(vendor, 'UPSTREAM_SHA256.json'), 'utf8'));
 
 function filesUnder(directory) {
     return fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
@@ -29,6 +30,19 @@ test('every browser dependency and license is embedded with no CDN needed by tem
         const html = fs.readFileSync(sourcePath(name), 'utf8');
         assert.doesNotMatch(html, /<(?:script|link)\b[^>]*(?:src|href)\s*=\s*["'](?:https?:)?\/\//i, `${name} must start without a CDN connection`);
     }
+});
+
+test('vendored Tabler theme has upstream attribution and integrity metadata', () => {
+    const cssPath = path.join(vendor, 'tabler.min.css');
+    const css = fs.readFileSync(cssPath, 'utf8');
+    const licensePath = path.join(vendor, 'licenses', 'tabler-LICENSE.md');
+    const license = fs.readFileSync(licensePath, 'utf8');
+    const relative = path.relative(vendor, cssPath).split(path.sep).join('/');
+    const hash = require('node:crypto').createHash('sha256').update(css).digest('hex');
+    assert.equal(upstream[relative].sha256, hash);
+    assert.match(upstream[relative].source, /tabler/);
+    assert.match(css.slice(0, 300), /Tabler v1\.8\.4/);
+    assert.match(license, /MIT License/i);
 });
 
 test('embedded icon font URLs resolve both locally and behind a relay prefix', () => {

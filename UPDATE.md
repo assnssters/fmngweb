@@ -1,5 +1,44 @@
 # Nhật ký cập nhật
 
+## Relay Tabler, ID ổn định và quy trình debug — 2026-12-19
+
+- Relay mới cấp ID ngẫu nhiên CSPRNG 8 ký tự, lưu riêng trong
+  `winmng_client_id.txt`, giữ nguyên ID hiện có và từ chối đăng ký trùng khi máy
+  cùng ID còn online. Bổ sung metadata có giới hạn và API tìm kiếm/phân trang;
+  giao diện dùng Tabler local cùng license/hash metadata, không phụ thuộc CDN.
+- Thêm `/settings` relay để đăng nhập bằng `pass.hash` trước khi đọc/lưu HTTP(S);
+  kiểm soát same-origin, cookie HttpOnly/SameSite, giới hạn đăng nhập và cập nhật
+  config hiện có thay vì ghi đè. Relay smoke kiểm tra xác thực, route CSS, ID,
+  tìm kiếm, metadata và reconnect sau khi xóa `config.json`.
+- Cập nhật `AGENTS.md`: phát triển dùng `cargo build --locked` và chạy
+  `target/debug/winmng`; chỉ build release khi yêu cầu bản phân phối/chạy thật.
+- Kiểm chứng hiện tại: `cargo fmt --check`, Clippy `-D warnings`, Rust tests
+  187/187, Node tests 283 đạt/2 skip; Windows GNU `cargo check --all-targets`
+  đạt. Relay, standalone và Chromium browser/mobile smoke đều đạt với debug.
+  Không build release trong lượt này.
+- Binary debug đang chạy bằng dữ liệu tạm ở `http://127.0.0.1:18766`; `/login`
+  và CSS đều trả HTTP 200.
+- Thêm log `IsProcessInJob` và ghi rõ `CREATE_BREAKAWAY_FROM_JOB=true` cho mỗi
+  lần thử. Windows smoke tự đặt manager vào một job cho phép breakaway và CI chỉ
+  nhận đạt khi report xác nhận job membership, cờ breakaway và health `204`.
+  Windows GNU `cargo check --all-targets` và Clippy đạt; runtime thật trên Windows
+  vẫn cần chạy lại để xác nhận session 2 -> 1.
+
+## Khắc phục tạo agent xuyên session trong job Windows — 2026-12-19
+
+- Log Windows mới cho thấy manager gọi từ session 2 tới session 1; các token user,
+  SYSTEM và winlogon đều nhận `ERROR_ACCESS_DENIED`, kể cả khi bỏ `lpDesktop`.
+  Manager LocalSystem được handoff vào job kill-on-close riêng, nhưng job trước
+  đó không cho child break away. Đây là nguyên nhân phù hợp với lỗi chéo session:
+  process agent cố thừa kế job của manager.
+- Chỉ job của manager LocalSystem handoff bật `JOB_OBJECT_LIMIT_BREAKAWAY_OK`;
+  các job shell/module/process giữ nguyên kill-on-close không-breakaway. Riêng
+  agent dùng `CREATE_BREAKAWAY_FROM_JOB`; vòng đời vẫn do process handle/session
+  manager sở hữu và dọn dẹp.
+- Kiểm chứng runtime Windows cho thay đổi này chưa thực hiện; cần chạy lại smoke
+  trên máy Windows với cùng luồng session 2 -> 1. Không coi thay đổi cờ/job là
+  đã khắc phục cho tới khi log có process đúng session và health check thành công.
+
 ## Sửa launcher agent cross-session trên Windows — 2026-12-19
 
 - Thêm `src/session_launch.rs` dùng `CreateProcessAsUserW`, kiểm tra session
@@ -30,8 +69,9 @@
   Actions/Windows để xác nhận script và khởi chạy chéo session thực tế.
   Check MSVC toàn ứng dụng chưa thực hiện được do dependency native yêu cầu
   môi trường Windows (`ring`/`turbojpeg-sys`), không coi probe module là runtime.
-  Release mới chạy bằng root dữ liệu tạm tại `http://127.0.0.1:18766`; `/login`
-  trả HTTP 200. Không thay thế server cũ hoặc dùng dữ liệu thật.
+  Khi ghi mục này, preview release từng chạy với root dữ liệu tạm tại
+  `http://127.0.0.1:18766`; preview cũ đã dừng và được thay bằng debug server
+  (xem mục mới nhất). Không dùng dữ liệu thật.
 
 ## Làm mới native client theo giao diện web — 2026-12-19
 
