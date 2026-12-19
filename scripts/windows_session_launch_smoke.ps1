@@ -1,12 +1,39 @@
 param(
     [Parameter(Mandatory = $true)][string]$BinaryPath,
     [Parameter(Mandatory = $true)][string]$ResultPath,
-    [Parameter(Mandatory = $true)][uint32]$TargetSession
+    [Parameter(Mandatory = $true)][uint32]$TargetSession,
+    [string]$PsExecPath
 )
 
 $ErrorActionPreference = 'Stop'
+$diag = 'C:\ProgramData\fmngweb-diag'
+$principalSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$callerSession = (Get-Process -Id $PID).SessionId
+$managerReport = "$ResultPath.manager"
+$managerStdout = "$ResultPath.stdout"
+$managerStderr = "$ResultPath.stderr"
+$psexecReport = Join-Path $diag 'psexec.txt'
+$diagCreated = $false
+
 try {
-    $callerSession = (Get-Process -Id $PID).SessionId
+    if (Test-Path -LiteralPath $diag) {
+        throw "Refusing to overwrite existing diagnostics directory: $diag"
+    }
+    New-Item -ItemType Directory -Path $diag | Out-Null
+    $diagCreated = $true
+    & icacls.exe $diag /grant '*S-1-1-0:(OI)(CI)M' /T /C | Out-File -LiteralPath (Join-Path $diag 'acl.txt') -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "Could not grant diagnostic directory access (icacls exit $LASTEXITCODE)" }
+
+    if ($PsExecPath -and -not (Test-Path -LiteralPath $PsExecPath)) {
+        throw "PsExec executable not found: $PsExecPath"
+    }
+    $identity = @(
+        "Task identity SID: $principalSid"
+        "Task caller session: $callerSession"
+        "Target interactive session: $TargetSession"
+    ) -join [Environment]::NewLine
+    $identity | Set-Content -LiteralPath (Join-Path $diag 'task.txt') -Encoding utf8
+    if ($principalSid -ne 'S-1-5-18') { throw "Scheduled task is not running as LocalSystem (SID $principalSid)" }
     if ($callerSession -eq $TargetSession) {
         throw "Smoke task must run in another session; caller and target are both session $TargetSession"
     }
@@ -14,31 +41,76 @@ try {
         throw 'Session 0 cannot be used as the interactive target'
     }
 
-    $stdout = "$ResultPath.stdout"
-    $stderr = "$ResultPath.stderr"
-    $managerReport = "$ResultPath.manager"
-    try {
-        $process = Start-Process -FilePath $BinaryPath `
-            -ArgumentList @('--smoke-session-agent', $TargetSession.ToString(), '--smoke-report', $managerReport) `
-            -PassThru -Wait -NoNewWindow `
-            -RedirectStandardOutput $stdout -RedirectStandardError $stderr
-        $output = @(
-            "Scheduled task caller session: $callerSession"
-            "Target interactive session: $TargetSession"
-            "Manager exit code: $($process.ExitCode)"
-            (Get-Content -LiteralPath $managerReport -Raw -ErrorAction SilentlyContinue)
-            (Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue)
-            (Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue)
-        ) -join [Environment]::NewLine
-        $output | Set-Content -LiteralPath $ResultPath -Encoding utf8
-        Write-Output $output
-        if ($process.ExitCode -ne 0) {
-            throw "Session-agent smoke manager exited with code $($process.ExitCode)"
+    # Collect the state from within the actual SYSTEM task before asking the
+    # manager to create a child in the interactive user's session.
+    & $env:ComSpec /d /s /c "qwinsta > `"$(Join-Path $diag 'qwinsta.txt')`" 2>&1"
+    & $env:ComSpec /d /s /c "whoami /priv > `"$(Join-Path $diag 'priv.txt')`" 2>&1"
+
+    $psexec = $PsExecPath
+    if (-not $psexec) { $psexec = $env:WINMNG_PSEXEC }
+    if (-not $psexec) {
+        $command = Get-Command psexec.exe -ErrorAction SilentlyContinue
+        if ($command) { $psexec = $command.Source }
+    }
+    if ($psexec -and (Test-Path -LiteralPath $psexec)) {
+        Remove-Item -LiteralPath $psexecReport -Force -ErrorAction SilentlyContinue
+        & $psexec -accepteula -s -i $TargetSession $env:ComSpec /d /s /c "whoami > `"$psexecReport`" 2>&1" 2>&1 |
+            Out-File -LiteralPath (Join-Path $diag 'psexec-launch.txt') -Encoding utf8
+        $psexecCode = $LASTEXITCODE
+        "PsExec exit code: $psexecCode" | Add-Content -LiteralPath (Join-Path $diag 'psexec-launch.txt')
+        $psexecDeadline = (Get-Date).AddSeconds(30)
+        while (-not (Test-Path -LiteralPath $psexecReport) -and (Get-Date) -lt $psexecDeadline) {
+            Start-Sleep -Milliseconds 250
         }
-    } finally {
-        Remove-Item -LiteralPath $stdout, $stderr, $managerReport -Force -ErrorAction SilentlyContinue
+    } else {
+        'PsExec executable unavailable; no psexec comparison was run.' |
+            Set-Content -LiteralPath (Join-Path $diag 'psexec-launch.txt') -Encoding utf8
+    }
+
+    Get-ChildItem -LiteralPath $diag -Filter 'whoami-session-*.txt' -File -ErrorAction SilentlyContinue |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    $managerArguments = '--smoke-session-agent {0} --smoke-report "{1}"' -f $TargetSession, $managerReport
+    $process = Start-Process -FilePath $BinaryPath `
+        -ArgumentList $managerArguments `
+        -PassThru -Wait -NoNewWindow `
+        -RedirectStandardOutput $managerStdout -RedirectStandardError $managerStderr
+    $output = @(
+        $identity
+        "Manager exit code: $($process.ExitCode)"
+        (Get-Content -LiteralPath $managerReport -Raw -ErrorAction SilentlyContinue)
+        (Get-Content -LiteralPath $managerStdout -Raw -ErrorAction SilentlyContinue)
+        (Get-Content -LiteralPath $managerStderr -Raw -ErrorAction SilentlyContinue)
+    ) -join [Environment]::NewLine
+    $output | Set-Content -LiteralPath $ResultPath -Encoding utf8
+    Write-Output $output
+    if ($process.ExitCode -ne 0) {
+        throw "Session-agent smoke manager exited with code $($process.ExitCode)"
     }
 } catch {
-    $_ | Out-String | Add-Content -LiteralPath $ResultPath -Encoding utf8
+    $failure = $_ | Out-String
+    $failure | Add-Content -LiteralPath $ResultPath -Encoding utf8
+    $failure | Write-Output
+    foreach ($name in @('qwinsta.txt', 'priv.txt', 'task.txt', 'acl.txt', 'psexec-launch.txt', 'psexec.txt', 'whoami-session-*.txt')) {
+        foreach ($path in (Get-ChildItem -LiteralPath $diag -Filter $name -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)) {
+            $section = @(
+                "===== $([IO.Path]::GetFileName($path)) ====="
+                (Get-Content -LiteralPath $path -Raw)
+            ) -join [Environment]::NewLine
+            $section | Write-Output
+            $section | Add-Content -LiteralPath $ResultPath -Encoding utf8
+        }
+    }
+    foreach ($path in @($managerReport, $managerStdout, $managerStderr)) {
+        if (Test-Path -LiteralPath $path) {
+            "===== $([IO.Path]::GetFileName($path)) =====" | Write-Output
+            Get-Content -LiteralPath $path -Raw | Write-Output
+        }
+    }
     throw
+} finally {
+    Remove-Item -LiteralPath $managerStdout, $managerStderr, $managerReport -Force -ErrorAction SilentlyContinue
+    if ($diagCreated -and $diag -eq 'C:\ProgramData\fmngweb-diag' -and (Test-Path -LiteralPath $diag)) {
+        & icacls.exe $diag /remove:g '*S-1-1-0' /T /C | Out-Null
+        Remove-Item -LiteralPath $diag -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }

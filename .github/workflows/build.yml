@@ -238,11 +238,20 @@ jobs:
           & icacls $binary
           if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect WinMNG image ACL' }
           $smoke = (Resolve-Path 'scripts\windows_session_launch_smoke.ps1').Path
+          $psexecPath = Join-Path $env:RUNNER_TEMP 'PSTools\PsExec.exe'
           $taskName = 'WinMNG-Session-Smoke-' + [guid]::NewGuid().ToString('N')
           $result = Join-Path $env:RUNNER_TEMP ($taskName + '.txt')
-          $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -BinaryPath "{1}" -ResultPath "{2}" -TargetSession {3}' -f $smoke, $binary, $result, $runnerSession
+          $psexecUri = 'https://download.sysinternals.com/files/PSTools.zip'
+          $psexecArchive = Join-Path $env:RUNNER_TEMP 'PSTools.zip'
+          Invoke-WebRequest -Uri $psexecUri -OutFile $psexecArchive
+          Expand-Archive -LiteralPath $psexecArchive -DestinationPath (Join-Path $env:RUNNER_TEMP 'PSTools') -Force
+          $psexecSignature = Get-AuthenticodeSignature -LiteralPath $psexecPath
+          if ($psexecSignature.Status -ne 'Valid' -or $psexecSignature.SignerCertificate.Subject -notmatch 'Microsoft Corporation') {
+            throw "PsExec Authenticode verification failed: status=$($psexecSignature.Status), signer=$($psexecSignature.SignerCertificate.Subject)"
+          }
+          $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -BinaryPath "{1}" -ResultPath "{2}" -TargetSession {3} -PsExecPath "{4}"' -f $smoke, $binary, $result, $runnerSession, $psexecPath
           $action = New-ScheduledTaskAction -Execute "$PSHOME\pwsh.exe" -Argument $arguments
-          $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+          $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
           Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Force | Out-Null
           try {
             Start-ScheduledTask -TaskName $taskName
@@ -260,6 +269,11 @@ jobs:
               throw "No cross-session agent passed its authenticated health check. Smoke report:`n$report"
             }
           } finally {
+            Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+            $stopDeadline = (Get-Date).AddSeconds(10)
+            while ((Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue).State -eq 'Running' -and (Get-Date) -lt $stopDeadline) {
+              Start-Sleep -Milliseconds 250
+            }
             Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $result -Force -ErrorAction SilentlyContinue
           }

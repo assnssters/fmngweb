@@ -1,5 +1,35 @@
 # Nhật ký cập nhật
 
+## Sửa launcher agent cross-session trên Windows — 2026-12-19
+
+- Thêm `src/session_launch.rs` dùng `CreateProcessAsUserW`, kiểm tra session
+  thực tế của process trước khi trả handle; thử token user, LocalSystem và
+  winlogon theo thứ tự. Không kế thừa handle/pipe/stdio; agent vẫn giao tiếp
+  bằng TCP loopback đã xác thực. `windows_agent.rs` chuyển launcher production
+  và diagnostics sang module này; thêm `examples/session_probe.rs`.
+- Smoke PowerShell/Actions chạy manager trong Scheduled Task LocalSystem,
+  cấp quyền tạm cho thư mục chẩn đoán mới, lưu session/privilege/log và đối
+  chứng PsExec đã xác thực Authenticode; dọn task/file sau chạy. Chỉ báo đạt
+  khi report có `HEALTH=204` từ health check agent có token.
+- Review bổ sung: mỗi lần retry desktop cấp command line buffer mới; WTS lỗi
+  hoặc session không ở trạng thái Active/Connected/Shadow/Disconnected/Idle
+  sẽ fail closed, không thử tạo process.
+- Kiểm chứng cục bộ: fmt và `git diff --check` đạt; Windows GNU
+  `cargo check --all-targets` đạt (còn hai cảnh báo khai báo extern cũ trong
+  `remote_h264.rs`). Clippy Windows GNU đạt khi bỏ qua các cảnh báo sẵn có
+  `collapsible_if` trong relay và khai báo extern trùng; riêng module mới
+  cũng qua check/clippy target MSVC bằng project probe tối thiểu.
+  `cargo build --release --locked`, standalone smoke đạt. Node tests: 282 đạt,
+  2 skip. 185 Rust tests đạt khi bỏ qua 2 test relay không liên quan đang lỗi
+  trong working tree; cả suite đầy đủ có cùng hai lỗi đó. Browser smoke không
+  chạy được vì máy thiếu `chromium-browser`.
+- Chưa chạy PowerShell smoke hay Windows runtime trên máy này; cần GitHub
+  Actions/Windows để xác nhận script và khởi chạy chéo session thực tế.
+  Check MSVC toàn ứng dụng chưa thực hiện được do dependency native yêu cầu
+  môi trường Windows (`ring`/`turbojpeg-sys`), không coi probe module là runtime.
+  Release mới chạy bằng root dữ liệu tạm tại `http://127.0.0.1:18766`; `/login`
+  trả HTTP 200. Không thay thế server cũ hoặc dùng dữ liệu thật.
+
 ## Làm mới native client theo giao diện web — 2026-12-19
 
 - Bổ sung theme/palette dùng chung theo giao diện web, tùy chọn riêng của native
