@@ -531,6 +531,14 @@ fn last_error(context: &str) -> String {
     format!("{context}: {}", std::io::Error::last_os_error())
 }
 
+fn application_name(command_line: &str) -> Option<String> {
+    let command_line = command_line.trim_start();
+    if let Some(quoted) = command_line.strip_prefix('"') {
+        return quoted.split_once('"').map(|(path, _)| path.to_owned());
+    }
+    command_line.split_whitespace().next().map(str::to_owned)
+}
+
 fn launch_in_caller_session(request: &LaunchRequest) -> Result<LaunchOutcome, String> {
     let mut caller_session = u32::MAX;
     unsafe {
@@ -594,6 +602,12 @@ fn launch_with_token(
     if !request.visible {
         base_flags |= CREATE_NO_WINDOW;
     }
+    let application = application_name(&request.cmdline)
+        .ok_or_else(|| "Launch command line must begin with a quoted executable path".to_owned())?;
+    if application.is_empty() || application.contains('\0') {
+        return Err("Launch application path is invalid".into());
+    }
+    let application = wide(&application);
     let cwd = request.cwd.as_deref().map(wide);
     let cwd_ptr = cwd.as_ref().map_or(null(), |value| value.as_ptr());
     let mut last_failure = String::new();
@@ -647,7 +661,7 @@ fn launch_with_token(
                 let launched = unsafe {
                     CreateProcessAsUserW(
                         token,
-                        null(),
+                        application.as_ptr(),
                         command_line.as_mut_ptr(),
                         null(),
                         null(),
@@ -981,4 +995,23 @@ pub fn session_diagnostics(session_id: u32) -> Vec<String> {
         Err(error) => result.push(format!("Caller-session control launch failed: {error}")),
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::application_name;
+
+    #[test]
+    fn extracts_the_executable_path_without_reinterpreting_arguments() {
+        assert_eq!(
+            application_name(r#"  "C:\Program Files\WinMNG\winmng.exe" --agent-session 2"#),
+            Some(r#"C:\Program Files\WinMNG\winmng.exe"#.into())
+        );
+        assert_eq!(
+            application_name(r#"C:\Windows\System32\cmd.exe /d /c whoami"#),
+            Some(r#"C:\Windows\System32\cmd.exe"#.into())
+        );
+        assert_eq!(application_name("  "), None);
+        assert_eq!(application_name("\"unterminated"), None);
+    }
 }

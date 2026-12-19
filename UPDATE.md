@@ -29,9 +29,16 @@
   impersonated / NEW_CONSOLE. Đã thêm biến thể theo PAExec: SYSTEM impersonated,
   new console hidden và `CREATE_SUSPENDED`; chỉ `ResumeThread` sau khi xác minh
   PID/session. `RevertToSelf` thất bại sẽ abort manager để không rò rỉ impersonation.
-- Kiểm tra local sau thay đổi: Windows GNU cross-check, Clippy, Rust 187/187,
+- Run Actions `50549230888` build/kiểm tra các target và Rust/client checks đều
+  đạt, nhưng smoke Windows x64 vẫn lỗi 5 cho mọi biến thể tạo process; caller
+  session 0 và PsExec vào session 2 vẫn chạy. Chưa đạt `HEALTH=204`, không coi
+  thay đổi `CREATE_SUSPENDED`/console là đã sửa được lỗi.
+- Ứng viên kế tiếp truyền `lpApplicationName` riêng, lấy executable từ command
+  line đã quote (thay vì để Windows tự tìm image qua NULL), đồng thời có unit
+  test parser. Đây là giả thuyết mới, chưa có runtime evidence cho đến Actions kế.
+- Kiểm tra local trước candidate: Windows GNU cross-check, Clippy, Rust 187/187,
   Node 283 đạt/2 skip, relay/standalone/Chromium smoke debug đạt. Cần Actions mới
-  xác nhận nhánh SYSTEM impersonated / NEW_CONSOLE; chưa tuyên bố đã hết lỗi.
+  kiểm chứng ứng viên; chưa tuyên bố lỗi cross-session đã hết.
 
 ## Khắc phục tạo agent xuyên session trong job Windows — 2026-12-19
 
