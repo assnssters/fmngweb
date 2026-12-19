@@ -25,13 +25,13 @@
   riêng `CreateProcessAsUserW`.
 - Thêm đối chứng chạy cùng `CreateProcessAsUserW` bằng token caller trong chính
   session hiện tại; thử token WTS primary trực tiếp trước token duplicate, xác minh
-  `TokenSessionId`, và retry với environment null nếu env block không giúp. Sửa
-  lệnh PsExec đối chứng để gọi `cmd /c whoami /all` trực tiếp. Workflow yêu cầu
-  report chứa job membership, caller-session control, breakaway và health `204`,
-  nhưng lần Windows mới nhất vẫn thất bại trước health. Sau đó `cargo test`
-  đạt 187/187, Node đạt 283/2 skip, Clippy và Windows GNU check đạt; relay,
-  standalone và Chromium smoke debug đạt. Bản chẩn đoán mới cần kết quả Actions
-  tiếp theo để phân loại lỗi còn lại.
+  `TokenSessionId`, và retry với environment null nếu env block không giúp. Smoke
+  đối chứng cho thấy CreateProcessAsUserW cùng-session đạt (`session=0`), còn token
+  session 2 vẫn bị từ chối. Tài liệu Win32 phân biệt `lpDesktop=NULL` (thừa kế
+  desktop caller) với `lpDesktop=""` (Windows chọn station theo session), nên đã
+  thêm lần thử chuỗi rỗng. Sửa lệnh PsExec đối chứng để gọi `cmd /c whoami /all`
+  trực tiếp. Windows GNU check/Clippy và Rust 187/187, Node 283/2 skip đạt; cần
+  kết quả Actions kế tiếp để xác nhận lần thử desktop mới.
 
 ## Khắc phục tạo agent xuyên session trong job Windows — 2026-12-19
 

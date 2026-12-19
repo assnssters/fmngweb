@@ -596,8 +596,9 @@ fn launch_with_token(
 
     // If an environment block was created but Windows still denies process
     // creation, retry with a null environment as a separate diagnostic path.
-    // Each attempt also retries the desktop choice and gets a fresh writable
-    // command-line buffer. Never inherit handles or standard pipes.
+    // Retry an explicit interactive desktop, an empty desktop (let Windows
+    // select the station for the token's session), then NULL (inherit caller).
+    // Each attempt gets a fresh writable command line; never inherit handles or pipes.
     let environment_attempts = if environment.is_some() { 2 } else { 1 };
     for environment_attempt in 0..environment_attempts {
         let use_environment = environment_attempt == 0 && environment.is_some();
@@ -610,7 +611,7 @@ fn launch_with_token(
         if use_environment {
             flags |= CREATE_UNICODE_ENVIRONMENT;
         }
-        for desktop in [Some(request.desktop.as_str()), None] {
+        for desktop in [Some(request.desktop.as_str()), Some(""), None] {
             let mut command_line = wide(&request.cmdline);
             let mut desktop_wide = desktop.map(wide);
             let mut startup: STARTUPINFOW = unsafe { zeroed() };
