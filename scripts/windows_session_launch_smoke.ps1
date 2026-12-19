@@ -16,6 +16,8 @@ $psexecReport = Join-Path $diag 'psexec.txt'
 $objectProbeReport = Join-Path $diag 'session-objects.txt'
 $objectProbeLaunch = Join-Path $diag 'session-objects-launch.txt'
 $objectProbeExitCode = -1
+$taskProbeReport = Join-Path $diag 'task-session-launch.txt'
+$taskProbeExitCode = -1
 $diagCreated = $false
 
 try {
@@ -90,12 +92,31 @@ try {
         -ArgumentList $managerArguments `
         -PassThru -Wait -NoNewWindow `
         -RedirectStandardOutput $managerStdout -RedirectStandardError $managerStderr
+    $taskProbe = Join-Path $PSScriptRoot 'windows_session_task_launch_probe.ps1'
+    if (Test-Path -LiteralPath $taskProbe) {
+        try {
+            $taskProbeResult = & $taskProbe -BinaryPath $BinaryPath `
+                -TargetSession $TargetSession -WindowObjectReport $objectProbeReport `
+                -ResultPath $taskProbeReport
+            if ($null -ne $taskProbeResult) {
+                $taskProbeExitCode = [int]($taskProbeResult | Select-Object -Last 1)
+            }
+        } catch {
+            $taskProbeExitCode = 1
+            ($_ | Out-String) | Set-Content -LiteralPath $taskProbeReport -Encoding utf8
+        }
+    } else {
+        'Task Scheduler RunEx probe script is missing.' |
+            Set-Content -LiteralPath $taskProbeReport -Encoding utf8
+    }
     $output = @(
         $identity
         "Manager exit code: $($process.ExitCode)"
         "Window-object probe PsExec exit code: $objectProbeExitCode"
         (Get-Content -LiteralPath $objectProbeReport -Raw -ErrorAction SilentlyContinue)
         (Get-Content -LiteralPath $objectProbeLaunch -Raw -ErrorAction SilentlyContinue)
+        "Task Scheduler RunEx probe exit code: $taskProbeExitCode"
+        (Get-Content -LiteralPath $taskProbeReport -Raw -ErrorAction SilentlyContinue)
         (Get-Content -LiteralPath $managerReport -Raw -ErrorAction SilentlyContinue)
         (Get-Content -LiteralPath $managerStdout -Raw -ErrorAction SilentlyContinue)
         (Get-Content -LiteralPath $managerStderr -Raw -ErrorAction SilentlyContinue)
@@ -109,7 +130,7 @@ try {
     $failure = $_ | Out-String
     $failure | Add-Content -LiteralPath $ResultPath -Encoding utf8
     $failure | Write-Output
-    foreach ($name in @('qwinsta.txt', 'priv.txt', 'task.txt', 'acl.txt', 'psexec-launch.txt', 'psexec.txt', 'session-objects*.txt', 'whoami-session-*.txt', 'whoami-caller.txt')) {
+    foreach ($name in @('qwinsta.txt', 'priv.txt', 'task.txt', 'acl.txt', 'psexec-launch.txt', 'psexec.txt', 'session-objects*.txt', 'task-session-launch.txt', 'whoami-session-*.txt', 'whoami-caller.txt')) {
         foreach ($path in (Get-ChildItem -LiteralPath $diag -Filter $name -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)) {
             $section = @(
                 "===== $([IO.Path]::GetFileName($path)) ====="

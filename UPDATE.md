@@ -42,16 +42,31 @@
   2: logon SID của WTS user token có ACE `WINSTA_ALL` trên `WinSta0` và full
   access trên desktop `Default`. Vì vậy chưa có bằng chứng thiếu ACL; không sửa
   DACL. Các build/kiểm tra khác đạt, nhưng smoke x64 vẫn lỗi 5.
-- Ứng viên chẩn đoán kế tiếp thêm fallback không dùng
-  `CREATE_BREAKAWAY_FROM_JOB`, đồng thời log job membership thực của child sau
-  khi tạo thành công. Breakaway path hiện tại vẫn được thử trước; Actions sẽ
-  xác định liệu child-session creation bị giới hạn bởi job của runner hay không.
-- Local sau khi thêm fallback: fmt, `git diff --check`, Windows GNU
+- Commit `455267d` thử cả `CREATE_BREAKAWAY_FROM_JOB=true/false` với console
+  mặc định/console mới và log job membership child. Actions `50551670709` vẫn
+  nhận lỗi 5 ở tất cả các nhánh tạo trong session 2; nhánh không-breakaway cũng
+  không đổi kết quả. Job membership child không thể quan sát vì API chưa tạo
+  được process. Giả thuyết DACL thiếu quyền và riêng cờ breakaway đều không phù hợp.
+- Đối chiếu [TightVNC `WTS.cpp`](https://github.com/chenall/tightvnc/blob/main/win-system/WTS.cpp)
+  và [`CurrentConsoleProcess.cpp`](https://github.com/chenall/tightvnc/blob/main/win-system/CurrentConsoleProcess.cpp):
+  duplicate primary token, đặt `TokenSessionId`, thử `TokenUIAccess=1`, rồi gọi
+  `CreateProcessAsUser`. [Microsoft UIAccess docs](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview)
+  giới hạn UIAccess cho accessibility app có manifest, Authenticode và cài trong
+  đường dẫn được bảo vệ. Binary WinMNG chưa đáp ứng, nên không bật UIAccess tùy tiện.
+- Thử kế tiếp dùng [Task Scheduler `IRegisteredTask::RunEx`](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
+  với [`TASK_RUN_USE_SESSION_ID`](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/ne-taskschd-task_run_flags)
+  và [`TASK_LOGON_INTERACTIVE_TOKEN`](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/ne-taskschd-task_logon_type): temporary task
+  chạy agent bằng token user đã đăng nhập ở session đích, xác minh PID/session/SID
+  và authenticated health 204, rồi stop/xóa task. Microsoft xác nhận `RunEx` với
+  session ID hợp lệ và user rỗng sẽ chạy dưới interactive user của session đó.
+  Nếu đạt, đây là broker khác với lời gọi trực tiếp bị lỗi; vẫn phải thiết kế
+  lifecycle/stop an toàn trước khi đưa vào launcher production.
+- Local sau candidate: fmt, `git diff --check`, Windows GNU
   `cargo check --all-targets`/Clippy và Linux Clippy đạt; Rust 187/187, Node
   283 đạt/2 skip. Debug build, standalone smoke đạt; binary mới đã restart bằng
   root tạm, `/login` và CSS HTTP 200 tại `http://127.0.0.1:18766`.
-- Môi trường Linux không có PowerShell nên helper chưa chạy tại chỗ. Chưa có
-  runtime Windows cho nhánh không-breakaway; Actions kế cần kiểm chứng.
+- Môi trường Linux không có PowerShell nên task probe chỉ có thể kiểm trên
+  Actions; chưa tuyên bố runtime Windows đã sửa.
 
 ## Khắc phục tạo agent xuyên session trong job Windows — 2026-12-19
 
