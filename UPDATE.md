@@ -25,10 +25,10 @@
   image, PsExec/runner chung và environment; nghiêng về quyền truy cập desktop/
   station hoặc ngữ cảnh impersonation của target.
 - Run `50547821493` xác nhận caller session 0 vẫn launch được; target session 2
-  tiếp tục lỗi 5 cả với impersonation WTS, nhưng runner không chứa nhánh SYSTEM
-  token impersonated / NEW_CONSOLE mới. Theo PAExec, đã thêm hai biến thể đó,
-  giữ console ẩn bằng `STARTF_USESHOWWINDOW`, và log tách từng token/mode.
-  `RevertToSelf` thất bại sẽ abort manager để không rò rỉ impersonation sang task khác.
+  tiếp tục lỗi 5 cả với impersonation WTS, nhưng runner chưa có nhánh SYSTEM token
+  impersonated / NEW_CONSOLE. Đã thêm biến thể theo PAExec: SYSTEM impersonated,
+  new console hidden và `CREATE_SUSPENDED`; chỉ `ResumeThread` sau khi xác minh
+  PID/session. `RevertToSelf` thất bại sẽ abort manager để không rò rỉ impersonation.
 - Kiểm tra local sau thay đổi: Windows GNU cross-check, Clippy, Rust 187/187,
   Node 283 đạt/2 skip, relay/standalone/Chromium smoke debug đạt. Cần Actions mới
   xác nhận nhánh SYSTEM impersonated / NEW_CONSOLE; chưa tuyên bố đã hết lỗi.

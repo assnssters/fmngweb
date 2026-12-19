@@ -36,10 +36,10 @@ use windows_sys::Win32::{
             WTSQueryUserToken,
         },
         Threading::{
-            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW,
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_SUSPENDED,
             CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess,
             GetCurrentProcessId, GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
-            PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
+            PROCESS_QUERY_LIMITED_INFORMATION, ResumeThread, STARTF_USESHOWWINDOW, STARTUPINFOW,
             TerminateProcess, WaitForSingleObject,
         },
     },
@@ -602,10 +602,10 @@ fn launch_with_token(
     // in another interactive session. Try both hidden-window/no-window and a
     // hidden new console without inheriting any handle.
     let creation_modes = [
-        (base_flags, "no-window"),
+        (base_flags | CREATE_SUSPENDED, "suspended-no-window"),
         (
-            (base_flags & !CREATE_NO_WINDOW) | CREATE_NEW_CONSOLE,
-            "new-hidden-console",
+            (base_flags & !CREATE_NO_WINDOW) | CREATE_NEW_CONSOLE | CREATE_SUSPENDED,
+            "suspended-new-hidden-console",
         ),
     ];
     // If an environment block was created but Windows still denies process
@@ -685,13 +685,13 @@ fn launch_with_token(
                     continue;
                 }
 
-                unsafe { CloseHandle(process.hThread) };
                 let mut actual_session = u32::MAX;
                 if unsafe { ProcessIdToSessionId(process.dwProcessId, &mut actual_session) } == 0 {
                     let error = last_error("ProcessIdToSessionId for launched child");
                     unsafe {
                         TerminateProcess(process.hProcess, 1);
                         WaitForSingleObject(process.hProcess, 5_000);
+                        CloseHandle(process.hThread);
                         CloseHandle(process.hProcess);
                     }
                     log.push(format!(
@@ -705,6 +705,7 @@ fn launch_with_token(
                     unsafe {
                         TerminateProcess(process.hProcess, 1);
                         WaitForSingleObject(process.hProcess, 5_000);
+                        CloseHandle(process.hThread);
                         CloseHandle(process.hProcess);
                     }
                     let error = format!(
@@ -715,6 +716,19 @@ fn launch_with_token(
                     last_failure = error;
                     continue;
                 }
+                if unsafe { ResumeThread(process.hThread) } == u32::MAX {
+                    let error = last_error("ResumeThread(cross-session child)");
+                    unsafe {
+                        TerminateProcess(process.hProcess, 1);
+                        WaitForSingleObject(process.hProcess, 5_000);
+                        CloseHandle(process.hThread);
+                        CloseHandle(process.hProcess);
+                    }
+                    log.push(format!("{label}: {error}"));
+                    last_failure = error;
+                    continue;
+                }
+                unsafe { CloseHandle(process.hThread) };
                 let pid = process.dwProcessId;
                 log.push(format!(
                 "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} creation={creation_mode} desktop={desktop:?} environment={} impersonation={} CREATE_BREAKAWAY_FROM_JOB=true",
