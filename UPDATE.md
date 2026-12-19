@@ -7,6 +7,9 @@
   winlogon theo thứ tự. Không kế thừa handle/pipe/stdio; agent vẫn giao tiếp
   bằng TCP loopback đã xác thực. `windows_agent.rs` chuyển launcher production
   và diagnostics sang module này; thêm `examples/session_probe.rs`.
+- Workflow tải binary lên GitHub Actions artifact ngay sau build/kiểm tra binary,
+  trước bước smoke Windows cross-session; vì vậy artifact vẫn có sẵn để tải nếu
+  runtime smoke sau đó lỗi.
 - Smoke PowerShell/Actions chạy manager trong Scheduled Task LocalSystem,
   cấp quyền tạm cho thư mục chẩn đoán mới, lưu session/privilege/log và đối
   chứng PsExec đã xác thực Authenticode; dọn task/file sau chạy. Chỉ báo đạt

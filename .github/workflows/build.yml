@@ -226,6 +226,15 @@ jobs:
           }
           if ($sharedJpeg) { throw "Shared JPEG library imports found: $sharedJpeg" }
 
+      - name: Upload executable artifact before smoke tests
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: target/${{ matrix.target }}/release/${{ matrix.executable }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
       - name: Smoke-test cross-session agent launch as LocalSystem
         if: matrix.target == 'x86_64-pc-windows-msvc'
         shell: pwsh
@@ -277,12 +286,3 @@ jobs:
             Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $result -Force -ErrorAction SilentlyContinue
           }
-
-      - name: Upload executable only
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.artifact }}
-          path: target/${{ matrix.target }}/release/${{ matrix.executable }}
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
