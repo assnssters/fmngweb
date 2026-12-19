@@ -18,20 +18,19 @@
   Không build release trong lượt này.
 - Binary debug đang chạy bằng dữ liệu tạm ở `http://127.0.0.1:18766`; `/login`
   và CSS đều trả HTTP 200.
-- Kết quả Windows mới: dù manager xác nhận ở trong job có `BREAKAWAY_OK` và mỗi
-  lần gọi đã dùng `CREATE_BREAKAWAY_FROM_JOB=true`, cả user/SYSTEM/winlogon vẫn
-  nhận lỗi 5. Vì vậy giả thuyết job là nguyên nhân duy nhất đã bị bác bỏ.
-  `PsExec -s -i 2 cmd` cũng thoát mã 1; cần phân biệt chính sách runner với lỗi
-  riêng `CreateProcessAsUserW`.
-- Thêm đối chứng chạy cùng `CreateProcessAsUserW` bằng token caller trong chính
-  session hiện tại; thử token WTS primary trực tiếp trước token duplicate, xác minh
-  `TokenSessionId`, và retry với environment null nếu env block không giúp. Smoke
-  đối chứng cho thấy CreateProcessAsUserW cùng-session đạt (`session=0`), còn token
-  session 2 vẫn bị từ chối. Tài liệu Win32 phân biệt `lpDesktop=NULL` (thừa kế
-  desktop caller) với `lpDesktop=""` (Windows chọn station theo session), nên đã
-  thêm lần thử chuỗi rỗng. Sửa lệnh PsExec đối chứng để gọi `cmd /c whoami /all`
-  trực tiếp. Windows GNU check/Clippy và Rust 187/187, Node 283/2 skip đạt; cần
-  kết quả Actions kế tiếp để xác nhận lần thử desktop mới.
+- Run Windows `50514665963`: cùng-session control từ session 0 tạo `cmd.exe`
+  thành công; PsExec `-s -i 2` chạy `whoami /all` và trả mã 0. Mọi token cho
+  target session 2 vẫn lỗi 5 dù thử desktop tường minh/rỗng/NULL, environment
+  block/none, job breakaway và token WTS trực tiếp. Điều này loại trừ lỗi app
+  image, PsExec/runner chung và environment; nghiêng về quyền truy cập desktop/
+  station hoặc ngữ cảnh impersonation của target.
+- Tài liệu Win32 yêu cầu tiến trình có quyền trên window station/desktop đích.
+  Thêm nhánh thử impersonate token WTS trong lúc gọi CreateProcessAsUserW, rồi
+  revert ngay; nếu RevertToSelf thất bại, kết thúc manager để không rò rỉ
+  impersonation sang worker. Từng attempt có log riêng.
+- Kiểm tra local sau thay đổi: Windows GNU cross-check, Clippy, Rust 187/187,
+  Node 283 đạt/2 skip, relay/standalone/Chromium smoke debug đạt. Chờ Actions mới
+  chạy commit kế tiếp để xác nhận impersonation có giải quyết DACL/session access.
 
 ## Khắc phục tạo agent xuyên session trong job Windows — 2026-12-19
 

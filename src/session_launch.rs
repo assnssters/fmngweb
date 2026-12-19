@@ -18,10 +18,11 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LUID},
     Security::{
-        AdjustTokenPrivileges, DuplicateTokenEx, GetTokenInformation, IsWellKnownSid,
-        LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SecurityImpersonation,
-        SetTokenInformation, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE,
-        TOKEN_PRIVILEGES, TOKEN_QUERY, TokenPrimary, TokenSessionId, TokenUser,
+        AdjustTokenPrivileges, DuplicateTokenEx, GetTokenInformation, ImpersonateLoggedOnUser,
+        IsWellKnownSid, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, RevertToSelf,
+        SE_PRIVILEGE_ENABLED, SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_PRIVILEGES,
+        TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenPrimary,
+        TokenSessionId, TokenUser,
     },
     System::{
         Diagnostics::ToolHelp::{
@@ -561,6 +562,7 @@ fn launch_in_caller_session(request: &LaunchRequest) -> Result<LaunchOutcome, St
             token.raw(),
             request,
             caller_session,
+            false,
             &mut log,
         )?;
         outcome.log = log;
@@ -573,6 +575,7 @@ fn launch_with_token(
     token: HANDLE,
     request: &LaunchRequest,
     target_session: u32,
+    impersonate_target: bool,
     log: &mut Vec<String>,
 ) -> Result<LaunchOutcome, String> {
     let environment = match Environment::new(token) {
@@ -622,6 +625,15 @@ fn launch_with_token(
                 startup.lpDesktop = value.as_mut_ptr();
             }
             let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
+            if impersonate_target && unsafe { ImpersonateLoggedOnUser(token) } == 0 {
+                let error = last_error("ImpersonateLoggedOnUser(target)");
+                log.push(format!(
+                    "{label}: impersonation=failed ({error}), desktop={desktop:?}, environment={}",
+                    if use_environment { "block" } else { "none" }
+                ));
+                last_failure = error;
+                continue;
+            }
             let launched = unsafe {
                 CreateProcessAsUserW(
                     token,
@@ -637,11 +649,27 @@ fn launch_with_token(
                     &mut process,
                 )
             };
-            if launched == 0 {
-                let error = last_error("CreateProcessAsUserW");
+            let launch_error = (launched == 0).then(|| last_error("CreateProcessAsUserW"));
+            if impersonate_target && unsafe { RevertToSelf() } == 0 {
+                let error = last_error("RevertToSelf after CreateProcessAsUserW");
+                if launched != 0 {
+                    unsafe {
+                        CloseHandle(process.hThread);
+                        TerminateProcess(process.hProcess, 1);
+                        WaitForSingleObject(process.hProcess, 5_000);
+                        CloseHandle(process.hProcess);
+                    }
+                }
+                eprintln!(
+                    "{label}: {error}; terminating manager to avoid leaked thread impersonation"
+                );
+                std::process::abort();
+            }
+            if let Some(error) = launch_error {
                 log.push(format!(
-                    "{label}: {error}, desktop={desktop:?}, environment={}, CREATE_BREAKAWAY_FROM_JOB=true",
-                    if use_environment { "block" } else { "none" }
+                    "{label}: {error}, desktop={desktop:?}, environment={}, impersonation={}, CREATE_BREAKAWAY_FROM_JOB=true",
+                    if use_environment { "block" } else { "none" },
+                    if impersonate_target { "target" } else { "none" }
                 ));
                 last_failure = error;
                 continue;
@@ -679,8 +707,9 @@ fn launch_with_token(
             }
             let pid = process.dwProcessId;
             log.push(format!(
-                "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} desktop={desktop:?} environment={} CREATE_BREAKAWAY_FROM_JOB=true",
-                if use_environment { "block" } else { "none" }
+                "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} desktop={desktop:?} environment={} impersonation={} CREATE_BREAKAWAY_FROM_JOB=true",
+                if use_environment { "block" } else { "none" },
+                if impersonate_target { "target" } else { "none" }
             ));
             return Ok(LaunchOutcome {
                 pid,
@@ -775,13 +804,15 @@ pub fn launch_in_session(
 
     let mut last_failure = String::new();
     type TokenFactory = fn(u32) -> Result<OwnedHandle, String>;
-    let token_factories: [(&str, TokenFactory); 4] = [
-        ("user-wts-primary", user_token),
-        ("user-duplicated", duplicated_user_token),
-        ("system", system_token_for_session),
-        ("winlogon", winlogon_token),
+    let token_factories: [(&str, TokenFactory, bool); 6] = [
+        ("user-wts-impersonated", user_token, true),
+        ("user-wts-primary", user_token, false),
+        ("user-duplicated-impersonated", duplicated_user_token, true),
+        ("user-duplicated", duplicated_user_token, false),
+        ("system", system_token_for_session, false),
+        ("winlogon", winlogon_token, false),
     ];
-    for (label, token_factory) in token_factories {
+    for (label, token_factory, impersonate_target) in token_factories {
         let token = match token_factory(session_id) {
             Ok(token) => token,
             Err(error) => {
@@ -809,7 +840,14 @@ pub fn launch_in_session(
                 continue;
             }
         }
-        match launch_with_token(label, token.raw(), request, session_id, &mut log) {
+        match launch_with_token(
+            label,
+            token.raw(),
+            request,
+            session_id,
+            impersonate_target,
+            &mut log,
+        ) {
             Ok(mut outcome) => {
                 outcome.log = log;
                 return Ok(outcome);
