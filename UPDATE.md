@@ -33,12 +33,18 @@
   đạt, nhưng smoke Windows x64 vẫn lỗi 5 cho mọi biến thể tạo process; caller
   session 0 và PsExec vào session 2 vẫn chạy. Chưa đạt `HEALTH=204`, không coi
   thay đổi `CREATE_SUSPENDED`/console là đã sửa được lỗi.
-- Ứng viên kế tiếp truyền `lpApplicationName` riêng, lấy executable từ command
-  line đã quote (thay vì để Windows tự tìm image qua NULL), đồng thời có unit
-  test parser. Đây là giả thuyết mới, chưa có runtime evidence cho đến Actions kế.
-- Kiểm tra local trước candidate: Windows GNU cross-check, Clippy, Rust 187/187,
-  Node 283 đạt/2 skip, relay/standalone/Chromium smoke debug đạt. Cần Actions mới
-  kiểm chứng ứng viên; chưa tuyên bố lỗi cross-session đã hết.
+- Commit `31c1f13` truyền `lpApplicationName` rõ ràng, nhưng Actions
+  `50550142645` cho thấy không đổi kết quả: build, Windows artifacts, Rust/client
+  tests và các target khác đạt; riêng smoke Windows x64 vẫn lỗi 5, không đạt
+  `HEALTH=204`. Các token đều xác minh session 2; caller control session 0 và
+  PsExec `-s -i 2` chạy được. Không coi thay đổi executable path là bản sửa lỗi.
+- Bước kế tiếp chỉ bổ sung chẩn đoán bằng helper chạy qua PsExec trực tiếp trong
+  session đích: ghi SID/logon SID từ WTS user token và SDDL của window station/
+  desktop thực tại session đó. Không sửa ACL trong probe; dùng kết quả để xác
+  định quyền/đối tượng còn thiếu trước khi thay đổi production.
+- Local Rust checks/build và debug server HTTP 200 đạt trước thay đổi script;
+  môi trường Linux không có PowerShell nên chưa chạy helper tại chỗ. Actions kế
+  cần kiểm tra helper/PowerShell và tiếp tục xác nhận smoke Windows runtime.
 
 ## Khắc phục tạo agent xuyên session trong job Windows — 2026-12-19
 
