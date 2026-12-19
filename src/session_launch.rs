@@ -36,10 +36,11 @@ use windows_sys::Win32::{
             WTSQueryUserToken,
         },
         Threading::{
-            CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT,
-            CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId, GetExitCodeProcess,
-            OpenProcess, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-            STARTF_USESHOWWINDOW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+            CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_CONSOLE, CREATE_NO_WINDOW,
+            CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess,
+            GetCurrentProcessId, GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESHOWWINDOW, STARTUPINFOW,
+            TerminateProcess, WaitForSingleObject,
         },
     },
 };
@@ -597,127 +598,137 @@ fn launch_with_token(
     let cwd_ptr = cwd.as_ref().map_or(null(), |value| value.as_ptr());
     let mut last_failure = String::new();
 
+    // Windows service launchers commonly request a fresh console for a process
+    // in another interactive session. Try both hidden-window/no-window and a
+    // hidden new console without inheriting any handle.
+    let creation_modes = [
+        (base_flags, "no-window"),
+        (
+            (base_flags & !CREATE_NO_WINDOW) | CREATE_NEW_CONSOLE,
+            "new-hidden-console",
+        ),
+    ];
     // If an environment block was created but Windows still denies process
     // creation, retry with a null environment as a separate diagnostic path.
-    // Retry an explicit interactive desktop, an empty desktop (let Windows
-    // select the station for the token's session), then NULL (inherit caller).
-    // Each attempt gets a fresh writable command line; never inherit handles or pipes.
+    // Retry explicit, session-selected (empty), then inherited desktop choices.
     let environment_attempts = if environment.is_some() { 2 } else { 1 };
-    for environment_attempt in 0..environment_attempts {
-        let use_environment = environment_attempt == 0 && environment.is_some();
-        let env_ptr = if use_environment {
-            environment.as_ref().map_or(null(), Environment::as_ptr)
-        } else {
-            null()
-        };
-        let mut flags = base_flags;
-        if use_environment {
-            flags |= CREATE_UNICODE_ENVIRONMENT;
-        }
-        for desktop in [Some(request.desktop.as_str()), Some(""), None] {
-            let mut command_line = wide(&request.cmdline);
-            let mut desktop_wide = desktop.map(wide);
-            let mut startup: STARTUPINFOW = unsafe { zeroed() };
-            startup.cb = size_of::<STARTUPINFOW>() as u32;
-            startup.dwFlags = STARTF_USESHOWWINDOW;
-            startup.wShowWindow = if request.visible { 1 } else { 0 };
-            if let Some(value) = desktop_wide.as_mut() {
-                startup.lpDesktop = value.as_mut_ptr();
+    for (creation_flags, creation_mode) in creation_modes {
+        for environment_attempt in 0..environment_attempts {
+            let use_environment = environment_attempt == 0 && environment.is_some();
+            let env_ptr = if use_environment {
+                environment.as_ref().map_or(null(), Environment::as_ptr)
+            } else {
+                null()
+            };
+            let mut flags = creation_flags;
+            if use_environment {
+                flags |= CREATE_UNICODE_ENVIRONMENT;
             }
-            let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
-            if impersonate_target && unsafe { ImpersonateLoggedOnUser(token) } == 0 {
-                let error = last_error("ImpersonateLoggedOnUser(target)");
-                log.push(format!(
-                    "{label}: impersonation=failed ({error}), desktop={desktop:?}, environment={}",
+            for desktop in [Some(request.desktop.as_str()), Some(""), None] {
+                let mut command_line = wide(&request.cmdline);
+                let mut desktop_wide = desktop.map(wide);
+                let mut startup: STARTUPINFOW = unsafe { zeroed() };
+                startup.cb = size_of::<STARTUPINFOW>() as u32;
+                startup.dwFlags = STARTF_USESHOWWINDOW;
+                startup.wShowWindow = if request.visible { 1 } else { 0 };
+                if let Some(value) = desktop_wide.as_mut() {
+                    startup.lpDesktop = value.as_mut_ptr();
+                }
+                let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
+                if impersonate_target && unsafe { ImpersonateLoggedOnUser(token) } == 0 {
+                    let error = last_error("ImpersonateLoggedOnUser(target)");
+                    log.push(format!(
+                    "{label}: impersonation=failed ({error}), creation={creation_mode}, desktop={desktop:?}, environment={}",
                     if use_environment { "block" } else { "none" }
                 ));
-                last_failure = error;
-                continue;
-            }
-            let launched = unsafe {
-                CreateProcessAsUserW(
-                    token,
-                    null(),
-                    command_line.as_mut_ptr(),
-                    null(),
-                    null(),
-                    0,
-                    flags,
-                    env_ptr,
-                    cwd_ptr,
-                    &startup,
-                    &mut process,
-                )
-            };
-            let launch_error = (launched == 0).then(|| last_error("CreateProcessAsUserW"));
-            if impersonate_target && unsafe { RevertToSelf() } == 0 {
-                let error = last_error("RevertToSelf after CreateProcessAsUserW");
-                if launched != 0 {
+                    last_failure = error;
+                    continue;
+                }
+                let launched = unsafe {
+                    CreateProcessAsUserW(
+                        token,
+                        null(),
+                        command_line.as_mut_ptr(),
+                        null(),
+                        null(),
+                        0,
+                        flags,
+                        env_ptr,
+                        cwd_ptr,
+                        &startup,
+                        &mut process,
+                    )
+                };
+                let launch_error = (launched == 0).then(|| last_error("CreateProcessAsUserW"));
+                if impersonate_target && unsafe { RevertToSelf() } == 0 {
+                    let error = last_error("RevertToSelf after CreateProcessAsUserW");
+                    if launched != 0 {
+                        unsafe {
+                            CloseHandle(process.hThread);
+                            TerminateProcess(process.hProcess, 1);
+                            WaitForSingleObject(process.hProcess, 5_000);
+                            CloseHandle(process.hProcess);
+                        }
+                    }
+                    eprintln!(
+                        "{label}: {error}; terminating manager to avoid leaked thread impersonation"
+                    );
+                    std::process::abort();
+                }
+                if let Some(error) = launch_error {
+                    log.push(format!(
+                    "{label}: {error}, creation={creation_mode}, desktop={desktop:?}, environment={}, impersonation={}, CREATE_BREAKAWAY_FROM_JOB=true",
+                    if use_environment { "block" } else { "none" },
+                    if impersonate_target { "target" } else { "none" }
+                ));
+                    last_failure = error;
+                    continue;
+                }
+
+                unsafe { CloseHandle(process.hThread) };
+                let mut actual_session = u32::MAX;
+                if unsafe { ProcessIdToSessionId(process.dwProcessId, &mut actual_session) } == 0 {
+                    let error = last_error("ProcessIdToSessionId for launched child");
                     unsafe {
-                        CloseHandle(process.hThread);
                         TerminateProcess(process.hProcess, 1);
                         WaitForSingleObject(process.hProcess, 5_000);
                         CloseHandle(process.hProcess);
                     }
+                    log.push(format!(
+                        "{label}: created PID {} but {error}",
+                        process.dwProcessId
+                    ));
+                    last_failure = error;
+                    continue;
                 }
-                eprintln!(
-                    "{label}: {error}; terminating manager to avoid leaked thread impersonation"
-                );
-                std::process::abort();
-            }
-            if let Some(error) = launch_error {
+                if actual_session != target_session {
+                    unsafe {
+                        TerminateProcess(process.hProcess, 1);
+                        WaitForSingleObject(process.hProcess, 5_000);
+                        CloseHandle(process.hProcess);
+                    }
+                    let error = format!(
+                        "CreateProcessAsUserW created PID {} in session {actual_session}, expected {target_session}",
+                        process.dwProcessId
+                    );
+                    log.push(format!("{label}: {error}"));
+                    last_failure = error;
+                    continue;
+                }
+                let pid = process.dwProcessId;
                 log.push(format!(
-                    "{label}: {error}, desktop={desktop:?}, environment={}, impersonation={}, CREATE_BREAKAWAY_FROM_JOB=true",
-                    if use_environment { "block" } else { "none" },
-                    if impersonate_target { "target" } else { "none" }
-                ));
-                last_failure = error;
-                continue;
-            }
-
-            unsafe { CloseHandle(process.hThread) };
-            let mut actual_session = u32::MAX;
-            if unsafe { ProcessIdToSessionId(process.dwProcessId, &mut actual_session) } == 0 {
-                let error = last_error("ProcessIdToSessionId for launched child");
-                unsafe {
-                    TerminateProcess(process.hProcess, 1);
-                    WaitForSingleObject(process.hProcess, 5_000);
-                    CloseHandle(process.hProcess);
-                }
-                log.push(format!(
-                    "{label}: created PID {} but {error}",
-                    process.dwProcessId
-                ));
-                last_failure = error;
-                continue;
-            }
-            if actual_session != target_session {
-                unsafe {
-                    TerminateProcess(process.hProcess, 1);
-                    WaitForSingleObject(process.hProcess, 5_000);
-                    CloseHandle(process.hProcess);
-                }
-                let error = format!(
-                    "CreateProcessAsUserW created PID {} in session {actual_session}, expected {target_session}",
-                    process.dwProcessId
-                );
-                log.push(format!("{label}: {error}"));
-                last_failure = error;
-                continue;
-            }
-            let pid = process.dwProcessId;
-            log.push(format!(
-                "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} desktop={desktop:?} environment={} impersonation={} CREATE_BREAKAWAY_FROM_JOB=true",
+                "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} creation={creation_mode} desktop={desktop:?} environment={} impersonation={} CREATE_BREAKAWAY_FROM_JOB=true",
                 if use_environment { "block" } else { "none" },
                 if impersonate_target { "target" } else { "none" }
             ));
-            return Ok(LaunchOutcome {
-                pid,
-                session: actual_session,
-                via: label.into(),
-                log: Vec::new(),
-                process: LaunchedProcess::new(process.hProcess),
-            });
+                return Ok(LaunchOutcome {
+                    pid,
+                    session: actual_session,
+                    via: label.into(),
+                    log: Vec::new(),
+                    process: LaunchedProcess::new(process.hProcess),
+                });
+            }
         }
     }
     Err(last_failure)
@@ -804,11 +815,12 @@ pub fn launch_in_session(
 
     let mut last_failure = String::new();
     type TokenFactory = fn(u32) -> Result<OwnedHandle, String>;
-    let token_factories: [(&str, TokenFactory, bool); 6] = [
+    let token_factories: [(&str, TokenFactory, bool); 7] = [
         ("user-wts-impersonated", user_token, true),
         ("user-wts-primary", user_token, false),
         ("user-duplicated-impersonated", duplicated_user_token, true),
         ("user-duplicated", duplicated_user_token, false),
+        ("system-impersonated", system_token_for_session, true),
         ("system", system_token_for_session, false),
         ("winlogon", winlogon_token, false),
     ];

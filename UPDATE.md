@@ -24,13 +24,14 @@
   block/none, job breakaway và token WTS trực tiếp. Điều này loại trừ lỗi app
   image, PsExec/runner chung và environment; nghiêng về quyền truy cập desktop/
   station hoặc ngữ cảnh impersonation của target.
-- Tài liệu Win32 yêu cầu tiến trình có quyền trên window station/desktop đích.
-  Thêm nhánh thử impersonate token WTS trong lúc gọi CreateProcessAsUserW, rồi
-  revert ngay; nếu RevertToSelf thất bại, kết thúc manager để không rò rỉ
-  impersonation sang worker. Từng attempt có log riêng.
+- Run `50547821493` xác nhận caller session 0 vẫn launch được; target session 2
+  tiếp tục lỗi 5 cả với impersonation WTS, nhưng runner không chứa nhánh SYSTEM
+  token impersonated / NEW_CONSOLE mới. Theo PAExec, đã thêm hai biến thể đó,
+  giữ console ẩn bằng `STARTF_USESHOWWINDOW`, và log tách từng token/mode.
+  `RevertToSelf` thất bại sẽ abort manager để không rò rỉ impersonation sang task khác.
 - Kiểm tra local sau thay đổi: Windows GNU cross-check, Clippy, Rust 187/187,
-  Node 283 đạt/2 skip, relay/standalone/Chromium smoke debug đạt. Chờ Actions mới
-  chạy commit kế tiếp để xác nhận impersonation có giải quyết DACL/session access.
+  Node 283 đạt/2 skip, relay/standalone/Chromium smoke debug đạt. Cần Actions mới
+  xác nhận nhánh SYSTEM impersonated / NEW_CONSOLE; chưa tuyên bố đã hết lỗi.
 
 ## Khắc phục tạo agent xuyên session trong job Windows — 2026-12-19
 
