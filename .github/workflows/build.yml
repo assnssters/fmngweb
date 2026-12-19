@@ -277,6 +277,7 @@ jobs:
             if ($report -notmatch 'Smoke manager enrolled in a breakaway-enabled Windows job' -or
                 $report -notmatch 'caller is in a Windows job=True' -or
                 $report -notmatch 'CREATE_BREAKAWAY_FROM_JOB=true' -or
+                $report -notmatch 'caller-session control' -or
                 $report -notmatch 'HEALTH=204') {
               throw "Cross-session smoke did not prove breakaway launch and authenticated health. Smoke report:`n$report"
             }

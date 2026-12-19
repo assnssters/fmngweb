@@ -18,19 +18,29 @@
   Không build release trong lượt này.
 - Binary debug đang chạy bằng dữ liệu tạm ở `http://127.0.0.1:18766`; `/login`
   và CSS đều trả HTTP 200.
-- Thêm log `IsProcessInJob` và ghi rõ `CREATE_BREAKAWAY_FROM_JOB=true` cho mỗi
-  lần thử. Windows smoke tự đặt manager vào một job cho phép breakaway và CI chỉ
-  nhận đạt khi report xác nhận job membership, cờ breakaway và health `204`.
-  Windows GNU `cargo check --all-targets` và Clippy đạt; runtime thật trên Windows
-  vẫn cần chạy lại để xác nhận session 2 -> 1.
+- Kết quả Windows mới: dù manager xác nhận ở trong job có `BREAKAWAY_OK` và mỗi
+  lần gọi đã dùng `CREATE_BREAKAWAY_FROM_JOB=true`, cả user/SYSTEM/winlogon vẫn
+  nhận lỗi 5. Vì vậy giả thuyết job là nguyên nhân duy nhất đã bị bác bỏ.
+  `PsExec -s -i 2 cmd` cũng thoát mã 1; cần phân biệt chính sách runner với lỗi
+  riêng `CreateProcessAsUserW`.
+- Thêm đối chứng chạy cùng `CreateProcessAsUserW` bằng token caller trong chính
+  session hiện tại; thử token WTS primary trực tiếp trước token duplicate, xác minh
+  `TokenSessionId`, và retry với environment null nếu env block không giúp. Sửa
+  lệnh PsExec đối chứng để gọi `cmd /c whoami /all` trực tiếp. Workflow yêu cầu
+  report chứa job membership, caller-session control, breakaway và health `204`,
+  nhưng lần Windows mới nhất vẫn thất bại trước health. Sau đó `cargo test`
+  đạt 187/187, Node đạt 283/2 skip, Clippy và Windows GNU check đạt; relay,
+  standalone và Chromium smoke debug đạt. Bản chẩn đoán mới cần kết quả Actions
+  tiếp theo để phân loại lỗi còn lại.
 
 ## Khắc phục tạo agent xuyên session trong job Windows — 2026-12-19
 
 - Log Windows mới cho thấy manager gọi từ session 2 tới session 1; các token user,
   SYSTEM và winlogon đều nhận `ERROR_ACCESS_DENIED`, kể cả khi bỏ `lpDesktop`.
-  Manager LocalSystem được handoff vào job kill-on-close riêng, nhưng job trước
-  đó không cho child break away. Đây là nguyên nhân phù hợp với lỗi chéo session:
-  process agent cố thừa kế job của manager.
+  Manager LocalSystem được handoff vào job kill-on-close riêng; ban đầu nghi job
+  không cho child break away. Kết quả mới cho thấy lỗi vẫn xảy ra dù smoke xác
+  nhận breakaway-enabled job và cờ breakaway đã bật, nên job không phải nguyên
+  nhân duy nhất.
 - Chỉ job của manager LocalSystem handoff bật `JOB_OBJECT_LIMIT_BREAKAWAY_OK`;
   các job shell/module/process giữ nguyên kill-on-close không-breakaway. Riêng
   agent dùng `CREATE_BREAKAWAY_FROM_JOB`; vòng đời vẫn do process handle/session

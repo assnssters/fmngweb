@@ -303,6 +303,32 @@ fn token_is_system(token: HANDLE) -> Result<bool, String> {
     }
 }
 
+fn token_session_id(token: HANDLE) -> Result<u32, String> {
+    let mut session_id = u32::MAX;
+    let mut returned = 0u32;
+    if unsafe {
+        GetTokenInformation(
+            token,
+            TokenSessionId,
+            (&raw mut session_id).cast(),
+            size_of::<u32>() as u32,
+            &mut returned,
+        )
+    } == 0
+    {
+        Err(format!(
+            "GetTokenInformation(TokenSessionId) failed: {}",
+            unsafe { GetLastError() }
+        ))
+    } else if returned != size_of::<u32>() as u32 {
+        Err(format!(
+            "GetTokenInformation(TokenSessionId) returned {returned} bytes"
+        ))
+    } else {
+        Ok(session_id)
+    }
+}
+
 fn user_token(session_id: u32) -> Result<OwnedHandle, String> {
     unsafe {
         let mut raw = null_handle();
@@ -312,9 +338,15 @@ fn user_token(session_id: u32) -> Result<OwnedHandle, String> {
                 GetLastError()
             ));
         }
-        let token = OwnedHandle::new(raw);
-        duplicate_primary_token(token.raw(), "user token")
+        // WTSQueryUserToken already returns a primary token suitable for
+        // CreateProcessAsUserW. Try it without changing its DACL/access rights.
+        Ok(OwnedHandle::new(raw))
     }
+}
+
+fn duplicated_user_token(session_id: u32) -> Result<OwnedHandle, String> {
+    let token = user_token(session_id)?;
+    duplicate_primary_token(token.raw(), "duplicated WTS user token")
 }
 
 fn system_token_for_session(session_id: u32) -> Result<OwnedHandle, String> {
@@ -497,6 +529,45 @@ fn last_error(context: &str) -> String {
     format!("{context}: {}", std::io::Error::last_os_error())
 }
 
+fn launch_in_caller_session(request: &LaunchRequest) -> Result<LaunchOutcome, String> {
+    let mut caller_session = u32::MAX;
+    unsafe {
+        if ProcessIdToSessionId(GetCurrentProcessId(), &mut caller_session) == 0 {
+            return Err(last_error("ProcessIdToSessionId(caller control)"));
+        }
+        let mut raw = null_handle();
+        if windows_sys::Win32::System::Threading::OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_DUPLICATE | TOKEN_QUERY,
+            &mut raw,
+        ) == 0
+        {
+            return Err(last_error("OpenProcessToken(caller control)"));
+        }
+        let source = OwnedHandle::new(raw);
+        let token = duplicate_primary_token(source.raw(), "caller control")
+            .map_err(|error| error.to_string())?;
+        let token_session = token_session_id(token.raw())?;
+        if token_session != caller_session {
+            return Err(format!(
+                "Caller control token belongs to session {token_session}, process is in session {caller_session}"
+            ));
+        }
+        let mut log = vec![format!(
+            "caller-session control target={caller_session}, token session={token_session}, CREATE_BREAKAWAY_FROM_JOB=true"
+        )];
+        let mut outcome = launch_with_token(
+            "caller-control",
+            token.raw(),
+            request,
+            caller_session,
+            &mut log,
+        )?;
+        outcome.log = log;
+        Ok(outcome)
+    }
+}
+
 fn launch_with_token(
     label: &str,
     token: HANDLE,
@@ -508,109 +579,116 @@ fn launch_with_token(
         Ok(environment) => Some(environment),
         Err(error) => {
             log.push(format!(
-                "{label}: CreateEnvironmentBlock failed ({error}); retrying without an environment"
+                "{label}: CreateEnvironmentBlock failed ({error}); trying without an environment"
             ));
             None
         }
     };
-    // The LocalSystem manager may live in WinMNG's kill-on-close job. Windows
-    // rejects cross-session CreateProcessAsUserW from that job unless the child
-    // explicitly breaks away and the owning job opted into BREAKAWAY_OK. Agent
-    // lifetime is tracked separately through its process handle.
-    let mut flags = CREATE_BREAKAWAY_FROM_JOB;
+    // The LocalSystem manager may live in a job. Cross-session launches try to
+    // break away, while the agent lifetime remains owned through its process handle.
+    let mut base_flags = CREATE_BREAKAWAY_FROM_JOB;
     if !request.visible {
-        flags |= CREATE_NO_WINDOW;
-    }
-    if environment.is_some() {
-        flags |= CREATE_UNICODE_ENVIRONMENT;
+        base_flags |= CREATE_NO_WINDOW;
     }
     let cwd = request.cwd.as_deref().map(wide);
     let cwd_ptr = cwd.as_ref().map_or(null(), |value| value.as_ptr());
     let mut last_failure = String::new();
 
-    // Retrying with no desktop can avoid a window-station ACL mismatch. Do not
-    // enable handle inheritance or STARTF_USESTDHANDLES: agents communicate
-    // over authenticated loopback TCP and command-line arguments.
-    for desktop in [Some(request.desktop.as_str()), None] {
-        // CreateProcessAsUserW may mutate lpCommandLine, so each desktop retry
-        // must receive a new writable copy of the original arguments.
-        let mut command_line = wide(&request.cmdline);
-        let mut desktop_wide = desktop.map(wide);
-        let mut startup: STARTUPINFOW = unsafe { zeroed() };
-        startup.cb = size_of::<STARTUPINFOW>() as u32;
-        startup.dwFlags = STARTF_USESHOWWINDOW;
-        startup.wShowWindow = if request.visible { 1 } else { 0 };
-        if let Some(value) = desktop_wide.as_mut() {
-            startup.lpDesktop = value.as_mut_ptr();
-        }
-        let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
-        let env_ptr = environment.as_ref().map_or(null(), Environment::as_ptr);
-        let launched = unsafe {
-            CreateProcessAsUserW(
-                token,
-                null(),
-                command_line.as_mut_ptr(),
-                null(),
-                null(),
-                0,
-                flags,
-                env_ptr,
-                cwd_ptr,
-                &startup,
-                &mut process,
-            )
+    // If an environment block was created but Windows still denies process
+    // creation, retry with a null environment as a separate diagnostic path.
+    // Each attempt also retries the desktop choice and gets a fresh writable
+    // command-line buffer. Never inherit handles or standard pipes.
+    let environment_attempts = if environment.is_some() { 2 } else { 1 };
+    for environment_attempt in 0..environment_attempts {
+        let use_environment = environment_attempt == 0 && environment.is_some();
+        let env_ptr = if use_environment {
+            environment.as_ref().map_or(null(), Environment::as_ptr)
+        } else {
+            null()
         };
-        if launched == 0 {
-            let error = last_error("CreateProcessAsUserW");
-            log.push(format!(
-                "{label}: {error}, desktop={desktop:?}, CREATE_BREAKAWAY_FROM_JOB=true"
-            ));
-            last_failure = error;
-            continue;
+        let mut flags = base_flags;
+        if use_environment {
+            flags |= CREATE_UNICODE_ENVIRONMENT;
         }
+        for desktop in [Some(request.desktop.as_str()), None] {
+            let mut command_line = wide(&request.cmdline);
+            let mut desktop_wide = desktop.map(wide);
+            let mut startup: STARTUPINFOW = unsafe { zeroed() };
+            startup.cb = size_of::<STARTUPINFOW>() as u32;
+            startup.dwFlags = STARTF_USESHOWWINDOW;
+            startup.wShowWindow = if request.visible { 1 } else { 0 };
+            if let Some(value) = desktop_wide.as_mut() {
+                startup.lpDesktop = value.as_mut_ptr();
+            }
+            let mut process: PROCESS_INFORMATION = unsafe { zeroed() };
+            let launched = unsafe {
+                CreateProcessAsUserW(
+                    token,
+                    null(),
+                    command_line.as_mut_ptr(),
+                    null(),
+                    null(),
+                    0,
+                    flags,
+                    env_ptr,
+                    cwd_ptr,
+                    &startup,
+                    &mut process,
+                )
+            };
+            if launched == 0 {
+                let error = last_error("CreateProcessAsUserW");
+                log.push(format!(
+                    "{label}: {error}, desktop={desktop:?}, environment={}, CREATE_BREAKAWAY_FROM_JOB=true",
+                    if use_environment { "block" } else { "none" }
+                ));
+                last_failure = error;
+                continue;
+            }
 
-        // The thread handle is not needed by the caller; close it immediately.
-        unsafe { CloseHandle(process.hThread) };
-        let mut actual_session = u32::MAX;
-        if unsafe { ProcessIdToSessionId(process.dwProcessId, &mut actual_session) } == 0 {
-            let error = last_error("ProcessIdToSessionId for launched child");
-            unsafe {
-                TerminateProcess(process.hProcess, 1);
-                WaitForSingleObject(process.hProcess, 5_000);
-                CloseHandle(process.hProcess);
+            unsafe { CloseHandle(process.hThread) };
+            let mut actual_session = u32::MAX;
+            if unsafe { ProcessIdToSessionId(process.dwProcessId, &mut actual_session) } == 0 {
+                let error = last_error("ProcessIdToSessionId for launched child");
+                unsafe {
+                    TerminateProcess(process.hProcess, 1);
+                    WaitForSingleObject(process.hProcess, 5_000);
+                    CloseHandle(process.hProcess);
+                }
+                log.push(format!(
+                    "{label}: created PID {} but {error}",
+                    process.dwProcessId
+                ));
+                last_failure = error;
+                continue;
             }
+            if actual_session != target_session {
+                unsafe {
+                    TerminateProcess(process.hProcess, 1);
+                    WaitForSingleObject(process.hProcess, 5_000);
+                    CloseHandle(process.hProcess);
+                }
+                let error = format!(
+                    "CreateProcessAsUserW created PID {} in session {actual_session}, expected {target_session}",
+                    process.dwProcessId
+                );
+                log.push(format!("{label}: {error}"));
+                last_failure = error;
+                continue;
+            }
+            let pid = process.dwProcessId;
             log.push(format!(
-                "{label}: created PID {} but {error}",
-                process.dwProcessId
+                "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} desktop={desktop:?} environment={} CREATE_BREAKAWAY_FROM_JOB=true",
+                if use_environment { "block" } else { "none" }
             ));
-            last_failure = error;
-            continue;
+            return Ok(LaunchOutcome {
+                pid,
+                session: actual_session,
+                via: label.into(),
+                log: Vec::new(),
+                process: LaunchedProcess::new(process.hProcess),
+            });
         }
-        if actual_session != target_session {
-            unsafe {
-                TerminateProcess(process.hProcess, 1);
-                WaitForSingleObject(process.hProcess, 5_000);
-                CloseHandle(process.hProcess);
-            }
-            let error = format!(
-                "CreateProcessAsUserW created PID {} in session {actual_session}, expected {target_session}",
-                process.dwProcessId
-            );
-            log.push(format!("{label}: {error}"));
-            last_failure = error;
-            continue;
-        }
-        let pid = process.dwProcessId;
-        log.push(format!(
-            "{label}: CreateProcessAsUserW OK pid={pid} session={actual_session} desktop={desktop:?} CREATE_BREAKAWAY_FROM_JOB=true"
-        ));
-        return Ok(LaunchOutcome {
-            pid,
-            session: actual_session,
-            via: label.into(),
-            log: Vec::new(),
-            process: LaunchedProcess::new(process.hProcess),
-        });
     }
     Err(last_failure)
 }
@@ -696,8 +774,9 @@ pub fn launch_in_session(
 
     let mut last_failure = String::new();
     type TokenFactory = fn(u32) -> Result<OwnedHandle, String>;
-    let token_factories: [(&str, TokenFactory); 3] = [
-        ("user", user_token),
+    let token_factories: [(&str, TokenFactory); 4] = [
+        ("user-wts-primary", user_token),
+        ("user-duplicated", duplicated_user_token),
         ("system", system_token_for_session),
         ("winlogon", winlogon_token),
     ];
@@ -710,6 +789,25 @@ pub fn launch_in_session(
                 continue;
             }
         };
+        match token_session_id(token.raw()) {
+            Ok(actual) if actual == session_id => {
+                log.push(format!("{label} token session={actual}"));
+            }
+            Ok(actual) => {
+                let error =
+                    format!("{label} token belongs to session {actual}, expected {session_id}");
+                log.push(error.clone());
+                last_failure = error;
+                continue;
+            }
+            Err(error) => {
+                log.push(format!(
+                    "{label} token session could not be verified: {error}"
+                ));
+                last_failure = error;
+                continue;
+            }
+        }
         match launch_with_token(label, token.raw(), request, session_id, &mut log) {
             Ok(mut outcome) => {
                 outcome.log = log;
@@ -785,6 +883,37 @@ pub fn session_diagnostics(session_id: u32) -> Vec<String> {
             }
         }
         Err(error) => result.push(format!("Session diagnostic whoami launch failed: {error}")),
+    }
+
+    let caller_output = r#"C:\ProgramData\fmngweb-diag\whoami-caller.txt"#;
+    let caller_command =
+        format!(r#""C:\Windows\System32\cmd.exe" /d /s /c "whoami /all > {caller_output} 2>&1""#);
+    let mut caller_request = LaunchRequest::new(caller_command);
+    caller_request.cwd = Some(r#"C:\Windows\System32"#.to_owned());
+    match launch_in_caller_session(&caller_request) {
+        Ok(outcome) => {
+            result.extend(outcome.log.iter().cloned());
+            result.push(format!(
+                "Session diagnostic caller-session control launched pid={} session={}; output={caller_output}",
+                outcome.pid, outcome.session
+            ));
+            match outcome.process.wait(Duration::from_secs(10)) {
+                Ok(true) => match outcome.process.exit_code() {
+                    Ok(code) => {
+                        result.push(format!("Caller-session control cmd.exe exit code={code}"))
+                    }
+                    Err(error) => result.push(error),
+                },
+                Ok(false) => {
+                    result.push("Caller-session control cmd.exe timed out; terminating it".into());
+                    if let Err(error) = outcome.process.terminate(1) {
+                        result.push(error);
+                    }
+                }
+                Err(error) => result.push(error),
+            }
+        }
+        Err(error) => result.push(format!("Caller-session control launch failed: {error}")),
     }
     result
 }

@@ -54,13 +54,13 @@ try {
     }
     if ($psexec -and (Test-Path -LiteralPath $psexec)) {
         Remove-Item -LiteralPath $psexecReport -Force -ErrorAction SilentlyContinue
-        & $psexec -accepteula -s -i $TargetSession $env:ComSpec /d /s /c "whoami > `"$psexecReport`" 2>&1" 2>&1 |
+        & $psexec -accepteula -s -i $TargetSession $env:ComSpec /d /c whoami /all 2>&1 |
+            Tee-Object -FilePath $psexecReport |
             Out-File -LiteralPath (Join-Path $diag 'psexec-launch.txt') -Encoding utf8
         $psexecCode = $LASTEXITCODE
         "PsExec exit code: $psexecCode" | Add-Content -LiteralPath (Join-Path $diag 'psexec-launch.txt')
-        $psexecDeadline = (Get-Date).AddSeconds(30)
-        while (-not (Test-Path -LiteralPath $psexecReport) -and (Get-Date) -lt $psexecDeadline) {
-            Start-Sleep -Milliseconds 250
+        if (-not (Test-Path -LiteralPath $psexecReport)) {
+            'PsExec produced no whoami output.' | Add-Content -LiteralPath (Join-Path $diag 'psexec-launch.txt')
         }
     } else {
         'PsExec executable unavailable; no psexec comparison was run.' |
@@ -90,7 +90,7 @@ try {
     $failure = $_ | Out-String
     $failure | Add-Content -LiteralPath $ResultPath -Encoding utf8
     $failure | Write-Output
-    foreach ($name in @('qwinsta.txt', 'priv.txt', 'task.txt', 'acl.txt', 'psexec-launch.txt', 'psexec.txt', 'whoami-session-*.txt')) {
+    foreach ($name in @('qwinsta.txt', 'priv.txt', 'task.txt', 'acl.txt', 'psexec-launch.txt', 'psexec.txt', 'whoami-session-*.txt', 'whoami-caller.txt')) {
         foreach ($path in (Get-ChildItem -LiteralPath $diag -Filter $name -File -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)) {
             $section = @(
                 "===== $([IO.Path]::GetFileName($path)) ====="
