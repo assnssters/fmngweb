@@ -193,7 +193,7 @@ async function main() {
         assert.equal(stats.total, 2, 'relay stats count registered machines');
         assert.equal(stats.online, 2, 'relay stats count online machines');
         assert.equal(stats.offline, 0, 'relay stats count offline machines');
-        assert.equal(stats.offline_retention_days, 20, 'offline machines are retained for 20 days');
+        assert.equal(stats.offline_retention_days, 18, 'offline machines are retained for 18 days');
         assert.ok(stats.refresh_ms >= 10000 && stats.refresh_ms <= 15000, 'relay list refresh stays between 10 and 15 seconds');
         assert.equal(stats.stagger_ms, 300, 'per-machine checks are staggered by 300 ms');
         const settingsPage = await fetch(base + '/settings');

@@ -1,7 +1,7 @@
 //! Async HTTP/WebSocket forwarding. Protocol v1 remains compatible with the
 //! original relay; two Rust peers negotiate bounded, chunked HTTP transport.
 use axum::{
-    Router,
+    Extension, Router,
     body::{Body, Bytes},
     extract::{
         ConnectInfo, DefaultBodyLimit, OriginalUri, Path, Query, State, WebSocketUpgrade,
@@ -25,7 +25,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-    sync::{Semaphore, mpsc, oneshot},
+    sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot},
     task::JoinSet,
 };
 #[cfg(test)]
@@ -44,7 +44,7 @@ const MAX_TUNNELS: usize = 32;
 const MAX_CLIENTS: usize = 2048;
 const IDLE: Duration = Duration::from_secs(40);
 /// Offline clients are removed once their last heartbeat is this old.
-const OFFLINE_RETENTION: Duration = Duration::from_secs(20 * 24 * 60 * 60);
+const OFFLINE_RETENTION: Duration = Duration::from_secs(18 * 24 * 60 * 60);
 /// Stagger new registrations so a relay full of machines does not answer
 /// every client's first probe in the same instant.
 const REGISTER_STAGGER: Duration = Duration::from_millis(300);
@@ -116,6 +116,164 @@ fn header_text(value: &HeaderValue) -> Option<&str> {
     std::str::from_utf8(value.as_bytes()).ok()
 }
 
+/// Peer address of the current request. The relay server supplies it per
+/// connection; the router default covers direct dispatches such as tests.
+type Peer = Extension<ConnectInfo<SocketAddr>>;
+
+/// Format an address for a URL, bracketing IPv6 literals.
+fn host_text(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    }
+}
+
+/// The address a peer claims to have reached us through. Forwarded headers
+/// are only meaningful when the direct peer is a local proxy, so a remote
+/// client cannot spoof its observed address.
+fn forwarded_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr> {
+    if !peer.is_some_and(|peer| peer.ip().is_loopback()) {
+        return None;
+    }
+    let forwarded = headers
+        .get("x-forwarded-for")
+        .and_then(header_text)
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .and_then(|value| value.parse().ok());
+    forwarded.or_else(|| {
+        headers
+            .get("x-real-ip")
+            .and_then(header_text)
+            .map(str::trim)
+            .and_then(|value| value.parse().ok())
+    })
+}
+
+/// The best address to show for a connection: the forwarded client address
+/// behind a local proxy, otherwise the TCP peer itself.
+fn observed_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr> {
+    forwarded_ip(headers, peer).or_else(|| peer.map(|peer| peer.ip()))
+}
+
+/// Non-loopback, non-link-local interface addresses, most useful first.
+fn local_interface_ips() -> Vec<IpAddr> {
+    let networks = sysinfo::Networks::new_with_refreshed_list();
+    let mut ips: Vec<IpAddr> = networks
+        .values()
+        .flat_map(|data| data.ip_networks().iter().map(|network| network.addr))
+        .filter(|ip| match ip {
+            IpAddr::V4(v4) => !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified(),
+            IpAddr::V6(v6) => {
+                !v6.is_loopback() && !v6.is_unspecified() && (v6.segments()[0] & 0xffc0) != 0xfe80
+            }
+        })
+        .collect();
+    // Prefer private LAN addresses: a machine is usually reached over them.
+    ips.sort_by_key(|ip| match ip {
+        IpAddr::V4(v4) => (0, u32::from(*v4)),
+        IpAddr::V6(v6) => (1, u32::from(v6.segments()[0]) << 16),
+    });
+    ips.dedup();
+    ips
+}
+
+/// Query a public-IP service with a short timeout. Only plain IP text is
+/// accepted, so a hostile or broken service cannot inject markup or a URL.
+async fn lookup_public_ip(client: &reqwest::Client, url: &str) -> Option<String> {
+    let response = tokio::time::timeout(Duration::from_secs(3), client.get(url).send())
+        .await
+        .ok()?
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let text = tokio::time::timeout(Duration::from_secs(2), response.text())
+        .await
+        .ok()?
+        .ok()?;
+    text.trim().parse::<IpAddr>().ok().map(|ip| ip.to_string())
+}
+
+const PUBLIC_IP_SOURCES: [&str; 2] = ["https://api.ipify.org", "https://ifconfig.me/ip"];
+/// Public lookups are cached this long; a failure is cached briefly too so an
+/// offline relay does not retry on every page poll.
+const PUBLIC_IP_TTL: Duration = Duration::from_secs(5 * 60);
+const PUBLIC_IP_FAILURE_TTL: Duration = Duration::from_secs(30);
+
+impl Relay {
+    async fn public_ip(&self) -> Option<String> {
+        fn cached(cell: &Mutex<Option<(Instant, Option<String>)>>) -> Option<Option<String>> {
+            let slot = cell.lock().unwrap();
+            let (at, value) = slot.as_ref()?;
+            let ttl = if value.is_some() {
+                PUBLIC_IP_TTL
+            } else {
+                PUBLIC_IP_FAILURE_TTL
+            };
+            (at.elapsed() < ttl).then(|| value.clone())
+        }
+        if let Some(value) = cached(&self.public_ip) {
+            return value;
+        }
+        // One lookup at a time: concurrent pollers wait for the same result
+        // instead of each starting their own outbound request.
+        static LOOKUP: AsyncMutex<()> = AsyncMutex::const_new(());
+        let _guard = LOOKUP.lock().await;
+        if let Some(value) = cached(&self.public_ip) {
+            return value;
+        }
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .ok();
+        let mut value = None;
+        if let Some(client) = client {
+            for url in PUBLIC_IP_SOURCES {
+                if let Some(ip) = lookup_public_ip(&client, url).await {
+                    value = Some(ip);
+                    break;
+                }
+            }
+        }
+        *self.public_ip.lock().unwrap() = Some((Instant::now(), value.clone()));
+        value
+    }
+
+    /// Everything the UI needs to describe where a manager should connect.
+    /// Public lookups are cached, so this stays cheap under the 12 s poll.
+    async fn address_info(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> Value {
+        let port = self.listen_port.get().copied().unwrap_or(0);
+        let scheme = if self.https { "https" } else { "http" };
+        let observed = forwarded_ip(headers, peer).map(|ip| ip.to_string());
+        let local = local_interface_ips()
+            .into_iter()
+            .map(host_text)
+            .collect::<Vec<_>>();
+        let public = self.public_ip().await;
+        let primary = observed
+            .clone()
+            .or_else(|| public.clone())
+            .or_else(|| local.first().cloned());
+        let command_addr = primary
+            .as_ref()
+            .map(|ip| format!("{ip}:{port}"))
+            .unwrap_or_else(|| format!("127.0.0.1:{port}"));
+        json!({
+            "address": primary.unwrap_or_default(),
+            "port": port,
+            "scheme": scheme,
+            "url": format!("{scheme}://{}:{port}", local.first().map(String::as_str).unwrap_or("127.0.0.1")),
+            "observed": observed,
+            "public": public,
+            "local": local,
+            "command_addr": command_addr,
+            "detected": observed.is_some() || public.is_some(),
+        })
+    }
+}
+
 #[derive(Clone)]
 struct Live {
     generation: String,
@@ -124,6 +282,12 @@ struct Live {
     streaming: bool,
     binary_ws: bool,
     ws_flow_control: bool,
+    /// TCP peer of the control connection, as observed by the relay.
+    peer_ip: Option<IpAddr>,
+    /// Milliseconds from the WS upgrade to the client's `hello_ack` reply.
+    connect_ms: Option<u64>,
+    /// Latest heartbeat round-trip in milliseconds.
+    rtt_ms: Option<u64>,
 }
 struct Pending {
     owner: String,
@@ -160,8 +324,50 @@ struct Relay {
     /// Admission order of registrations, used to stagger their first probe.
     register_order: Mutex<Vec<String>>,
     started: Instant,
+    /// The port the HTTP listener actually bound, including port 0. Set once
+    /// at startup so the admin page can describe where a manager connects.
+    listen_port: std::sync::OnceLock<u16>,
+    /// Whether this relay serves HTTPS, used for the manager connect URL.
+    https: bool,
+    /// Short-lived cache for the detected public address, so page and API
+    /// requests never each trigger an outbound lookup.
+    public_ip: Mutex<Option<(Instant, Option<String>)>>,
 }
 type Shared = Arc<Relay>;
+
+/// One machine as exposed by `/api/clients`. Collected under the relay lock
+/// and serialized after it is released.
+#[derive(serde::Serialize)]
+struct ClientView {
+    id: String,
+    online: bool,
+    last_seen: u64,
+    first_seen: u64,
+    hostname: String,
+    os: String,
+    os_version: String,
+    arch: String,
+    /// The machine's own reported local address.
+    addr: String,
+    /// The public/peer address the relay observed for the connection.
+    public_addr: Option<String>,
+    cpu: String,
+    cpu_cores: Option<u64>,
+    ram_gb: Option<f64>,
+    version: String,
+    /// Milliseconds from the WebSocket upgrade to `hello_ack`.
+    connect_ms: Option<u64>,
+    /// Latest heartbeat round trip.
+    rtt_ms: Option<u64>,
+    connect_url: String,
+}
+
+/// Relay-level counters shared by `/api/stats` and the address block.
+struct RelayCounters {
+    total: usize,
+    online: usize,
+    uptime: u64,
+}
 
 struct PendingGuard {
     state: Shared,
@@ -338,6 +544,12 @@ fn state_router(state: Shared) -> Router {
         .route("/winmng/{client_id}/web/{*path}", any(proxy_http))
         .route("/winmng/{client_id}/wsp/ws/{*path}", get(browser_upgrade))
         .layer(DefaultBodyLimit::disable())
+        // The server inserts the real peer per connection; this default keeps
+        // direct dispatches (tests) working and is replaced when present.
+        .layer(Extension(ConnectInfo(SocketAddr::from((
+            [127, 0, 0, 1],
+            0,
+        )))))
         .with_state(state)
 }
 #[allow(dead_code)]
@@ -404,12 +616,16 @@ pub async fn serve_with_token_tls_and_root(
         token,
         register_order: Mutex::new(Vec::new()),
         started: Instant::now(),
+        listen_port: std::sync::OnceLock::new(),
+        https: tls.is_some(),
+        public_ip: Mutex::new(None),
     });
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
+    let listen_port = listener.local_addr()?.port();
+    let _ = state.listen_port.set(listen_port);
     println!(
-        "svtwinmng listening on {}://{host}:{}",
+        "svtwinmng listening on {}://{host}:{listen_port}",
         if tls.is_some() { "https" } else { "http" },
-        listener.local_addr()?.port()
     );
     let persist_state = state.clone();
     let saver = tokio::spawn(async move {
@@ -418,7 +634,7 @@ pub async fn serve_with_token_tls_and_root(
             interval.tick().await;
             prune_offline(&persist_state);
             if let Err(e) = save_state(&persist_state).await {
-                eprintln!("[Relay] state save: {e}");
+                crate::logging::error(format!("[Relay] state save: {e}"));
             }
         }
     });
@@ -501,7 +717,10 @@ fn remove_expired(inner: &mut Inner, now: u64) -> usize {
 fn prune_offline(state: &Shared) {
     let removed = remove_expired(&mut state.inner.lock().unwrap(), crate::now() as u64);
     if removed > 0 {
-        eprintln!("[Relay] removed {removed} client(s) offline for 20 days");
+        eprintln!(
+            "[Relay] removed {removed} client(s) offline for {} days",
+            OFFLINE_RETENTION.as_secs() / (24 * 60 * 60)
+        );
     }
 }
 
@@ -519,14 +738,21 @@ fn remove_client(state: &Shared, id: &str) -> bool {
     inner.records.remove(id).is_some()
 }
 
-async fn control_upgrade(State(state): State<Shared>, ws: WebSocketUpgrade) -> Response {
+async fn control_upgrade(
+    State(state): State<Shared>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let peer_ip = observed_ip(&headers, Some(peer));
+    let upgraded = Instant::now();
     ws.read_buffer_size(16 * 1024)
         .write_buffer_size(16 * 1024)
         .max_message_size(V1_LIMIT * 2)
         .max_frame_size(V1_LIMIT * 2)
-        .on_upgrade(move |socket| control(socket, state))
+        .on_upgrade(move |socket| control(socket, state, peer_ip, upgraded))
 }
-async fn control(socket: WebSocket, state: Shared) {
+async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>, upgraded: Instant) {
     let (mut sink, mut source) = socket.split();
     let (tx, mut rx) = Wire::channel(8);
     let mut writer = tokio::spawn(async move {
@@ -543,6 +769,7 @@ async fn control(socket: WebSocket, state: Shared) {
     let _writer_guard = AbortOnDrop(writer.abort_handle());
     let generation = crate::random_id();
     let mut identity = String::new();
+    let mut heartbeat_sent: Option<Instant> = None;
     loop {
         let received = tokio::select! {
             message=tokio::time::timeout(IDLE,source.next())=>message,
@@ -620,6 +847,9 @@ async fn control(socket: WebSocket, state: Shared) {
                             streaming: data["stream"].as_bool().unwrap_or(false),
                             binary_ws: data["binary_ws"].as_bool().unwrap_or(false),
                             ws_flow_control: data["ws_flow_control"].as_bool().unwrap_or(false),
+                            peer_ip,
+                            connect_ms: None,
+                            rtt_ms: None,
                         },
                     );
                     let record = inner
@@ -661,6 +891,12 @@ async fn control(socket: WebSocket, state: Shared) {
             {
                 break;
             }
+            // The manager receives hello_ack only after the upgrade, so the
+            // elapsed time here is the practical connect latency.
+            let connect_ms = upgraded.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            if let Some(live) = state.inner.lock().unwrap().live.get_mut(&identity) {
+                live.connect_ms = Some(connect_ms);
+            }
             continue;
         }
         if identity.is_empty() {
@@ -675,6 +911,13 @@ async fn control(socket: WebSocket, state: Shared) {
                 break;
             }
             live.last_seen = Instant::now();
+            if kind == "hb_ack" {
+                // Round trip of the heartbeat this relay sent, kept per live
+                // client so the page shows the freshest latency.
+                if let Some(sent) = heartbeat_sent.take() {
+                    live.rtt_ms = Some(sent.elapsed().as_millis().min(u64::MAX as u128) as u64);
+                }
+            }
             if kind == "hb"
                 && let Some(record) = inner.records.get_mut(&identity)
             {
@@ -683,6 +926,7 @@ async fn control(socket: WebSocket, state: Shared) {
         }
         match kind {
             "hb" => {
+                heartbeat_sent = Some(Instant::now());
                 let _ = tx.try_send(json!({"type":"hb_ack"}));
             }
             "http_response" | "http_response_start" => {
@@ -1490,13 +1734,14 @@ async fn admin_logout(State(state): State<Shared>, headers: HeaderMap) -> Respon
     response
 }
 
-async fn admin_settings(State(state): State<Shared>, headers: HeaderMap) -> Response {
+async fn admin_settings(State(state): State<Shared>, headers: HeaderMap, peer: Peer) -> Response {
     if !admin_authorized(&state, &headers) {
         return unauthorized();
     }
+    let address = state.address_info(&headers, Some(peer.0.0)).await;
     let root = state.admin_root.clone();
     match tokio::task::spawn_blocking(move || crate::config::load(&root)).await {
-        Ok(Ok(config)) => axum::Json(json!({"http":config.http})).into_response(),
+        Ok(Ok(config)) => axum::Json(json!({"http":config.http,"address":address})).into_response(),
         Ok(Err(error)) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
@@ -1548,50 +1793,62 @@ async fn clients(
                 .to_lowercase()
         })
         .unwrap_or_default();
-    let mut clients = {
+    // Only plain values are copied out under the lock; JSON is built from
+    // them afterwards so a large machine list never blocks the relay.
+    let mut views = {
         let inner = state.inner.lock().unwrap();
-        inner
-            .records
-            .iter()
-            .filter(|(id, record)| {
-                valid_id(id)
-                    && (q.is_empty()
-                        || [
-                            id.as_str(),
-                            record["meta"]["hostname"].as_str().unwrap_or(""),
-                            record["meta"]["os"].as_str().unwrap_or(""),
-                            record["meta"]["addr"].as_str().unwrap_or(""),
-                            record["meta"]["cpu"].as_str().unwrap_or(""),
-                        ]
-                        .iter()
-                        .any(|field| field.to_lowercase().contains(&q)))
-            })
-            .map(|(id, record)| {
-                json!({
-                    "id":id,
-                    "online":inner.live.get(id).is_some_and(|live| live.last_seen.elapsed() < IDLE),
-                    "last_seen":record["last_seen"].as_u64().unwrap_or(0),
-                    "first_seen":record["first_seen"].as_u64().unwrap_or(0),
-                    "hostname":record["meta"]["hostname"],
-                    "os":record["meta"]["os"],
-                    "os_version":record["meta"]["os_version"],
-                    "arch":record["meta"]["arch"],
-                    "addr":record["meta"]["addr"],
-                    "cpu":record["meta"]["cpu"],
-                    "cpu_cores":record["meta"]["cpu_cores"],
-                    "ram_gb":record["meta"]["ram_gb"],
-                    "version":record["meta"]["version"],
-                    "connect_url":format!("/winmng/{id}/web/")
-                })
-            })
-            .collect::<Vec<_>>()
+        let mut views = Vec::new();
+        for (id, record) in &inner.records {
+            if !valid_id(id) {
+                continue;
+            }
+            let meta = &record["meta"];
+            let field = |key: &str| meta[key].as_str().unwrap_or("");
+            if !q.is_empty()
+                && ![
+                    id.as_str(),
+                    field("hostname"),
+                    field("os"),
+                    field("addr"),
+                    field("cpu"),
+                ]
+                .iter()
+                .any(|value| value.to_lowercase().contains(&q))
+            {
+                continue;
+            }
+            let live = inner
+                .live
+                .get(id)
+                .filter(|live| live.last_seen.elapsed() < IDLE);
+            views.push(ClientView {
+                id: id.clone(),
+                online: live.is_some(),
+                last_seen: record["last_seen"].as_u64().unwrap_or(0),
+                first_seen: record["first_seen"].as_u64().unwrap_or(0),
+                hostname: field("hostname").to_owned(),
+                os: field("os").to_owned(),
+                os_version: field("os_version").to_owned(),
+                arch: field("arch").to_owned(),
+                addr: field("addr").to_owned(),
+                public_addr: live.and_then(|live| live.peer_ip).map(|ip| ip.to_string()),
+                cpu: field("cpu").to_owned(),
+                cpu_cores: meta["cpu_cores"].as_u64(),
+                ram_gb: meta["ram_gb"].as_f64(),
+                version: field("version").to_owned(),
+                connect_ms: live.and_then(|live| live.connect_ms),
+                rtt_ms: live.and_then(|live| live.rtt_ms),
+                connect_url: format!("/winmng/{id}/web/"),
+            });
+        }
+        views
     };
-    clients.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    axum::Json(json!({"clients":clients}))
+    views.sort_by(|a, b| a.id.cmp(&b.id));
+    axum::Json(json!({"clients":views}))
 }
 
-/// Public machine list plus relay counters used by the start page.
-async fn stats(State(state): State<Shared>) -> axum::Json<Value> {
+/// Counters shared by the stats endpoint and the address block.
+fn relay_counters(state: &Relay) -> RelayCounters {
     let (total, online) = {
         let inner = state.inner.lock().unwrap();
         (
@@ -1605,14 +1862,26 @@ async fn stats(State(state): State<Shared>) -> axum::Json<Value> {
                 .count(),
         )
     };
+    RelayCounters {
+        total,
+        online,
+        uptime: state.started.elapsed().as_secs(),
+    }
+}
+
+/// Public machine list plus relay counters used by the start page.
+async fn stats(State(state): State<Shared>, headers: HeaderMap, peer: Peer) -> axum::Json<Value> {
+    let counters = relay_counters(&state);
+    let address = state.address_info(&headers, Some(peer.0.0)).await;
     axum::Json(json!({
-        "total": total,
-        "online": online,
-        "offline": total.saturating_sub(online),
-        "uptime": state.started.elapsed().as_secs(),
+        "total": counters.total,
+        "online": counters.online,
+        "offline": counters.total.saturating_sub(counters.online),
+        "uptime": counters.uptime,
         "refresh_ms": PAGE_REFRESH_MS,
         "stagger_ms": PAGE_STAGGER_MS,
         "offline_retention_days": OFFLINE_RETENTION.as_secs() / (24 * 60 * 60),
+        "address": address,
     }))
 }
 
@@ -1640,7 +1909,7 @@ async fn delete_client(
             .into_response();
     }
     if let Err(error) = save_state(&state).await {
-        eprintln!("[Relay] cannot persist client removal: {error}");
+        crate::logging::error(format!("[Relay] cannot persist client removal: {error}"));
     }
     axum::Json(json!({"status":"ok","id":id})).into_response()
 }
@@ -1652,18 +1921,185 @@ const SETTINGS_HTML: &str = crate::assets::RELAY_SETTINGS;
 const ADMIN_HTML: &str = crate::assets::RELAY_ADMIN;
 
 // Outbound manager connection -------------------------------------------------
-fn control_url(server: &str) -> String {
-    let s = server.trim().trim_end_matches('/');
-    let s = if let Some(s) = s.strip_prefix("https://") {
-        format!("wss://{s}")
-    } else if let Some(s) = s.strip_prefix("http://") {
-        format!("ws://{s}")
-    } else if s.starts_with("ws://") || s.starts_with("wss://") {
-        s.to_owned()
-    } else {
-        format!("ws://{s}")
+/// Default relay listener port when a bare IP/host is configured.
+pub const DEFAULT_RELAY_PORT: u16 = 8766;
+/// Fixed wait before reconnecting to a relay that failed.
+const RECONNECT_WAIT: Duration = Duration::from_secs(12);
+/// Spacing between concurrent relay connections by relay index.
+const CONNECT_STAGGER: Duration = Duration::from_millis(300);
+/// A connection that stayed alive this long counts as healthy.
+const HEALTHY_CONNECTION: Duration = Duration::from_secs(30);
+
+/// Normalize one configured relay into a full base URL.
+///
+/// Accepts `ip`, `ip:port`, `host:port`, `http://…`, `https://…`, `ws://…`
+/// and `wss://…`. A bare address gets `http://` and the default relay port;
+/// an explicit scheme is respected as written (so a reverse-proxied
+/// `https://relay.example` keeps the scheme's default port). Bracketed IPv6
+/// addresses keep their brackets while a port is added.
+pub fn normalize_relay(server: &str) -> Option<String> {
+    let trimmed = server.trim();
+    if trimmed.is_empty() || trimmed.len() > crate::config::MAX_RELAY_URL || trimmed.contains('\0')
+    {
+        return None;
+    }
+    let (scheme, rest) = match trimmed.split_once("://") {
+        Some((scheme, rest)) => {
+            let scheme = scheme.to_ascii_lowercase();
+            let scheme = match scheme.as_str() {
+                "http" | "ws" => "http",
+                "https" | "wss" => "https",
+                _ => return None,
+            };
+            (scheme, rest)
+        }
+        None => ("http", trimmed),
     };
-    format!("{s}/winmng/ws")
+    let rest = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if rest.is_empty() {
+        return None;
+    }
+    let has_port = if rest.starts_with('[') {
+        // [ipv6] or [ipv6]:port
+        let inner = rest.strip_prefix('[')?;
+        let end = inner.find(']')?;
+        let after = &inner[end + 1..];
+        if after.is_empty() {
+            false
+        } else {
+            let port = after.strip_prefix(':')?;
+            validate_port(port)?;
+            true
+        }
+    } else {
+        match rest.rsplit_once(':') {
+            Some((host, port)) => {
+                if host.contains(':') {
+                    // Unbracketed IPv6 without a port is ambiguous; reject it so
+                    // the operator gets a clear error instead of a wrong host.
+                    return None;
+                }
+                if host.is_empty() {
+                    return None;
+                }
+                validate_port(port)?;
+                true
+            }
+            None => false,
+        }
+    };
+    let explicit_scheme = trimmed.contains("://");
+    let authority = if has_port || explicit_scheme {
+        rest.to_owned()
+    } else {
+        format!("{rest}:{DEFAULT_RELAY_PORT}")
+    };
+    Some(format!("{scheme}://{authority}"))
+}
+
+fn validate_port(port: &str) -> Option<()> {
+    match port.parse::<u16>() {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(()),
+    }
+}
+
+/// Merge the legacy `server` URL and `relay.servers` into one normalized,
+/// deduplicated list of at most `MAX_RELAY_SERVERS` relays.
+pub fn relay_targets(legacy: Option<&str>, servers: &[String]) -> Result<Vec<String>, String> {
+    let mut raw: Vec<String> = legacy
+        .into_iter()
+        .chain(servers.iter().map(String::as_str))
+        .filter(|server| !server.trim().is_empty())
+        .map(str::to_owned)
+        .collect();
+    crate::config::dedup_servers(&mut raw);
+    let mut targets = Vec::with_capacity(raw.len());
+    for server in &raw {
+        let normalized =
+            normalize_relay(server).ok_or_else(|| format!("Invalid relay URL: {server}"))?;
+        if !targets.contains(&normalized) {
+            targets.push(normalized);
+        }
+    }
+    if targets.len() > crate::config::MAX_RELAY_SERVERS {
+        return Err(format!(
+            "Too many relays: {} configured, at most {} are supported",
+            targets.len(),
+            crate::config::MAX_RELAY_SERVERS
+        ));
+    }
+    Ok(targets)
+}
+
+/// Host (without brackets) and explicit port of a relay URL. The port stays
+/// `None` unless the operator wrote one, so a bare IP can match every entry on
+/// that host.
+pub fn relay_host(server: &str) -> Option<(String, Option<u16>)> {
+    let trimmed = server.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return None;
+    }
+    let rest = match trimmed.split_once("://") {
+        Some((scheme, rest)) => {
+            let scheme = scheme.to_ascii_lowercase();
+            if !matches!(scheme.as_str(), "http" | "https" | "ws" | "wss") {
+                return None;
+            }
+            rest
+        }
+        None => trimmed,
+    };
+    let rest = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if let Some(inner) = rest.strip_prefix('[') {
+        let end = inner.find(']')?;
+        let host = inner[..end].to_owned();
+        let port = match inner[end + 1..].strip_prefix(':') {
+            Some(port) => Some(port.parse::<u16>().ok().filter(|port| *port > 0)?),
+            None if inner[end + 1..].is_empty() => None,
+            None => return None,
+        };
+        Some((host, port))
+    } else {
+        match rest.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') && !host.is_empty() => Some((
+                host.to_owned(),
+                Some(port.parse::<u16>().ok().filter(|p| *p > 0)?),
+            )),
+            Some(_) => None,
+            None if !rest.is_empty() => Some((rest.to_owned(), None)),
+            None => None,
+        }
+    }
+}
+
+/// True when `entry` should be removed for the `--remove-relay` argument.
+/// A bare host/IP matches every entry on that host; `host:port` matches only
+/// that exact endpoint.
+pub fn relay_matches(entry: &str, target: &str) -> bool {
+    let Some((entry_host, entry_port)) = relay_host(entry) else {
+        return false;
+    };
+    let Some((target_host, target_port)) = relay_host(target) else {
+        return false;
+    };
+    entry_host.eq_ignore_ascii_case(&target_host)
+        && target_port.is_none_or(|port| entry_port == Some(port))
+}
+
+fn control_url(server: &str) -> String {
+    let base = normalize_relay(server).unwrap_or_else(|| server.trim().to_owned());
+    let base = base.trim_end_matches('/');
+    let base = if let Some(s) = base.strip_prefix("https://") {
+        format!("wss://{s}")
+    } else if let Some(s) = base.strip_prefix("http://") {
+        format!("ws://{s}")
+    } else if base.starts_with("ws://") || base.starts_with("wss://") {
+        base.to_owned()
+    } else {
+        format!("ws://{base}")
+    };
+    format!("{base}/winmng/ws")
 }
 
 fn relay_ca_connector(path: &FsPath) -> Result<Connector, String> {
@@ -1708,6 +2144,27 @@ pub async fn start_client(server: String, local_addr: SocketAddr, root: PathBuf)
     start_client_with_token(server, local_addr, root, configured_token()).await
 }
 
+/// Connect to every configured relay concurrently, one task per relay with a
+/// 300 ms stagger by index so they do not all connect in the same instant.
+pub fn start_clients(
+    servers: Vec<String>,
+    local_addr: SocketAddr,
+    root: PathBuf,
+    relay_token: Option<String>,
+) {
+    for (index, server) in servers.into_iter().enumerate() {
+        let root = root.clone();
+        let relay_token = relay_token.clone();
+        tokio::spawn(async move {
+            let stagger = CONNECT_STAGGER * index as u32;
+            if !stagger.is_zero() {
+                tokio::time::sleep(stagger).await;
+            }
+            start_client_with_token(server, local_addr, root, relay_token).await;
+        });
+    }
+}
+
 pub async fn start_client_with_token(
     server: String,
     local_addr: SocketAddr,
@@ -1721,12 +2178,15 @@ pub async fn start_client_with_token(
         _ => {
             let id = crate::client_id();
             if let Err(error) = tokio::fs::write(path, &id).await {
-                eprintln!("[Forward] cannot persist client id: {error}");
+                crate::logging::error(format!(
+                    "[Forward {server}] cannot persist client id: {error}"
+                ));
                 return;
             }
             id
         }
     };
+    let label = format!("[Forward {server}]");
     let http = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
@@ -1736,7 +2196,7 @@ pub async fn start_client_with_token(
     {
         Ok(client) => client,
         Err(e) => {
-            eprintln!("[Forward] HTTP client: {e}");
+            crate::logging::error(format!("{label} HTTP client: {e}"));
             return;
         }
     };
@@ -1751,10 +2211,10 @@ pub async fn start_client_with_token(
         },
         None => None,
     };
-    println!("[Forward] server={server} id={id}");
-    let mut delay = 3;
+    println!("{label} connecting id={id}");
     loop {
         let connected_at = Instant::now();
+        let mut delay = RECONNECT_WAIT;
         match client_connection_with_token(
             &url,
             &id,
@@ -1765,17 +2225,17 @@ pub async fn start_client_with_token(
         )
         .await
         {
-            Ok(()) => delay = 3,
-            Err(e) => eprintln!("[Forward] reconnect in {delay}s: {e}"),
+            Ok(()) => {}
+            Err(e) => {
+                crate::logging::error(format!("{label} reconnect in {}s: {e}", delay.as_secs()))
+            }
         }
         // A connection that survived a full heartbeat interval was healthy;
-        // do not let an earlier outage leave the process at its maximum
-        // backoff forever.  Short failures still use exponential backoff.
-        if connected_at.elapsed() >= Duration::from_secs(30) {
-            delay = 3;
+        // keep the fixed 12 s wait instead of growing it.
+        if connected_at.elapsed() >= HEALTHY_CONNECTION {
+            delay = RECONNECT_WAIT;
         }
-        tokio::time::sleep(Duration::from_secs(delay)).await;
-        delay = (delay * 2).min(30);
+        tokio::time::sleep(delay).await;
     }
 }
 #[allow(dead_code)]
@@ -2214,6 +2674,45 @@ mod tests {
         server.abort();
     }
     #[test]
+    fn observed_ip_trusts_forwarded_headers_only_from_loopback() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("203.0.113.5, 10.0.0.1"),
+        );
+        let remote: SocketAddr = "198.51.100.9:5000".parse().unwrap();
+        let local: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        // A remote peer cannot spoof its observed address with a header.
+        assert_eq!(
+            observed_ip(&headers, Some(remote)),
+            Some("198.51.100.9".parse().unwrap())
+        );
+        // A local proxy is trusted, and the first forwarded hop wins.
+        assert_eq!(
+            observed_ip(&headers, Some(local)),
+            Some("203.0.113.5".parse().unwrap())
+        );
+        // X-Real-IP is the fallback when X-Forwarded-For is absent.
+        let mut real = HeaderMap::new();
+        real.insert("x-real-ip", HeaderValue::from_static("203.0.113.7"));
+        assert_eq!(
+            observed_ip(&real, Some(local)),
+            Some("203.0.113.7".parse().unwrap())
+        );
+        assert_eq!(observed_ip(&real, Some(remote)), Some(remote.ip()));
+        // A malformed header is ignored rather than shown.
+        let mut junk = HeaderMap::new();
+        junk.insert("x-forwarded-for", HeaderValue::from_static("<script>"));
+        assert_eq!(observed_ip(&junk, Some(local)), Some(local.ip()));
+        assert_eq!(observed_ip(&HeaderMap::new(), None), None);
+    }
+    #[test]
+    fn ipv6_addresses_are_bracketed_for_urls() {
+        assert_eq!(host_text("192.168.1.2".parse().unwrap()), "192.168.1.2");
+        assert_eq!(host_text("::1".parse().unwrap()), "[::1]");
+        assert_eq!(host_text("fd00::1".parse().unwrap()), "[fd00::1]");
+    }
+    #[test]
     fn local_bind_addresses_preserve_ipv6_and_specific_interfaces() {
         assert_eq!(
             local_endpoint("0.0.0.0:8081".parse().unwrap()).to_string(),
@@ -2280,17 +2779,17 @@ mod tests {
     }
 
     #[test]
-    fn offline_records_expire_after_twenty_days_but_online_ones_never_do() {
+    fn offline_records_expire_after_eighteen_days_but_online_ones_never_do() {
         let now = 1_800_000_000u64;
         let day = 24 * 60 * 60;
         let mut inner = Inner::default();
         inner.records.insert(
             "recent".into(),
-            json!({"id":"recent","last_seen":now - 19 * day}),
+            json!({"id":"recent","last_seen":now - 17 * day}),
         );
         inner
             .records
-            .insert("old".into(), json!({"id":"old","last_seen":now - 20 * day}));
+            .insert("old".into(), json!({"id":"old","last_seen":now - 18 * day}));
         inner.records.insert(
             "ancient".into(),
             json!({"id":"ancient","last_seen":now - 400 * day}),
@@ -2310,6 +2809,9 @@ mod tests {
                 streaming: false,
                 binary_ws: false,
                 ws_flow_control: false,
+                peer_ip: None,
+                connect_ms: None,
+                rtt_ms: None,
             },
         );
         assert_eq!(remove_expired(&mut inner, now), 2);
@@ -2323,6 +2825,64 @@ mod tests {
             .insert("notime".into(), json!({"id":"notime"}));
         assert_eq!(remove_expired(&mut inner, now), 1);
         assert!(!inner.records.contains_key("notime"));
+    }
+    #[tokio::test]
+    async fn clients_report_peer_ip_connect_and_heartbeat_latency() {
+        let state = Arc::new(Relay {
+            inner: Mutex::new(Inner::default()),
+            state_path: PathBuf::new(),
+            admin_root: PathBuf::new(),
+            admin_hash: Mutex::new(None),
+            admin_sessions: Mutex::new(HashMap::new()),
+            admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
+            admin_crypto: Arc::new(Semaphore::new(1)),
+            token: None,
+            register_order: Mutex::new(Vec::new()),
+            started: Instant::now(),
+            listen_port: std::sync::OnceLock::new(),
+            https: false,
+            public_ip: Mutex::new(None),
+        });
+        let (wire, _) = Wire::channel(1);
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner
+                .records
+                .insert("machine1".into(), json!({"id":"machine1","last_seen":1,"meta":{"addr":"192.168.1.5","hostname":"box"}}));
+            inner.live.insert(
+                "machine1".into(),
+                Live {
+                    generation: "g".into(),
+                    tx: wire,
+                    last_seen: Instant::now(),
+                    streaming: false,
+                    binary_ws: false,
+                    ws_flow_control: false,
+                    peer_ip: Some("203.0.113.9".parse().unwrap()),
+                    connect_ms: Some(42),
+                    rtt_ms: Some(7),
+                },
+            );
+        }
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, state_router(state)).await.unwrap();
+        });
+        let response = reqwest::get(format!("http://{address}/api/clients"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let data: Value = response.json().await.unwrap();
+        server.abort();
+        let client = &data["clients"][0];
+        assert_eq!(client["addr"], "192.168.1.5", "own reported IP is kept");
+        assert_eq!(client["public_addr"], "203.0.113.9", "observed peer IP");
+        assert_eq!(client["connect_ms"], 42);
+        assert_eq!(client["rtt_ms"], 7);
+        assert_eq!(client["online"], true);
     }
     #[test]
     fn machine_removal_refuses_online_clients_and_reports_missing_ids() {
@@ -2338,6 +2898,9 @@ mod tests {
             token: None,
             register_order: Mutex::new(Vec::new()),
             started: Instant::now(),
+            listen_port: std::sync::OnceLock::new(),
+            https: false,
+            public_ip: Mutex::new(None),
         });
         {
             let mut inner = state.inner.lock().unwrap();
@@ -2356,6 +2919,9 @@ mod tests {
                     streaming: false,
                     binary_ws: false,
                     ws_flow_control: false,
+                    peer_ip: None,
+                    connect_ms: None,
+                    rtt_ms: None,
                 },
             );
         }
@@ -2386,6 +2952,9 @@ mod tests {
             token: None,
             register_order: Mutex::new(Vec::new()),
             started: Instant::now(),
+            listen_port: std::sync::OnceLock::new(),
+            https: false,
+            public_ip: Mutex::new(None),
         });
         {
             let mut inner = state.inner.lock().unwrap();
@@ -2398,6 +2967,9 @@ mod tests {
                     streaming: true,
                     binary_ws: true,
                     ws_flow_control: true,
+                    peer_ip: None,
+                    connect_ms: None,
+                    rtt_ms: None,
                 },
             );
             inner.tunnels.insert(
@@ -2433,6 +3005,9 @@ mod tests {
             token: None,
             register_order: Mutex::new(Vec::new()),
             started: Instant::now(),
+            listen_port: std::sync::OnceLock::new(),
+            https: false,
+            public_ip: Mutex::new(None),
         });
         let (wire, _) = Wire::channel(1);
         let guard = PendingGuard {
@@ -2538,6 +3113,105 @@ mod tests {
             control_url("https://example.com/"),
             "wss://example.com/winmng/ws"
         );
+    }
+    #[test]
+    fn relay_urls_normalize_ip_forms_schemes_and_ipv6() {
+        for (input, expected) in [
+            ("1.2.3.4", "http://1.2.3.4:8766"),
+            (" 1.2.3.4 ", "http://1.2.3.4:8766"),
+            ("1.2.3.4:9000", "http://1.2.3.4:9000"),
+            ("http://1.2.3.4", "http://1.2.3.4"),
+            ("http://1.2.3.4:8766/", "http://1.2.3.4:8766"),
+            ("https://relay.example:443", "https://relay.example:443"),
+            ("https://relay.example", "https://relay.example"),
+            ("wss://relay.example:8443", "https://relay.example:8443"),
+            ("ws://relay.example:8766", "http://relay.example:8766"),
+            ("[::1]", "http://[::1]:8766"),
+            ("[::1]:9000", "http://[::1]:9000"),
+            ("relay.example", "http://relay.example:8766"),
+        ] {
+            assert_eq!(normalize_relay(input).as_deref(), Some(expected), "{input}");
+        }
+        for bad in [
+            "",
+            "   ",
+            "ftp://relay",
+            "1.2.3.4:0",
+            "1.2.3.4:70000",
+            "::1",
+            "http://",
+            "[::1",
+        ] {
+            assert_eq!(normalize_relay(bad), None, "{bad}");
+        }
+        assert_eq!(control_url("1.2.3.4"), "ws://1.2.3.4:8766/winmng/ws");
+    }
+    #[test]
+    fn relay_targets_merge_legacy_field_deduplicate_and_limit() {
+        let targets = relay_targets(
+            Some("http://1.2.3.4:8766"),
+            &[
+                "1.2.3.4".into(),
+                "http://1.2.3.4:8766".into(),
+                "5.6.7.8:9000".into(),
+                "5.6.7.8:9000".into(),
+                "  ".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(targets, ["http://1.2.3.4:8766", "http://5.6.7.8:9000"]);
+        assert_eq!(relay_targets(None, &[]).unwrap(), Vec::<String>::new());
+        assert!(
+            relay_targets(Some("ftp://relay"), &[])
+                .unwrap_err()
+                .contains("Invalid relay URL")
+        );
+        let many: Vec<String> = (0..=crate::config::MAX_RELAY_SERVERS)
+            .map(|index| format!("10.0.0.{index}"))
+            .collect();
+        assert!(
+            relay_targets(None, &many)
+                .unwrap_err()
+                .contains("at most 50")
+        );
+        assert_eq!(
+            relay_targets(None, &many[..crate::config::MAX_RELAY_SERVERS])
+                .unwrap()
+                .len(),
+            crate::config::MAX_RELAY_SERVERS
+        );
+    }
+    #[test]
+    fn relay_removal_matches_host_or_exact_host_port() {
+        let entries = [
+            "http://1.2.3.4:8766",
+            "https://1.2.3.4:443",
+            "http://5.6.7.8:8766",
+        ];
+        let matched: Vec<_> = entries
+            .iter()
+            .filter(|entry| relay_matches(entry, "1.2.3.4"))
+            .copied()
+            .collect();
+        assert_eq!(matched, ["http://1.2.3.4:8766", "https://1.2.3.4:443"]);
+        let matched: Vec<_> = entries
+            .iter()
+            .filter(|entry| relay_matches(entry, "1.2.3.4:443"))
+            .copied()
+            .collect();
+        assert_eq!(matched, ["https://1.2.3.4:443"]);
+        assert!(relay_matches("http://[::1]:8766", "[::1]"));
+        assert!(!relay_matches("http://[::1]:8766", "[::2]"));
+        assert!(!relay_matches("http://1.2.3.4:8766", "not a host::bad"));
+        assert_eq!(
+            relay_host("relay.example"),
+            Some(("relay.example".to_owned(), None))
+        );
+        assert_eq!(
+            relay_host("https://relay.example:8443/"),
+            Some(("relay.example".to_owned(), Some(8443)))
+        );
+        assert_eq!(relay_host("ftp://relay"), None);
     }
     #[test]
     fn registration_token_is_constant_time_and_optional_for_legacy_relays() {
@@ -2738,6 +3412,9 @@ mod tests {
             token: None,
             register_order: Mutex::new(Vec::new()),
             started: Instant::now(),
+            listen_port: std::sync::OnceLock::new(),
+            https: false,
+            public_ip: Mutex::new(None),
         });
         let relay = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await

@@ -1,5 +1,71 @@
 # Nhật ký cập nhật
 
+## Manager nối nhiều relay bằng CLI, lỗi relay ghi vào log — 2026-12-20
+
+- `relay.servers` (tối đa 50 URL, mỗi URL ≤ 2048 byte, tự dedup) trong
+  `config.json`; vẫn tương thích `server` cũ và cờ `--server`/`--relay`.
+  `--server` được gộp vào danh sách thay vì bị bỏ quên khi config đã có relay.
+- Lệnh mới chạy xong thoát (`src/main.rs`, `src/relay.rs`, `src/config.rs`):
+  `winmng --add-relay <ip[:port]>` (thiếu cổng thì dò 8766 → 80 → 443, chỉ lưu
+  khi gặp relay WinMNG, in lỗi kèm các cổng đã thử), `winmng --list-relay`
+  (kèm kiểm tra kết nối và độ trễ ms), `winmng --remove-relay <ip>` (xoá cả mục
+  `server` cũ nếu trùng).
+- Khi chạy server: mỗi relay một task, stagger 300 ms, reconnect cố định 12
+  giây khi lỗi (reset sau 30 giây chạy ổn), log có tiền tố `[Forward <url>]`.
+- Lỗi kết nối relay (reconnect, HTTP client, lưu client-id, lưu state) giờ đi
+  qua `logging::error`: vừa in terminal vừa ghi `ERROR:` vào
+  `<data dir>/winmng.log` (không ghi token).
+- Kiểm chứng với binary debug + dữ liệu tạm: relay 8798 + manager
+  `--server http://127.0.0.1:8798` → `/api/clients` có máy online
+  (`connect_ms: 1`, `public_addr`), `/api/stats` có `offline_retention_days: 18`
+  và block `address`; `--add-relay/--list-relay/--remove-relay` chạy đúng;
+  deadline cổng chết ghi lỗi vào `winmng.log`. `cargo fmt`/Clippy sạch, 220
+  test Rust đạt, Node 299 test (297 đạt, 2 skip), `files_api_smoke` 15/15,
+  `relay_smoke`, `browser_smoke`, `standalone_smoke` đạt.
+
+## Relay: tab Setup, địa chỉ công khai và độ trễ kết nối, giữ offline 18 ngày — 2026-12-20
+
+- Trang Admin relay (`src/ui/relay_admin.html`) chia tab Setup/Machines/HTTP-HTTPS
+  sau khi đăng nhập. Tab Setup "Thêm vào máy của bạn" hiện lệnh sẵn dùng
+  `winmng --add-relay <ip:port>` và `winmng --add-relay <ip>`, nút Copy
+  (`navigator.clipboard`, dự phòng chọn textarea + `execCommand`), ô nhập địa chỉ
+  chỉnh được (chỉ lưu `localStorage`) và lệnh cập nhật ngay; ghi chú rằng trình
+  quản lý thử cổng 8766 trước rồi 80/443 và in lỗi khi sai địa chỉ. Địa chỉ relay
+  và cổng thật hiện ở đầu tab, nhãn "tự phát hiện" khi lấy được từ hệ thống.
+- Phát hiện địa chỉ (`src/relay.rs`): IP giao diện cục bộ (sysinfo, ưu tiên IPv4
+  LAN), tra cứu IP công khai `api.ipify.org` rồi `ifconfig.me/ip` với timeout
+  ngắn, cache 5 phút (lỗi cache 30 giây, một lookup đồng thời), và
+  `X-Forwarded-For`/`X-Real-IP` chỉ khi peer là loopback. Header không bao giờ được
+  tin tuyệt đối: đánh dấu "detected" và cho admin ghi đè.
+- Trang Home (`src/ui/relay_home.html`) hiện địa chỉ relay ở header; mỗi thẻ máy
+  hiện IP công khai cạnh IP chính và độ trễ (RTT hoặc connect ms), tự cập nhật qua
+  vòng poll 12 giây sẵn có (`/api/clients` + `/api/stats`).
+- `/api/clients` thêm `public_addr` (IP peer quan sát được) cạnh `addr` (máy tự
+  báo) và `connect_ms` (từ lúc nâng cấp WS đến `hello_ack`, giữ theo từng kết nối
+  sống, làm mới bằng RTT mỗi lần `hb`/`hb_ack` qua `rtt_ms`). Tối ưu: chỉ sao
+  chép giá trị cơ bản dưới khoá `Mutex` rồi mới tạo JSON; `/api/stats` và
+  `/api/admin/settings` trả khối `address` với lookup đã cache, nên poll 12 giây
+  không gọi dịch vụ IP lặp lại.
+- Giữ offline đổi từ 20 xuống 18 ngày: `OFFLINE_RETENTION`, log, test đơn vị
+  (đổi tên `..._eighteen_days`, biên 17/18 ngày, mốc 400 ngày), footer Home, hint
+  Admin và `tests/relay_smoke.cjs` (`offline_retention_days` = 18); `/api/stats`
+  tự trả 18.
+- Bilingual en + vi qua `registerTranslations`; mọi dữ liệu người dùng/máy được ghi
+  bằng DOM API/`textContent`, không nội suy HTML.
+- Kiểm chứng: `cargo fmt`, Clippy `-D warnings`, `cargo test --locked` (219 test)
+  và `cargo build --locked` sạch. Relay chạy `target/debug/winmng --relay` với
+  `--root`/state tạm trên cổng 8799: `/`, `/admin`, `/api/clients`, `/api/stats`
+  trả 200; `/api/stats` phát hiện IP công khai và cổng 8799;
+  `/api/admin/settings` 401 khi chưa đăng nhập, 200 kèm `address` sau khi đăng nhập;
+  HTML admin chứa lệnh `winmng --add-relay` và cơ chế copy. Thêm test
+  `observed_ip_trusts_forwarded_headers_only_from_loopback`,
+  `ipv6_addresses_are_bracketed_for_urls`,
+  `clients_report_peer_ip_connect_and_heartbeat_latency`. Hạn chế: kết nối
+  outbound thật trong cây làm việc hiện không dùng `--server` (lỗi ở
+  `src/main.rs` do phần đa relay đang làm dở của agent khác), nên kiểm chứng
+  trọn luồng client dựa trên test Rust và relay bản HEAD vốn đã qua
+  `relay_smoke`.
+
 ## Hoàn thiện File Manager, bảo mật server và dọn lỗi audit — 2026-12-20
 
 - File Manager (`src/features/files/file_manager.html`): thanh công cụ gọn lại,

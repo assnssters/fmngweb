@@ -323,6 +323,9 @@ struct Options {
     port: Option<u16>,
     root: Option<PathBuf>,
     server: Option<String>,
+    add_relay: Option<String>,
+    list_relay: bool,
+    remove_relay: Option<String>,
     relay: bool,
     outbound_only: bool,
     protocol: Option<String>,
@@ -388,6 +391,13 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
             }
             "--root" => opts.root = Some(args.next().ok_or("--root requires a directory")?.into()),
             "--server" => opts.server = Some(args.next().ok_or("--server requires a URL")?),
+            "--add-relay" => {
+                opts.add_relay = Some(args.next().ok_or("--add-relay requires an IP or URL")?)
+            }
+            "--list-relay" => opts.list_relay = true,
+            "--remove-relay" => {
+                opts.remove_relay = Some(args.next().ok_or("--remove-relay requires an IP")?)
+            }
             "--setpass" => opts.setpass = Some(args.next().ok_or("--setpass requires a password")?),
             "--reg-pass-once-file" => {
                 opts.password_file = Some(args.next().ok_or("Password file required")?.into())
@@ -475,6 +485,9 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
             || opts.reset_id
             || opts.setpass.is_some()
             || opts.password_file.is_some()
+            || opts.add_relay.is_some()
+            || opts.list_relay
+            || opts.remove_relay.is_some()
             || opts.agent_session.is_some()
             || opts.agent_token.is_some()
             || opts.agent_port.is_some()
@@ -537,6 +550,191 @@ fn data_root(explicit: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::E
     Ok(std::fs::canonicalize(root)?)
 }
 
+fn relay_targets(config: &config::Config) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    relay::relay_targets(config.server.as_deref(), &config.relay.servers)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
+}
+
+/// Short TCP connectivity check against a relay's control endpoint.
+async fn check_relay(url: &str) -> Result<u128, String> {
+    let (host, port) = relay::relay_host(url).ok_or("Invalid relay URL")?;
+    let host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let port = port.unwrap_or(relay::DEFAULT_RELAY_PORT);
+    let started = std::time::Instant::now();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        tokio::net::TcpStream::connect((host.as_str(), port)),
+    )
+    .await
+    .map_err(|_| "timeout after 3s".to_owned())?
+    .map_err(|error| error.to_string())?;
+    Ok(started.elapsed().as_millis())
+}
+
+/// Ask a candidate relay whether it is a WinMNG relay.
+///
+/// `Ok(true)` means the stats API or the relay page identified it,
+/// `Ok(false)` means something answered but it is not a relay, and `Err`
+/// describes a connection failure.
+async fn probe_relay(client: &reqwest::Client, base: &str) -> Result<bool, String> {
+    let response = client
+        .get(format!("{base}/api/stats"))
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    if response.status().is_success()
+        && let Ok(text) = response.text().await
+        && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
+        && value.get("total").is_some()
+        && value.get("online").is_some()
+    {
+        return Ok(true);
+    }
+    let page = client
+        .get(format!("{base}/"))
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    if !page.status().is_success() {
+        return Ok(false);
+    }
+    let text = page.text().await.map_err(|error| error.to_string())?;
+    Ok(text.contains("WinMNG Relay"))
+}
+
+fn probe_client() -> Result<reqwest::Client, Box<dyn std::error::Error>> {
+    Ok(reqwest::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(3))
+        .connect_timeout(std::time::Duration::from_secs(3))
+        // A self-hosted relay commonly uses its own CA; this is a short
+        // reachability probe, not a trusted session.
+        .danger_accept_invalid_certs(true)
+        .build()?)
+}
+
+async fn add_relay(root: &std::path::Path, target: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let config = config::load(root)?;
+    let chosen = match relay::relay_host(target) {
+        Some((_, Some(_))) => relay::normalize_relay(target)
+            .ok_or_else(|| format!("Invalid relay address: {target}"))?,
+        Some((host, None)) => {
+            let client = probe_client()?;
+            let mut chosen = None;
+            for (port, scheme) in [(8766u16, "http"), (80, "http"), (443, "https")] {
+                let base = format!("{scheme}://{host}:{port}");
+                println!("Probing {base} …");
+                match probe_relay(&client, &base).await {
+                    Ok(true) => {
+                        println!("  {base}: WinMNG relay found");
+                        chosen = Some(base);
+                        break;
+                    }
+                    Ok(false) => println!("  {base}: answered, but not a WinMNG relay"),
+                    Err(error) => println!("  {base}: {error}"),
+                }
+            }
+            chosen.ok_or_else(|| {
+                format!(
+                    "No WinMNG relay answered on {host}. Tried ports 8766 (http), 80 (http) and 443 (https)."
+                )
+            })?
+        }
+        None => return Err(format!("Invalid relay address: {target}").into()),
+    };
+    if relay_targets(&config)?.iter().any(|url| url == &chosen) {
+        println!("Relay already configured: {chosen}");
+        return Ok(());
+    }
+    if relay_targets(&config)?.len() >= config::MAX_RELAY_SERVERS {
+        return Err(format!(
+            "A machine can connect to at most {} relays",
+            config::MAX_RELAY_SERVERS
+        )
+        .into());
+    }
+    config::update(root, |config| {
+        config.relay.servers.push(chosen.clone());
+        config::dedup_servers(&mut config.relay.servers);
+        Ok(())
+    })?;
+    println!("Added relay: {chosen}");
+    println!("Resolved URL: {chosen}");
+    Ok(())
+}
+
+async fn list_relays(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let config = config::load(root)?;
+    let targets = relay_targets(&config)?;
+    if targets.is_empty() {
+        println!("No relays configured.");
+        return Ok(());
+    }
+    let results = futures_util::future::join_all(targets.iter().map(|url| check_relay(url))).await;
+    for (index, (url, result)) in targets.iter().zip(results).enumerate() {
+        let position = format!("[{}/{}]", index + 1, targets.len());
+        match result {
+            Ok(ms) => println!("{position} {url}  OK ({ms} ms)"),
+            Err(error) => println!("{position} {url}  ERROR: {error}"),
+        }
+    }
+    println!("Total: {} relay(s)", targets.len());
+    Ok(())
+}
+
+async fn remove_relay(
+    root: &std::path::Path,
+    target: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut removed = Vec::new();
+    let config = config::update(root, |config| {
+        let matching: Vec<String> = config
+            .relay
+            .servers
+            .iter()
+            .filter(|server| relay::relay_matches(server, target))
+            .cloned()
+            .collect();
+        config
+            .relay
+            .servers
+            .retain(|server| !relay::relay_matches(server, target));
+        removed.extend(matching);
+        if let Some(server) = config
+            .server
+            .as_ref()
+            .filter(|server| relay::relay_matches(server, target))
+            .cloned()
+        {
+            config.server = None;
+            removed.push(server);
+        }
+        if removed.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("No configured relay matches {target}"),
+            ));
+        }
+        Ok(())
+    })?;
+    for entry in &removed {
+        println!("Removed relay: {entry}");
+    }
+    let remaining = relay_targets(&config)?;
+    if remaining.is_empty() {
+        println!("No relays remain configured.");
+    } else {
+        for (index, url) in remaining.iter().enumerate() {
+            println!("[{}/{}] {url}", index + 1, remaining.len());
+        }
+        println!("Total: {} relay(s)", remaining.len());
+    }
+    Ok(())
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let opts = options().map_err(std::io::Error::other)?;
     if let Some(session_id) = opts.smoke_session_agent {
@@ -559,7 +757,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if opts.help {
         println!(
-            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\nwinmng --agent-session ID --agent-token TOKEN --agent-port PORT (internal session agent)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
+            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng --add-relay IP[:PORT] | --list-relay | --remove-relay IP [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\nwinmng --agent-session ID --agent-token TOKEN --agent-port PORT (internal session agent)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--add-relay, --list-relay and --remove-relay manage relay.servers in config.json: a bare IP probes port 8766, then 80, then 443; a machine can connect to at most 50 relays.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
         );
         return Ok(());
     }
@@ -581,6 +779,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let root = data_root(opts.root)?;
     std::fs::create_dir_all(&root)?;
     logging::initialize(&root)?;
+    if let Some(target) = opts.add_relay {
+        return add_relay(&root, &target).await;
+    }
+    if opts.list_relay {
+        return list_relays(&root).await;
+    }
+    if let Some(target) = opts.remove_relay {
+        return remove_relay(&root, &target).await;
+    }
     let mut config = config::load(&root)?;
     if let Some(value) = opts.protocol {
         config.http.protocol = value;
@@ -675,7 +882,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .server
         .or(config.server.clone())
         .filter(|s| !s.is_empty());
-    if opts.outbound_only && server_url.is_none() {
+    let relay_servers = relay_targets(&config)?;
+    // --server joins the configured relays instead of being dropped when the
+    // config already lists some; relay_targets deduplicates and bounds them.
+    let relay_servers = if let Some(server) = server_url.as_deref() {
+        relay::relay_targets(Some(server), &relay_servers)?
+    } else {
+        relay_servers
+    };
+    if opts.outbound_only && relay_servers.is_empty() {
         return Err(
             "--outbound-only requires --server URL or a server value in config.json".into(),
         );
@@ -740,7 +955,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Relay traffic reaches a private HTTP bridge when the public listener is
     // TLS, avoiding certificate trust exceptions and public inbound access.
     let mut bridge = None;
-    if let Some(server) = server_url {
+    if !relay_servers.is_empty() {
         let local_addr = if tls.is_some() {
             let local = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
             let address = local.local_addr()?;
@@ -760,12 +975,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .token
             .clone()
             .or_else(|| std::env::var("WINMNG_RELAY_TOKEN").ok());
-        tokio::spawn(relay::start_client_with_token(
-            server,
-            local_addr,
-            root,
-            relay_token,
-        ));
+        relay::start_clients(relay_servers, local_addr, root, relay_token);
     }
     if opts.outbound_only {
         println!(
@@ -943,6 +1153,9 @@ mod cli_tests {
             vec!["--reset-id"],
             vec!["--setpass", "unused-password"],
             vec!["--reg-pass-once-file", "unused"],
+            vec!["--add-relay", "127.0.0.1"],
+            vec!["--list-relay"],
+            vec!["--remove-relay", "127.0.0.1"],
             vec!["--agent-session", "1"],
             vec!["--agent-token", "unused"],
             vec!["--agent-port", "19001"],
