@@ -63,6 +63,12 @@ fn null_handle() -> HANDLE {
     null_mut()
 }
 
+/// Stage marker for diagnosing a call that crashes the process. stderr is
+/// unbuffered, so the smoke report ends exactly at the last completed step.
+fn stage(message: impl AsRef<str>) {
+    eprintln!("Task Scheduler stage: {}", message.as_ref());
+}
+
 fn is_null(handle: HANDLE) -> bool {
     handle.is_null()
 }
@@ -1293,13 +1299,16 @@ impl TaskScheduler {
         // Use a multithreaded apartment: callers may be any thread and no
         // message loop is available. RPC_E_CHANGED_MODE means COM was already
         // initialized in another mode; then this code must not uninitialize it.
+        stage("CoInitializeEx");
         let hr = unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) };
+        stage(format!("CoInitializeEx hr={hr:#010x}"));
         if hr < 0 && hr != RPC_E_CHANGED_MODE {
             return Err(format!("CoInitializeEx failed: {hr:#010x}"));
         }
         let uninitialize = hr >= 0;
         let result = (|| {
             let mut service: *mut c_void = null_mut();
+            stage("CoCreateInstance(TaskScheduler)");
             let hr = unsafe {
                 CoCreateInstance(
                     &CLSID_TASK_SCHEDULER,
@@ -1309,12 +1318,14 @@ impl TaskScheduler {
                     &mut service,
                 )
             };
+            stage(format!("CoCreateInstance(TaskScheduler) hr={hr:#010x}"));
             if hr < 0 || service.is_null() {
                 return Err(format!(
                     "CoCreateInstance(TaskScheduler) failed: {hr:#010x}"
                 ));
             }
             let service = ComPtr(service);
+            stage("ITaskService::Connect");
             service.call(
                 "Connect",
                 &[
@@ -1324,11 +1335,13 @@ impl TaskScheduler {
                     VariantArg::Empty,
                 ],
             )?;
+            stage("ITaskService::GetFolder");
             let folder = service.call("GetFolder", &[VariantArg::String("\\".into())])?;
             let folder = match folder {
                 VariantArg::Dispatch(pointer) => ComPtr(pointer),
                 _ => return Err("ITaskService::GetFolder returned no folder".into()),
             };
+            stage("Task Scheduler connected");
             Ok(Self {
                 folder,
                 uninitialize,
@@ -1489,7 +1502,11 @@ pub fn launch_via_task_scheduler(
     arguments: &str,
     cwd: Option<&str>,
 ) -> Result<String, String> {
+    stage(format!(
+        "resolving interactive user for session {session_id}"
+    ));
     let user = interactive_user_name(session_id)?;
+    stage(format!("interactive user resolved: {user}"));
     let scheduler = TaskScheduler::connect()?;
     let name = format!("WinMNG-SessionAgent-{session_id}");
     // A previous instance (for example after a crash) would block a fresh
@@ -1500,7 +1517,9 @@ pub fn launch_via_task_scheduler(
     }
     let cwd = cwd.unwrap_or_default();
     let xml = task_xml(&user, application, arguments, cwd);
+    stage(format!("registering task {name}"));
     let task = scheduler.register(&name, &xml, &user)?;
+    stage("task registered; calling RunEx");
     let running = task.call(
         "RunEx",
         &[
@@ -1510,11 +1529,13 @@ pub fn launch_via_task_scheduler(
             VariantArg::NullBstr,
         ],
     )?;
+    stage("RunEx returned");
     match running {
         VariantArg::Dispatch(pointer) => {
             // The IRunningTask reference is not needed once the task runs.
             // Own it in a ComPtr so exactly one Release happens on drop.
             drop(ComPtr(pointer));
+            stage("running task interface released");
             Ok(name)
         }
         _ => Err("IRegisteredTask::RunEx returned no running task".into()),
