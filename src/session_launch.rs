@@ -29,8 +29,8 @@ use windows_sys::Win32::{
     },
     System::{
         Com::{
-            CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-            CoUninitialize, DISPATCH_METHOD, DISPPARAMS, EXCEPINFO,
+            CLSCTX_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+            DISPATCH_METHOD, DISPPARAMS, EXCEPINFO,
         },
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -1304,7 +1304,7 @@ impl TaskScheduler {
                 CoCreateInstance(
                     &CLSID_TASK_SCHEDULER,
                     null_mut(),
-                    CLSCTX_LOCAL_SERVER,
+                    CLSCTX_SERVER,
                     &IID_ITASK_SERVICE,
                     &mut service,
                 )

@@ -87,6 +87,11 @@
 - Agent do task chạy không phải con của manager trong cây process (parent là
   Task Scheduler service), nên thêm `--agent-parent-pid`: agent tự thoát khi
   manager biến mất (`process_is_running`), tránh để lại process mồ côi.
+- Run `50569295189` (commit `acb5c3d`) đã chạy nhánh production nhưng
+  `CoCreateInstance(TaskScheduler)` với `CLSCTX_LOCAL_SERVER` trả
+  `0x80040154` (class not registered), dù PowerShell `Schedule.Service` cùng
+  session hoạt động. Đổi sang `CLSCTX_SERVER` (in-proc handler + local server)
+  như PowerShell dùng.
 - Local: fmt, Linux/Windows GNU Clippy `-D warnings`, `cargo test --locked`
   (189 đạt, gồm unit test XML task), Node 285 đạt/2 skip. Chưa có runtime
   Windows cho nhánh Task Scheduler; cần Actions để xác nhận smoke production.
