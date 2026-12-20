@@ -22,7 +22,6 @@ public static class WinMNGInstallerUI {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int maximum);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, UIntPtr word, IntPtr value);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
-    [DllImport("user32.dll")] static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, StringBuilder text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, string text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, IntPtr value, uint flags, uint timeout, out UIntPtr result);
@@ -53,7 +52,6 @@ public static class WinMNGInstallerUI {
     }
     public static bool Visible(IntPtr window) { return IsWindowVisible(window); }
     public static int Id(IntPtr window) { return GetDlgCtrlID(window); }
-    public static long Style(IntPtr window) { return GetWindowLongPtr(window, -16).ToInt64(); }
     public static void Focus(IntPtr window) {
         // WM_NEXTDLGCTL runs SetFocus on the installer UI thread. Moving from
         // PathEdit to its button also delivers the real focus-change notification.
@@ -186,36 +184,26 @@ try {
             } else {
                 # Several Edit controls are now on the dialog (path, masked
                 # password, relay), so the path edit is identified by its text
-                # when it is populated, and otherwise as the first unmasked
-                # edit. Controls are created while the dialog opens, so retry
-                # until the deadline. ES_PASSWORD (0x20) marks the password.
+                # instead of being the only Edit. Controls are created while
+                # the dialog opens, so retry until the deadline.
                 $deadline = [DateTime]::UtcNow.AddSeconds(10)
                 do {
                     $edits = @(foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
                         foreach ($control in [WinMNGInstallerUI]::Children($window)) {
                             if ([WinMNGInstallerUI]::ClassName($control) -eq 'Edit') {
-                                $style = [WinMNGInstallerUI]::Style($control)
-                                [pscustomobject]@{
-                                    Control = $control
-                                    Id = [WinMNGInstallerUI]::Id($control)
-                                    Visible = [WinMNGInstallerUI]::Visible($control)
-                                    Masked = ($style -band 0x20) -ne 0
-                                    Text = [WinMNGInstallerUI]::RawText($control)
-                                }
+                                [pscustomobject]@{ Control = $control; Visible = [WinMNGInstallerUI]::Visible($control); Text = [WinMNGInstallerUI]::RawText($control) }
                             }
                         }
                     })
-                    $pathEdits = @($edits | Where-Object { $_.Visible -and -not $_.Masked -and $_.Text.TrimEnd('\') -ieq $installFolder.TrimEnd('\') })
-                    if ($pathEdits.Count -eq 1) { break }
-                    $plain = @($edits | Where-Object { $_.Visible -and -not $_.Masked } | Sort-Object Id)
-                    if ($pathEdits.Count -eq 0 -and $plain.Count -gt 0) { $pathEdits = @($plain[0]) }
+                    $pathEdits = @($edits | Where-Object { $_.Visible -and $_.Text.TrimEnd('\') -ieq $installFolder.TrimEnd('\') })
                     if ($pathEdits.Count -eq 1) { break }
                     Start-Sleep -Milliseconds 100
                 } while ([DateTime]::UtcNow -lt $deadline)
-                $seen = ($edits | ForEach-Object { "id=$($_.Id) visible=$($_.Visible) masked=$($_.Masked) text='$($_.Text)'" }) -join '; '
-                if ($pathEdits.Count -ne 1) { throw "$Label did not show exactly one candidate installation path edit. Edits: $seen" }
+                if ($pathEdits.Count -ne 1) {
+                    $seen = ($edits | ForEach-Object { "visible=$($_.Visible) text='$($_.Text)'" }) -join '; '
+                    throw "$Label did not show exactly one installation path edit for '$installFolder'. Found $($pathEdits.Count) matching of $($edits.Count) edits: $seen"
+                }
                 [WinMNGInstallerUI]::SetText($pathEdits[0].Control, $SelectedFolder)
-                Write-Output "MSI UI $Label edits: $seen"
             }
             [WinMNGInstallerUI]::Focus($controls['Install'])
             $expectedInstallFolder = $SelectedFolder
