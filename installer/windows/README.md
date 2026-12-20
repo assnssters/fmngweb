@@ -1,50 +1,118 @@
 # Windows MSI
 
-Download the x64 or ARM64 MSI from the separate Build installers GitHub Actions
-workflow. Windows Installer presents one compact page with an install folder
-chooser and two options, both enabled initially:
+Download the x64 or ARM64 MSI from the **Build installers** GitHub Actions
+workflow (`.github/workflows/installers.yml`). Installation requires
+administrator elevation.
 
-- Add the executable folder to the system PATH. Open a new terminal to use it.
-- Install and start the automatic WinMNG Windows service under LocalSystem.
+## Setup page
 
-Installation requires administrator elevation. The MSI embeds only the
-standalone winmng.exe; no source, examples, configuration or private data
-is packaged. Windows Installer handles stop/start, repair, uninstall and major
-version upgrades. Installing the other architecture requires uninstalling the
-current package first.
+The MSI embeds only the standalone `winmng.exe`; no source, examples,
+configuration or private data is packaged. One page collects everything:
 
-The service uses %ProgramData%\WinMNG, explicitly passed with --root. Its
-directory is restricted to SYSTEM and Administrators. Manage the service
-password from an elevated terminal using the same root, then restart it:
+| Field | Default | Meaning |
+| --- | --- | --- |
+| Install folder | `%ProgramFiles%\WinMNG` | Where `winmng.exe` is installed. |
+| Add WinMNG to the system PATH | on | Adds the install folder to the machine `PATH`. Open a new terminal to use `winmng`. |
+| Run automatically as a Windows service | on | Installs and starts the automatic `WinMNG` service under LocalSystem. |
+| Admin password | empty | Optional. Sets the web login password (at least 8 characters). Empty keeps the current password. |
+| Relay server | empty | Optional relay IP, `IP:PORT` or URL, for example `1.2.3.4:8766`. |
+| Relay mode: Add or update / Remove | add | Whether the relay above is added or removed. |
 
-    winmng --root "$env:ProgramData\WinMNG" --setpass "YOUR_NEW_PASSWORD"
-    Restart-Service WinMNG
+The service runs `winmng.exe --windows-service --root "%ProgramData%\WinMNG."`
+with its data in `%ProgramData%\WinMNG`. A normal console `winmng` still uses
+`%USERPROFILE%\.winmng`; it shares service settings only with the same `--root`.
+If you clear the service option, the MSI installs a console executable and
+does not stop a `winmng` you started yourself; stop that console instance
+before installing in that case.
 
-A normal console invocation continues to use %USERPROFILE%\.winmng; it
-shares service settings only when passed the same --root. Uninstall removes
-the executable, service and managed PATH entry while retaining configuration,
-modules, passwords, IDs and other data. No firewall rule is added automatically.
+## Install, repair, upgrade, uninstall
 
-Unattended installation supports INSTALLFOLDER, DATADIR, ADDTOPATH=0|1
-and INSTALLSERVICE=0|1. Repair restores the installed paths and choices even
-when different paths are supplied on the command line;
-changing PATH/service choices during repair is rejected before installation.
-Change these options or move installation/data directories during a major
-version upgrade or after uninstalling and reinstalling. Explicit command-line
-values take precedence for those installations. For example:
+- **Install**: copies the executable, optionally adds PATH, installs and starts
+  the service, then applies the password and relay.
+- **Repair** (`msiexec /fa` or Add/Remove Programs → Change → Repair): restores
+  the installed files, paths and choices. It rejects a changed PATH or service
+  choice; change those by upgrading or uninstalling and reinstalling. Providing
+  a password or relay during repair applies it.
+- **Upgrade**: installing a newer MSI replaces the old product (major upgrade).
+  A fresh install page can choose new folders and options. Your data is kept.
+- **Uninstall** (Add/Remove Programs, `msiexec /x`, or the maintenance page):
+  stops and removes the service, deletes the executable and the managed PATH
+  entry. It never deletes your data.
 
-    msiexec /i .\winmng-windows-x64.msi /qn ADDTOPATH=1 INSTALLSERVICE=0 /l*v install.log
-    msiexec /x .\winmng-windows-x64.msi /qn /l*v uninstall.log
+## Data and the relay entry on uninstall
 
-Build with the .NET 8 SDK on Windows, after producing a release binary:
+Configuration, modules, password hash, client ID and relay state stay in the
+data folder. Uninstall also **undoes the relay the MSI added**: the relay URL
+and mode are saved in `HKLM\Software\WinMNG\<arch>` (`RelayUrl`, `RelayMode`)
+and, when the saved mode is `add`, uninstall runs
+`winmng.exe --root <datadir> --remove-relay <RelayUrl>` while the executable
+still exists. A relay you added yourself (or one added outside the MSI) is not
+removed. The password is never stored by the MSI.
 
-    .\installer\windows\build.ps1 -Binary .\target\x86_64-pc-windows-msvc\release\winmng.exe -Architecture x64 -Version 2.0.0 -Output .\artifacts\winmng-windows-x64.msi
+Manage the service password from an elevated terminal with the same root,
+then restart it:
 
-build.ps1 validates the PE architecture, installs pinned WiX 5.0.2 tools in a
-temporary directory, and emits only the MSI. package.ps1 is a convenience
-entry point using a built Cargo target. install-service.ps1 and
-uninstall-service.ps1 remain legacy manual tools for existing deployments;
-use one installation method at a time. Their scheduled task mode keeps the
-interactive user's data root and their optional firewall flag remains opt-in.
-The native service name is fixed to WinMNG; custom legacy names require
-scheduled task mode via -UserMode.
+```bat
+winmng.exe --root "%ProgramData%\WinMNG" --setpass "YOUR_NEW_PASSWORD"
+sc.exe stop WinMNG
+sc.exe start WinMNG
+```
+
+No firewall rule is added automatically.
+
+## Unattended installation
+
+Supported MSI properties: `INSTALLFOLDER`, `DATADIR`, `ADDTOPATH=0|1`,
+`INSTALLSERVICE=0|1`, `WINMNG_PASSWORD`, `WINMNG_RELAY`,
+`WINMNG_RELAY_MODE=add|remove|none`.
+
+```bat
+msiexec /i winmng-windows-x64.msi /qn ADDTOPATH=1 INSTALLSERVICE=1 WINMNG_PASSWORD="Secret123" WINMNG_RELAY=1.2.3.4:8766 WINMNG_RELAY_MODE=add /l*v install.log
+msiexec /i winmng-windows-x64.msi /qn ADDTOPATH=0 INSTALLSERVICE=0 /l*v console.log
+msiexec /x winmng-windows-x64.msi /qn /l*v uninstall.log
+```
+
+A password shorter than 8 characters is rejected before anything is installed.
+A bare relay IP is probed on port 8766, then 80, then 443, so a bare IP needs a
+reachable relay at install time; `IP:PORT` or a URL is used as given.
+`WINMNG_RELAY_MODE=none` (the default) leaves the saved relay alone, `add`
+adds or updates it and `remove` removes it.
+
+## Version check
+
+The setup and maintenance pages show the MSI version and the installed
+product version. To check from a shell, use Add/Remove Programs or:
+
+```powershell
+Get-Package -Name WinMNG
+winmng --version
+```
+
+## Build
+
+Build with the .NET 8 SDK on Windows after producing a release binary:
+
+```powershell
+.\installer\windows\build.ps1 -Binary .\target\x86_64-pc-windows-msvc\release\winmng.exe -Architecture x64 -Version 2.0.0 -Output .\artifacts\winmng-windows-x64.msi
+```
+
+`build.ps1` validates the PE architecture, installs pinned WiX 5.0.2 tools in
+a temporary directory and emits only the MSI. `package.ps1` is a convenience
+entry point using a built Cargo target. The workflow builds and smoke-tests
+both architectures, then uploads only the MSI artifact.
+
+## Legacy manual service scripts
+
+`install-service.ps1` and `uninstall-service.ps1` remain manual tools for
+existing deployments; use one installation method at a time. They keep their
+native service mode (elevating when needed), their per-user scheduled task
+mode (`-UserMode`) and an opt-in firewall rule (`-OpenFirewall`). They also
+replace an existing service instead of registering a second one, and accept
+`-Password`/`-Relay` (install) and `-Relay` (uninstall) to change the data root
+they manage. The native service name is fixed to `WinMNG`; custom names require
+`-UserMode`.
+
+```powershell
+.\install-service.ps1 -Password "Secret123" -Relay 1.2.3.4:8766
+.\uninstall-service.ps1 -Relay 1.2.3.4:8766
+```

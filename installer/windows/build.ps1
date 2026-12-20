@@ -3,7 +3,13 @@ param(
     [Parameter(Mandatory = $true)][string]$Binary,
     [Parameter(Mandatory = $true)][ValidateSet('x64', 'arm64')][string]$Architecture,
     [Parameter(Mandatory = $true)][string]$Version,
-    [Parameter(Mandatory = $true)][string]$Output
+    [Parameter(Mandatory = $true)][string]$Output,
+    # Optional: set these MSI properties at install time (msiexec PROPERTY=value)
+    # or bake defaults into the package here. WINMNG_PASSWORD is never stored in
+    # the package; prefer passing it on the msiexec command line.
+    [string]$Password,
+    [string]$Relay,
+    [ValidateSet('add', 'remove', 'none')][string]$RelayMode
 )
 
 $ErrorActionPreference = 'Stop'
@@ -67,6 +73,15 @@ try {
             '-intermediatefolder', (Join-Path $stage 'obj'), '-pdbtype', 'none',
             '-o', (Join-Path $stage 'winmng.msi')
         )
+        # Optional defaults for the password/relay actions in Product.wxs. They
+        # are MSI properties, not new required parameters, and the user can
+        # still override them at install time.
+        if ($Password) {
+            Write-Warning 'A password baked into the MSI is readable by anyone with the package; prefer msiexec WINMNG_PASSWORD=... at install time.'
+            $arguments += @('-d', "Password=$Password")
+        }
+        if ($Relay) { $arguments += @('-d', "Relay=$Relay") }
+        if ($RelayMode) { $arguments += @('-d', "RelayMode=$RelayMode") }
         & $wix @arguments
         if ($LASTEXITCODE -ne 0) { throw 'WiX MSI compilation or validation failed.' }
     } finally { Pop-Location }

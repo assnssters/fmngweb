@@ -349,6 +349,9 @@ struct Options {
     remote_scale: Option<f64>,
     allow_remote_input: bool,
     help: bool,
+    version: bool,
+    /// Run the server with this executable's folder first on PATH.
+    add_path: bool,
 }
 fn options() -> Result<Options, String> {
     options_from(std::env::args().skip(1))
@@ -360,6 +363,8 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--help" | "-h" => opts.help = true,
+            "--version" | "-V" => opts.version = true,
+            "--add-path" => opts.add_path = true,
             "--relay" => opts.relay = true,
             "--outbound-only" => opts.outbound_only = true,
             "--protocol" => {
@@ -552,6 +557,20 @@ fn data_root(explicit: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::E
 
 /// Relay list for the relay CLI commands, where an invalid entry is an error
 /// worth reporting instead of being skipped.
+/// `PATH` value with `directory` first, unless it is already the first entry.
+fn path_with_first(
+    directory: &std::path::Path,
+    current: &std::ffi::OsStr,
+) -> Result<std::ffi::OsString, std::env::JoinPathsError> {
+    let mut entries = std::env::split_paths(current).collect::<Vec<_>>();
+    if entries.first().map(std::path::PathBuf::as_path) == Some(directory) {
+        return Ok(std::ffi::OsString::from(current));
+    }
+    entries.retain(|entry| entry != directory);
+    entries.insert(0, directory.to_path_buf());
+    std::env::join_paths(entries)
+}
+
 fn relay_targets(config: &config::Config) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     relay::relay_targets(config.server.as_deref(), &config.relay.servers, true)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
@@ -784,9 +803,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             return Err("--smoke-session-agent requires the Windows monitor build".into());
         }
     }
+    if opts.version {
+        println!("winmng {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if opts.help {
         println!(
-            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]\nwinmng --outbound-only --server URL [--root PATH]\nwinmng --add-relay IP[:PORT] | --list-relay | --remove-relay IP [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\nwinmng --agent-session ID --agent-token TOKEN --agent-port PORT (internal session agent)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--add-relay, --list-relay and --remove-relay manage relay.servers in config.json: a bare IP probes port 8766, then 80, then 443; a machine can connect to at most 50 relays.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
+            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]
+winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]\nwinmng --add-relay IP[:PORT] | --list-relay | --remove-relay IP [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\nwinmng --agent-session ID --agent-token TOKEN --agent-port PORT (internal session agent)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--add-relay, --list-relay and --remove-relay manage relay.servers in config.json: a bare IP probes port 8766, then 80, then 443; a machine can connect to at most 50 relays.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
         );
         return Ok(());
     }
@@ -965,6 +989,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         templates: Arc::new(templates()?),
         root: root.clone(),
     };
+    // Installers may start the server from a terminal script: keep this
+    // executable's folder available to shell sessions it launches.
+    if opts.add_path
+        && let Some(directory) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+    {
+        let current = std::env::var_os("PATH").unwrap_or_default();
+        let joined = path_with_first(&directory, &current)?;
+        // Single-threaded startup: no other thread reads the environment yet.
+        unsafe { std::env::set_var("PATH", joined) };
+    }
     let bind_host = if opts.outbound_only {
         "127.0.0.1"
     } else {
@@ -1121,6 +1157,32 @@ mod cli_tests {
 
     fn parse(args: &[&str]) -> Result<Options, String> {
         options_from(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn version_and_add_path_flags_parse() {
+        assert!(parse(&["--version"]).unwrap().version);
+        assert!(parse(&["-V"]).unwrap().version);
+        assert!(parse(&["--add-path"]).unwrap().add_path);
+        assert!(!parse(&[]).unwrap().version);
+    }
+
+    #[test]
+    fn add_path_puts_the_directory_first_exactly_once() {
+        let directory = std::path::Path::new("/opt/winmng/bin");
+        let current = std::ffi::OsStr::new("/usr/bin:/opt/winmng/bin:/bin");
+        let joined = path_with_first(directory, current).unwrap();
+        let entries: Vec<_> = std::env::split_paths(&joined).collect();
+        assert_eq!(
+            entries,
+            ["/opt/winmng/bin", "/usr/bin", "/bin"].map(std::path::PathBuf::from)
+        );
+        let already = std::ffi::OsStr::new("/opt/winmng/bin:/usr/bin");
+        assert_eq!(
+            std::env::split_paths(&path_with_first(directory, already).unwrap())
+                .collect::<Vec<_>>(),
+            ["/opt/winmng/bin", "/usr/bin"].map(std::path::PathBuf::from)
+        );
     }
 
     #[test]

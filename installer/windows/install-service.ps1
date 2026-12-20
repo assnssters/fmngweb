@@ -4,6 +4,8 @@ param(
     [string]$InstallRoot = $PSScriptRoot,
     [string]$DataRoot = (Join-Path $env:USERPROFILE ".winmng"),
     [string]$ServiceName = "WinMNG",
+    [string]$Relay = "",
+    [string]$Password = "",
     [switch]$OpenFirewall,
     [switch]$NoElevation,
     [switch]$UserMode
@@ -24,14 +26,62 @@ function Quote-CommandLine([string]$Value) {
 
 function Invoke-Elevated {
     $argumentList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (Quote-CommandLine $PSCommandPath))
-    foreach ($key in @("Binary", "InstallRoot", "DataRoot", "ServiceName")) {
-        $value = Get-Variable -Name $key -ValueOnly
-        if ($value) { $argumentList += @("-$key", (Quote-CommandLine ([string]$value))) }
+    $values = [ordered]@{ Binary = $Binary; InstallRoot = $InstallRoot; DataRoot = $DataRoot; ServiceName = $ServiceName }
+    if ($Relay) { $values.Relay = $Relay }
+    if ($Password) { $values.Password = $Password }
+    foreach ($key in $values.Keys) {
+        $argumentList += @("-$key", (Quote-CommandLine ([string]$values[$key])))
     }
     if ($OpenFirewall) { $argumentList += "-OpenFirewall" }
     if ($NoElevation) { $argumentList += "-NoElevation" }
-    Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList ($argumentList -join " ") -Wait
-    if ($LASTEXITCODE -ne 0) { throw "Elevated installer exited with code $LASTEXITCODE" }
+    # The password is handed to the elevated child on its command line; it is
+    # never written to disk by this script.
+    $process = Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList ($argumentList -join " ") -Wait -PassThru
+    if ($process.ExitCode -ne 0) { throw "Elevated installer exited with code $($process.ExitCode)" }
+}
+
+# Stop and delete an existing WinMNG service so a second copy is never
+# registered and the installed executable can be replaced. sc.exe delete only
+# marks the service for deletion, so wait until it disappears.
+function Remove-WinMNGService([string]$Name) {
+    $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+    if (-not $service) { return }
+    if ($service.Status -ne "Stopped") {
+        Write-Host "Stopping existing service $Name ..."
+        Stop-Service -Name $Name -Force -ErrorAction SilentlyContinue
+        try {
+            $service.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+        } catch {
+            throw "Existing service $Name did not stop within 30 seconds. Stop it manually, then re-run."
+        }
+    }
+    Write-Host "Removing existing service $Name ..."
+    & sc.exe delete $Name | Out-Host
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not delete the existing service $Name (sc.exe exit $LASTEXITCODE)."
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (Get-Service -Name $Name -ErrorAction SilentlyContinue) {
+        if ([DateTime]::UtcNow -gt $deadline) {
+            throw "Service $Name is still registered after 30 seconds (it may be marked for deletion). Reboot or wait, then re-run."
+        }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+# Apply the optional password and relay to the same data directory the service
+# uses. Commands run before the service starts so it reads the new settings.
+function Invoke-WinMNGSetup {
+    if ($Password) {
+        & $Binary --root $DataRoot --setpass $Password
+        if ($LASTEXITCODE -ne 0) { throw "winmng --setpass failed with exit code $LASTEXITCODE." }
+        Write-Host "Administrator password updated in $DataRoot."
+    }
+    if ($Relay) {
+        & $Binary --root $DataRoot --add-relay $Relay
+        if ($LASTEXITCODE -ne 0) { throw "winmng --add-relay $Relay failed with exit code $LASTEXITCODE." }
+        Write-Host "Relay $Relay added in $DataRoot."
+    }
 }
 
 if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) {
@@ -40,31 +90,43 @@ if (-not (Test-Path -LiteralPath $Binary -PathType Leaf)) {
 $Binary = (Resolve-Path -LiteralPath $Binary).Path
 $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 $DataRoot = [IO.Path]::GetFullPath($DataRoot)
-New-Item -ItemType Directory -Force -Path $InstallRoot, $DataRoot | Out-Null
 
-# Keep a non-administrator under that user's profile. A LocalSystem service is
-# attempted only when this process is already elevated; callers can use
-# -UserMode explicitly in automation.
+# Elevate for a native service unless the caller opted out or asked for a
+# per-user scheduled task. A non-administrator who cannot elevate falls back
+# to the scheduled task, which needs no service-control privilege.
+if (-not (Test-Administrator) -and -not $UserMode -and -not $NoElevation) {
+    Invoke-Elevated
+    return
+}
 if (-not (Test-Administrator) -and -not $UserMode) { $UserMode = $true }
-if (-not $UserMode -and $ServiceName -ne "WinMNG") {
+$isUserMode = [bool]$UserMode
+if (-not $isUserMode -and $ServiceName -ne "WinMNG") {
     throw "The native service runtime uses the fixed service name WinMNG. Custom names require -UserMode."
 }
 
+New-Item -ItemType Directory -Force -Path $InstallRoot, $DataRoot | Out-Null
+
+# Replace an existing registration instead of adding a second one. The task is
+# removed first so no logon trigger restarts the old executable.
+$taskName = "$ServiceName (current user)"
+Remove-WinMNGService $ServiceName
+Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+
+# Keep the managed copy inside InstallRoot so updates replace one executable.
+$installedBinary = Join-Path $InstallRoot "winmng.exe"
+if ([IO.Path]::GetFullPath($Binary) -ne [IO.Path]::GetFullPath($installedBinary)) {
+    Copy-Item -LiteralPath $Binary -Destination $installedBinary -Force
+}
+$Binary = (Resolve-Path -LiteralPath $installedBinary).Path
+
 $arguments = "--root " + (Quote-CommandLine $DataRoot)
 $serviceBinaryPath = (Quote-CommandLine $Binary) + " --windows-service " + $arguments
-$existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-if ($existing) {
-    if ($existing.Status -ne "Stopped") { Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue }
-    & sc.exe delete $ServiceName | Out-Host
-    Start-Sleep -Milliseconds 500
-}
 
 $installedAs = ""
-if ($UserMode -or -not (Test-Administrator)) {
+if ($isUserMode) {
     # Scheduled task fallback has no service-control privilege requirement and
     # runs with the exact interactive user's profile/data directory.
-    $taskName = "$ServiceName (current user)"
-    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
     $action = New-ScheduledTaskAction -Execute $Binary -Argument $arguments -WorkingDirectory $InstallRoot
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
     $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
@@ -86,8 +148,11 @@ if ($UserMode -or -not (Test-Administrator)) {
     }
     & sc.exe description $ServiceName "WinMNG remote desktop and server manager" | Out-Host
     & sc.exe failure $ServiceName reset= 86400 actions= restart/60000/restart/60000/""/0 | Out-Host
-    Start-Service -Name $ServiceName
 }
+
+Invoke-WinMNGSetup
+
+if (-not $isUserMode) { Start-Service -Name $ServiceName }
 
 # Restrict mutable data to the service identity, administrators, and the
 # interactive user. Do not apply this to the binary directory, which may be

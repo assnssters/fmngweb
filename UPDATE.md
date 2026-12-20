@@ -1,5 +1,37 @@
 # Nhật ký cập nhật
 
+## Installer Windows/Linux có cấu hình, uninstall và CI publish — 2026-12-20
+
+- `winmng --version` (và `-V`) in phiên bản; `--add-path` đưa thư mục binary
+  lên đầu `PATH` của server để phiên terminal mở được `winmng` (dùng cho script
+  cài đặt Linux).
+- MSI Windows (`installer/windows/Product.wxs`, `UI.wxs`, `build.ps1`): trang
+  cài đặt có mật khẩu admin (tuỳ chọn, tối thiểu 8 ký tự), relay thêm/gỡ và
+  hiện phiên bản; lựa chọn relay lưu vào registry để repair/upgrade dùng lại;
+  các action deferred không mạo danh chạy `winmng.exe --root <DATADIR>. --setpass`
+  và `--add-relay`/`--remove-relay` sau khi cài file và trước khi start service;
+  uninstall gỡ relay do MSI thêm nhưng giữ dữ liệu; dialog Maintenance có
+  Repair/Uninstall và hiện bản đã cài. Mật khẩu không bị ghi log hay lưu lại.
+- Installer Linux (`installer/linux/install.sh.in`): thêm `--setpass`,
+  `--relay/--server`, `--no-setup`, `--path`, `--version`, `--uninstall`,
+  `--purge`, `--quiet`, `--data-dir`; cài vào `$PREFIX/bin` (`--prefix` >
+  `$PREFIX` > `/usr/local` khi root hoặc `~/.local`); sai kiến trúc (file x64
+  trên arm64) bị từ chối trước khi cài; dừng `winmng` đang chạy trước khi thay
+  binary và chạy lại với đúng tham số cũ; `--uninstall` giữ dữ liệu (trừ
+  `--purge`), gỡ luôn khối PATH do installer thêm; hỏi mật khẩu (ẩn) và relay
+  khi chạy tương tác.
+- `install-service.ps1`/`uninstall-service.ps1`: không cài trùng service, dừng
+  và thay binary sạch, nhận thêm `-Password`/`-Relay`, uninstall gỡ relay và
+  không xoá dữ liệu. README Windows viết lại, thêm README Linux.
+- CI (`.github/workflows/installers.yml`): chạy khi push tag `v*` hoặc publish
+  release, tự upload installer lên release, chụp log từng bước smoke MSI (và
+  upload log msiexec khi lỗi), ghi version/size/sha256 vào job summary.
+- Kiểm chứng cục bộ: fmt/Clippy sạch, 222 test Rust đạt, Node 308 test (306
+  đạt, 2 skip có sẵn), `linux_installer` + `windows_installer` 30/30,
+  `standalone_smoke` và `files_api_smoke` 15/15 đạt. MSI chỉ kiểm được phần
+  authoring (XML, pwsh parse, wixlib) trên Linux; smoke cài/gỡ/nâng cấp thật
+  chạy trên runner Windows qua GitHub Actions.
+
 ## Lỗi kết nối server cũng ghi vào winmng.log — 2026-12-20
 
 - `src/transport.rs`: lỗi accept và lỗi bắt tay TLS của kết nối vào server
