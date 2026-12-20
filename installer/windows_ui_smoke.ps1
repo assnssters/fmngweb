@@ -166,17 +166,25 @@ try {
                 $browseEdit = [IntPtr]::Zero
                 $browseOk = [IntPtr]::Zero
                 $deadline = [DateTime]::UtcNow.AddSeconds(10)
+                $children = @()
                 do {
                     foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
                         $children = @([WinMNGInstallerUI]::Children($window) | Where-Object { [WinMNGInstallerUI]::Visible($_) })
                         $ok = @($children | Where-Object { [WinMNGInstallerUI]::Text($_) -eq 'OK' })
-                        $edits = @($children | Where-Object { [WinMNGInstallerUI]::ClassName($_) -eq 'Edit' -and [WinMNGInstallerUI]::RawText($_).TrimEnd('\') -ieq $installFolder.TrimEnd('\') })
-                        if ($ok.Count -eq 1 -and $edits.Count -eq 1) { $browseEdit = $edits[0]; $browseOk = $ok[0]; break }
+                        # MSI may render PathEdit as RichEdit20W, as on the main dialog.
+                        $edits = @($children | Where-Object { [WinMNGInstallerUI]::ClassName($_) -in @('Edit', 'RichEdit20W') -and [WinMNGInstallerUI]::RawText($_).TrimEnd('\') -ieq $installFolder.TrimEnd('\') })
+                        if ($ok.Count -eq 1) {
+                            if ($edits.Count -eq 0) { $edits = @($children | Where-Object { [WinMNGInstallerUI]::ClassName($_) -in @('Edit', 'RichEdit20W') } | Sort-Object { [WinMNGInstallerUI]::Id($_) }) }
+                            if ($edits.Count -ge 1) { $browseEdit = $edits[0]; $browseOk = $ok[0]; break }
+                        }
                     }
                     if ($browseEdit -ne [IntPtr]::Zero) { break }
                     Start-Sleep -Milliseconds 100
                 } while ([DateTime]::UtcNow -lt $deadline)
-                if ($browseEdit -eq [IntPtr]::Zero) { throw "$Label did not open the folder chooser with one path edit." }
+                if ($browseEdit -eq [IntPtr]::Zero) {
+                    $dump = ($children | ForEach-Object { "$([WinMNGInstallerUI]::ClassName($_))/$([WinMNGInstallerUI]::Id($_))/'$([WinMNGInstallerUI]::RawText($_))'" }) -join '; '
+                    throw "$Label did not open the folder chooser with one path edit. Controls: $dump"
+                }
                 [WinMNGInstallerUI]::SetText($browseEdit, $SelectedFolder)
                 [WinMNGInstallerUI]::Focus($browseOk)
                 [WinMNGInstallerUI]::Click($browseOk)
