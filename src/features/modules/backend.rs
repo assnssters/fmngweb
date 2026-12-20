@@ -410,6 +410,12 @@ impl ModulesState {
         if processes.len() >= MAX_MODULES {
             return Err(bad("too many running modules"));
         }
+        // Never replace a running entry: dropping the old ModuleProcess would
+        // kill its process group. Repeated actions reuse the running one.
+        let key = module_key(id, cfg!(windows));
+        if processes.contains_key(&key) {
+            return Err(bad(format!("module {id} is already running ({key})")));
+        }
         let mut process = ModuleProcess::new(command.spawn()?).await?;
         if let Some(stdout) = process.child.stdout.take() {
             process

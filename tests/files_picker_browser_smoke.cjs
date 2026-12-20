@@ -148,7 +148,7 @@ async function main() {
             await settled('document.getElementById("wm-picker-path")?.value===' + JSON.stringify(initialPath), 'initial picker directory');
             await settled('!document.getElementById("wm-picker-go").disabled', 'picker load finishes');
         };
-        await settled('!!window.WinMNGFiles && !document.getElementById("settings-server-save").disabled', 'complete shipped settings page');
+        await settled('!!window.WinMNGFiles && !!document.getElementById("settings-relay-admin")', 'complete shipped settings page');
         for (let index = 0; index < 205; index++) await fs.writeFile(path.join(files, 'page-' + String(index).padStart(3, '0') + '.txt'), 'paging');
         await start('file');
         assert.equal(await evaluate('document.getElementById("wm-picker-list").children.length'), 100, 'large directories bound rendered rows');

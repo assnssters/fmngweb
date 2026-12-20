@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Admin · WinMNG Relay</title><link rel="stylesheet" href="/static/vendor/fontawesome.min.css"><link rel="stylesheet" href="/static/style.css"><script src="/static/settings.js"></script>
+<style>
+    :root { font-synthesis: none; }
+    body { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+    .relay-main { box-sizing: border-box; width: 100%; max-width: 1040px; margin: 0 auto; padding: 24px 20px 48px; flex: 1; }
+    .navbar.relay-navbar { width: 100%; max-width: none; margin: 0; border-radius: 0; box-sizing: border-box; justify-content: space-between; flex-wrap: wrap; row-gap: 6px; }
+    .relay-nav { display: flex; align-items: center; gap: 4px; }
+    .relay-nav a { display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 5px; color: var(--text-color); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .relay-nav a:hover { background: var(--nav-hover-bg); color: var(--nav-icon-hover); }
+    .relay-nav a[aria-current="page"] { background: var(--nav-hover-bg); color: var(--primary); }
+    .relay-heading { margin: 4px 0 4px; font-size: clamp(24px, 4vw, 32px); letter-spacing: -.7px; }
+    .relay-sub { margin: 0 0 20px; opacity: .72; font-size: 14px; line-height: 1.6; }
+    .relay-card { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 20px; margin-bottom: 16px; }
+    .relay-card h2 { margin: 0 0 4px; font-size: 17px; display: flex; align-items: center; gap: 8px; }
+    .relay-card p.hint { margin: 0 0 14px; opacity: .72; font-size: 13px; line-height: 1.55; }
+    .field { display: grid; gap: 6px; margin-top: 14px; }
+    .field label { font-size: 14px; font-weight: 600; }
+    .field input, .field select { width: 100%; min-height: 42px; padding: 9px 11px; border: 1px solid var(--card-border); border-radius: 5px; background: var(--bg-color); color: var(--text-color); font: inherit; }
+    .field input:focus, .field select:focus { outline: 2px solid var(--primary); outline-offset: 1px; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
+    .btn-relay { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 8px 16px; border: 0; border-radius: 5px; background: var(--primary); color: #fff; font-family: inherit; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; }
+    .btn-relay:hover { background: var(--primary-hover); color: #fff; }
+    .btn-relay.secondary { background: transparent; color: var(--text-color); border: 1px solid var(--card-border); }
+    .btn-relay.secondary:hover { background: var(--nav-hover-bg); }
+    .btn-relay.danger { background: #b42318; }
+    .btn-relay.danger:hover { background: #912018; }
+    .btn-relay:disabled { opacity: .6; cursor: wait; }
+    .btn-small { min-height: 32px; padding: 5px 10px; font-size: 13px; }
+    .notice { min-height: 20px; margin: 12px 0 0; font-size: 13px; opacity: .85; overflow-wrap: anywhere; }
+    .notice[data-error="true"] { color: #dc3545; opacity: 1; }
+    .hidden { display: none !important; }
+    .admin-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .admin-toolbar .field { margin: 0; flex: 1 1 16rem; }
+    .admin-toolbar input { min-height: 38px; }
+    .admin-table-wrap { overflow-x: auto; }
+    table.admin-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    .admin-table th, .admin-table td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--card-border); vertical-align: middle; }
+    .admin-table th { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; opacity: .7; font-weight: 600; white-space: nowrap; }
+    .admin-table td.mono { font-family: Consolas, ui-monospace, monospace; }
+    .admin-table tr.offline td { opacity: .72; }
+    .admin-table .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; }
+    .admin-table .badge.online { color: #147449; background: rgba(20, 116, 73, .12); }
+    .admin-table .badge.offline { color: #718091; background: rgba(113, 128, 145, .14); }
+    .admin-table .host { font-weight: 600; overflow-wrap: anywhere; }
+    .admin-table .sub { font-size: 12px; opacity: .7; }
+    .admin-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; font-size: 12px; opacity: .8; }
+    .relay-footer { text-align: center; font-size: 12px; opacity: .6; margin-top: 24px; }
+    @media (max-width: 760px) {
+        .navbar.relay-navbar { padding: 10px 12px; }
+        .relay-nav { flex-wrap: wrap; min-width: 0; }
+        .relay-nav a { padding: 8px 10px; font-size: 13px; }
+        .relay-main { padding: 16px 12px 32px; }
+        .actions .btn-relay { flex: 1 1 auto; }
+        .admin-toolbar .field input { font-size: 16px; }
+        .field input, .field select { font-size: 16px; }
+    }
+</style></head><body class="index-body">
+<a class="skip-link" href="#relay-content">Skip to content</a>
+<nav class="navbar relay-navbar" aria-label="WinMNG Relay">
+    <a class="nav-brand" href="/"><i class="fas fa-server" aria-hidden="true"></i> WinMNG Relay</a>
+    <div class="relay-nav">
+        <a href="/" data-i18n="relay.navHome"><i class="fas fa-house" aria-hidden="true"></i>Home</a>
+        <a href="/settings" data-i18n="relay.navSettings"><i class="fas fa-gear" aria-hidden="true"></i>Settings</a>
+        <a href="/admin" aria-current="page" data-i18n="relay.navAdmin"><i class="fas fa-shield-halved" aria-hidden="true"></i>Admin</a>
+    </div>
+</nav>
+<main class="relay-main" id="relay-content" tabindex="-1">
+    <h1 class="relay-heading" data-i18n="relay.adminHeading">Relay administration</h1>
+    <p class="relay-sub" data-i18n="relay.adminSub">Manage the machines registered with this relay and the connection settings.</p>
+
+    <section class="relay-card" id="login-panel" aria-labelledby="login-title">
+        <h2 id="login-title"><i class="fas fa-lock" aria-hidden="true"></i><span data-i18n="relay.signInTitle">Administrator sign-in</span></h2>
+        <p class="hint" data-i18n="relay.signInHint">Enter the WinMNG admin password to open the admin panel.</p>
+        <form id="login-form" novalidate>
+            <div class="field"><label for="admin-password" data-i18n="relay.password">Admin password</label><input id="admin-password" name="password" type="password" autocomplete="current-password" maxlength="4096" required></div>
+            <div class="actions"><button class="btn-relay" type="submit"><i class="fas fa-unlock" aria-hidden="true"></i><span data-i18n="relay.openPanel">Open admin panel</span></button><a class="btn-relay secondary" href="/settings"><i class="fas fa-arrow-left" aria-hidden="true"></i><span data-i18n="relay.backSettings">Back to settings</span></a></div>
+        </form>
+        <p id="login-notice" class="notice" role="status" aria-live="polite"></p>
+    </section>
+
+    <div id="admin-panel" class="hidden">
+        <section class="relay-card" aria-labelledby="machines-title">
+            <h2 id="machines-title"><i class="fas fa-server" aria-hidden="true"></i><span data-i18n="relay.machinesTitle">Machines</span></h2>
+            <p class="hint" data-i18n="relay.machinesHint">Machines unseen for 20 days are removed automatically. Online machines cannot be deleted.</p>
+            <div class="admin-toolbar"><div class="field"><input id="machine-filter" type="search" maxlength="128" autocomplete="off" placeholder="Filter by ID, hostname, IP or OS…" data-i18n-placeholder="relay.filterPlaceholder" aria-label="Filter machines" data-i18n-aria-label="relay.filterPlaceholder"></div><button id="refresh-machines" class="btn-relay secondary" type="button"><i class="fas fa-rotate" aria-hidden="true"></i><span data-i18n="relay.refresh">Refresh</span></button></div>
+            <div class="admin-table-wrap">
+                <table class="admin-table">
+                    <thead><tr><th scope="col" data-i18n="relay.colMachine">Machine</th><th scope="col" data-i18n="relay.colState">State</th><th scope="col" data-i18n="relay.colAddress">Address</th><th scope="col" data-i18n="relay.colHardware">Hardware</th><th scope="col" data-i18n="relay.colLastSeen">Last seen</th><th scope="col" data-i18n="relay.colActions">Actions</th></tr></thead>
+                    <tbody id="machine-rows"><tr><td colspan="6" data-i18n="relay.loading">Loading…</td></tr></tbody>
+                </table>
+            </div>
+            <div class="admin-foot"><span id="machine-summary" aria-live="polite"></span><span data-i18n="relay.autoRefresh">Refreshed automatically every 12 seconds</span></div>
+        </section>
+
+        <section class="relay-card" aria-labelledby="transport-title">
+            <h2 id="transport-title"><i class="fas fa-network-wired" aria-hidden="true"></i><span data-i18n="relay.transportTitle">HTTP / HTTPS</span></h2>
+            <p class="hint" data-i18n="relay.transportHint">Restart the relay to apply changes. Relative paths start from the relay data directory.</p>
+            <form id="settings-form" novalidate>
+                <div class="field"><label for="protocol" data-i18n="relay.protocol">Protocol</label><select id="protocol"><option value="http">HTTP</option><option value="https">HTTPS</option></select></div>
+                <div class="field"><label for="cert" data-i18n="relay.certificate">PEM certificate file</label><input id="cert" type="text" maxlength="4096" placeholder="tls/cert.pem" autocomplete="off" spellcheck="false"></div>
+                <div class="field"><label for="key" data-i18n="relay.privateKey">PEM private key file</label><input id="key" type="text" maxlength="4096" placeholder="tls/key.pem" autocomplete="off" spellcheck="false"></div>
+                <div class="actions"><button id="save" class="btn-relay" type="submit" disabled><i class="fas fa-floppy-disk" aria-hidden="true"></i><span data-i18n="relay.save">Save settings</span></button><button id="logout" class="btn-relay secondary" type="button"><i class="fas fa-right-from-bracket" aria-hidden="true"></i><span data-i18n="relay.signOut">Sign out</span></button></div>
+            </form>
+            <p id="settings-notice" class="notice" role="status" aria-live="polite"></p>
+        </section>
+    </div>
+
+    <footer class="relay-footer">WinMNG Relay</footer>
+</main>
+<script>(function(){'use strict';const settings=window.WinMNGSettings;settings?.registerTranslations({en:{'relay.navHome':'Home','relay.navSettings':'Settings','relay.navAdmin':'Admin','relay.adminHeading':'Relay administration','relay.adminSub':'Manage the machines registered with this relay and the connection settings.','relay.signInTitle':'Administrator sign-in','relay.signInHint':'Enter the WinMNG admin password to open the admin panel.','relay.password':'Admin password','relay.openPanel':'Open admin panel','relay.backSettings':'Back to settings','relay.machinesTitle':'Machines','relay.machinesHint':'Machines unseen for 20 days are removed automatically. Online machines cannot be deleted.','relay.filterPlaceholder':'Filter by ID, hostname, IP or OS…','relay.refresh':'Refresh','relay.colMachine':'Machine','relay.colState':'State','relay.colAddress':'Address','relay.colHardware':'Hardware','relay.colLastSeen':'Last seen','relay.colActions':'Actions','relay.loading':'Loading…','relay.autoRefresh':'Refreshed automatically every 12 seconds','relay.transportTitle':'HTTP / HTTPS','relay.transportHint':'Restart the relay to apply changes. Relative paths start from the relay data directory.','relay.protocol':'Protocol','relay.certificate':'PEM certificate file','relay.privateKey':'PEM private key file','relay.save':'Save settings','relay.signOut':'Sign out','relay.delete':'Delete','relay.online':'Online','relay.offline':'Offline','relay.noMachines':'No machines registered.','relay.wrongPassword':'Wrong admin password.','relay.authenticated':'Signed in as administrator.','relay.saved':'Saved. Restart the relay to apply.','relay.signedOut':'Signed out.','relay.deleteConfirm':'Delete machine {id}? It will reappear if it reconnects.','relay.deleted':'Machine {id} deleted.','relay.deleteFailed':'Could not delete the machine. It may still be online.','relay.summary':'{total} machines · {online} online','relay.cores':'cores'},vi:{'relay.navHome':'Trang chính','relay.navSettings':'Cài đặt','relay.navAdmin':'Quản trị','relay.adminHeading':'Quản trị relay','relay.adminSub':'Quản lý các máy đã đăng ký với relay và cấu hình kết nối.','relay.signInTitle':'Đăng nhập quản trị','relay.signInHint':'Nhập mật khẩu quản trị WinMNG để mở bảng quản trị.','relay.password':'Mật khẩu quản trị','relay.openPanel':'Mở bảng quản trị','relay.backSettings':'Quay lại cài đặt','relay.machinesTitle':'Danh sách máy','relay.machinesHint':'Máy không hoạt động 20 ngày sẽ bị xoá tự động. Không thể xoá máy đang online.','relay.filterPlaceholder':'Lọc theo ID, hostname, IP hoặc hệ điều hành…','relay.refresh':'Tải lại','relay.colMachine':'Máy','relay.colState':'Trạng thái','relay.colAddress':'Địa chỉ','relay.colHardware':'Cấu hình','relay.colLastSeen':'Lần cuối','relay.colActions':'Thao tác','relay.loading':'Đang tải…','relay.autoRefresh':'Tự làm mới mỗi 12 giây','relay.transportTitle':'HTTP / HTTPS','relay.transportHint':'Khởi động lại relay để áp dụng. Đường dẫn tương đối tính từ thư mục dữ liệu relay.','relay.protocol':'Giao thức','relay.certificate':'Tệp chứng chỉ PEM','relay.privateKey':'Tệp private key PEM','relay.save':'Lưu cài đặt','relay.signOut':'Đăng xuất','relay.delete':'Xoá','relay.online':'Online','relay.offline':'Ngoại tuyến','relay.noMachines':'Chưa có máy đăng ký.','relay.wrongPassword':'Sai mật khẩu quản trị.','relay.authenticated':'Đã đăng nhập quản trị.','relay.saved':'Đã lưu. Khởi động lại relay để áp dụng.','relay.signedOut':'Đã đăng xuất.','relay.deleteConfirm':'Xoá máy {id}? Máy sẽ xuất hiện lại nếu kết nối lại.','relay.deleted':'Đã xoá máy {id}.','relay.deleteFailed':'Không xoá được máy. Có thể máy vẫn đang online.','relay.summary':'{total} máy · {online} online','relay.cores':'nhân'}});const t=(key,fallback,vars)=>Object.entries(vars||{}).reduce((text,[name,value])=>text.split('{'+name+'}').join(value),settings?.t(key,fallback)||fallback);const login=document.getElementById('login-panel'),panel=document.getElementById('admin-panel'),form=document.getElementById('login-form'),loginNotice=document.getElementById('login-notice'),saveForm=document.getElementById('settings-form'),settingsNotice=document.getElementById('settings-notice'),protocol=document.getElementById('protocol'),cert=document.getElementById('cert'),key=document.getElementById('key'),save=document.getElementById('save'),rows=document.getElementById('machine-rows'),summary=document.getElementById('machine-summary'),filter=document.getElementById('machine-filter');let machines=[],filterValue='',refreshTimer=null,closed=false;function notice(element,text,error){element.textContent=text;element.dataset.error=error?'true':'false';}async function api(url,options){const response=await fetch(url,{cache:'no-store',credentials:'same-origin',...options,headers:{...(options&&options.headers||{}),'content-type':'application/json'}});let data={};try{data=await response.json();}catch(_){}if(!response.ok){const error=new Error(data.error||data.message||('HTTP '+response.status));error.status=response.status;throw error;}return data;}function fmtTime(seconds){if(!seconds)return '–';try{return new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'}).format(new Date(seconds*1000));}catch(_){return '–';}}function renderMachines(){const needle=filterValue.toLowerCase();const visible=machines.filter(item=>!needle||[item.id,item.hostname,item.os,item.addr].join(' ').toLowerCase().includes(needle));const fragment=document.createDocumentFragment();if(!visible.length){const row=document.createElement('tr'),cell=document.createElement('td');cell.colSpan=6;cell.textContent=t('relay.noMachines','No machines registered.');row.append(cell);fragment.append(row);}for(const item of visible){const row=document.createElement('tr');row.className=item.online?'online':'offline';const machine=document.createElement('td');const host=document.createElement('div');host.className='host';host.textContent=item.hostname||item.id;const id=document.createElement('div');id.className='sub mono';id.textContent=item.id;machine.append(host,id);const state=document.createElement('td');const badge=document.createElement('span');badge.className='badge '+(item.online?'online':'offline');badge.textContent=item.online?t('relay.online','Online'):t('relay.offline','Offline');state.append(badge);const address=document.createElement('td');address.className='mono';address.textContent=[item.addr,item.os,item.os_version].filter(Boolean).join(' · ')||'–';const hardware=document.createElement('td');const specs=[];if(item.cpu_cores)specs.push(item.cpu_cores+' '+t('relay.cores','cores'));if(Number.isFinite(item.ram_gb))specs.push(Math.round(item.ram_gb*10)/10+' GB RAM');hardware.textContent=specs.join(' · ')||'–';const seen=document.createElement('td');seen.textContent=fmtTime(item.last_seen);const actions=document.createElement('td');const remove=document.createElement('button');remove.type='button';remove.className='btn-relay danger btn-small';remove.disabled=item.online;remove.setAttribute('aria-label',t('relay.delete','Delete')+' '+item.id);const removeIcon=document.createElement('i');removeIcon.className='fas fa-trash';removeIcon.setAttribute('aria-hidden','true');remove.append(removeIcon,document.createTextNode(t('relay.delete','Delete')));remove.addEventListener('click',()=>deleteMachine(item));actions.append(remove);row.append(machine,state,address,hardware,seen,actions);fragment.append(row);}rows.replaceChildren(fragment);const onlineCount=machines.filter(item=>item.online).length;summary.textContent=t('relay.summary','{total} machines · {online} online',{total:machines.length,online:onlineCount});}async function loadMachines(){try{const data=await api('/api/clients');machines=Array.isArray(data.clients)?data.clients:[];renderMachines();}catch(error){if(error.status===401){showLogin();return;}const row=document.createElement('tr'),cell=document.createElement('td');cell.colSpan=6;cell.textContent=error.message;row.append(cell);rows.replaceChildren(row);}}async function deleteMachine(item){if(!confirm(t('relay.deleteConfirm','Delete machine {id}? It will reappear if it reconnects.',{id:item.id})))return;try{await api('/api/clients/'+encodeURIComponent(item.id),{method:'DELETE',headers:{origin:location.origin}});machines=machines.filter(entry=>entry.id!==item.id);renderMachines();}catch(error){window.alert(t('relay.deleteFailed','Could not delete the machine. It may still be online.')+' ('+error.message+')');}scheduleRefresh();}function scheduleRefresh(){clearTimeout(refreshTimer);if(!closed&&!panel.classList.contains('hidden'))refreshTimer=setTimeout(async()=>{await loadMachines();scheduleRefresh();},12000);}async function loadSettings(){const data=await api('/api/admin/settings');protocol.value=data.http.protocol;cert.value=data.http.cert_path||'';key.value=data.http.key_path||'';cert.required=key.required=protocol.value==='https';save.disabled=false;notice(settingsNotice,t('relay.authenticated','Signed in as administrator.'),false);}function showPanel(){login.classList.add('hidden');panel.classList.remove('hidden');loadMachines().then(scheduleRefresh);loadSettings().catch(error=>notice(settingsNotice,error.message,true));}function showLogin(){clearTimeout(refreshTimer);panel.classList.add('hidden');login.classList.remove('hidden');document.getElementById('admin-password').focus();}async function restore(){try{await api('/api/admin/settings');showPanel();}catch(_){showLogin();}}form.addEventListener('submit',async event=>{event.preventDefault();const password=document.getElementById('admin-password').value;const button=form.querySelector('button[type=submit]');button.disabled=true;try{await api('/api/admin/login',{method:'POST',headers:{origin:location.origin},body:JSON.stringify({password})});document.getElementById('admin-password').value='';notice(loginNotice,'',false);showPanel();}catch(error){notice(loginNotice,error.status===401?t('relay.wrongPassword','Wrong admin password.'):error.message,true);}finally{button.disabled=false;}});filter.addEventListener('input',()=>{filterValue=filter.value.trim().slice(0,128);renderMachines();});document.getElementById('refresh-machines').addEventListener('click',async event=>{const button=event.currentTarget;button.disabled=true;await loadMachines();button.disabled=false;scheduleRefresh();});protocol.addEventListener('change',()=>{cert.required=key.required=protocol.value==='https';});saveForm.addEventListener('submit',async event=>{event.preventDefault();save.disabled=true;try{const data=await api('/api/admin/settings',{method:'PUT',headers:{origin:location.origin},body:JSON.stringify({http:{protocol:protocol.value,cert_path:cert.value||null,key_path:key.value||null}})});protocol.value=data.http.protocol;cert.value=data.http.cert_path||'';key.value=data.http.key_path||'';notice(settingsNotice,t('relay.saved','Saved. Restart the relay to apply.'),false);}catch(error){notice(settingsNotice,error.message,true);}finally{save.disabled=false;}});document.getElementById('logout').addEventListener('click',async()=>{try{await api('/api/admin/logout',{method:'POST',headers:{origin:location.origin},body:'{}'});}catch(_){}notice(loginNotice,t('relay.signedOut','Signed out.'),false);showLogin();});addEventListener('pagehide',()=>{closed=true;clearTimeout(refreshTimer);});settings?.translate();restore();})();</script>
+</body></html>

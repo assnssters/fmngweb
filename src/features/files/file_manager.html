@@ -5,6 +5,9 @@
 {% block content %}
 <script>
 window.WinMNGSettings?.registerTranslations({
+    "en": {
+        "More": "More"
+    },
     "vi": {
         "File Manager - Server Manager": "File Manager - Quản lý VPS",
         "Go up one level": "Lên 1 Cấp Lùi (Back Level)",
@@ -135,7 +138,8 @@ window.WinMNGSettings?.registerTranslations({
         "Notice": "Thông báo",
         "Run as shell": "Chạy bằng shell",
         "Edit file": "Sửa tệp",
-        "Copy path": "Sao chép đường dẫn"
+        "Copy path": "Sao chép đường dẫn",
+        "More": "Thêm"
     }
 });
 </script>
@@ -197,6 +201,46 @@ window.WinMNGSettings?.registerTranslations({
         background: #218838;
     }
 
+    .fm-more {
+        position: relative;
+        display: inline-block;
+    }
+
+    .fm-menu {
+        position: absolute;
+        top: calc(100% + 4px);
+        left: 0;
+        z-index: 50;
+        display: none;
+        flex-direction: column;
+        gap: 6px;
+        min-width: 200px;
+        width: max-content;
+        max-width: min(320px, 90vw);
+        padding: 8px;
+        background: var(--card-bg);
+        border: 1px solid var(--card-border);
+        border-radius: 6px;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+    }
+
+    .fm-menu.open {
+        display: flex;
+    }
+
+    .fm-menu .fm-btn,
+    .fm-menu .fm-path-input {
+        width: 100%;
+        box-sizing: border-box;
+        margin-left: 0 !important;
+        text-align: left;
+    }
+
+    .fm-menu .fm-btn i {
+        width: 16px;
+        text-align: center;
+    }
+
     .fm-table {
         width: 100%;
         border-collapse: collapse;
@@ -250,6 +294,26 @@ window.WinMNGSettings?.registerTranslations({
 
     .fm-actions .btn-del:hover {
         color: #dc3545;
+    }
+
+    @media (max-width: 480px) {
+        .fm-actions {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 2px;
+        }
+        .fm-actions button,
+        .fm-actions a {
+            margin: 0;
+        }
+        .fm-table th:last-child,
+        .fm-table td.fm-actions {
+            width: 44px;
+            min-width: 44px;
+            padding-left: 4px;
+            padding-right: 4px;
+        }
     }
 
     /* Transfer Manager Widget */
@@ -401,29 +465,31 @@ window.WinMNGSettings?.registerTranslations({
         <button class="fm-btn fm-btn-primary" style="background:#6f42c1;" onclick="searchFilesInCurrentFolder()"><i class="fas fa-search"></i> <span data-i18n="Search">Search</span></button>
         <button class="fm-btn fm-btn-primary" style="background:#495057;" onclick="clearSearchAndReload()"><i class="fas fa-times"></i> <span data-i18n="Clear">Clear</span></button>
 
-        <input type="text" id="wget-url" class="fm-path-input" style="flex: 2; margin-left: 10px;"
-            placeholder="Paste a file download URL..." data-i18n-placeholder="Paste a file download URL...">
-        <button class="fm-btn fm-btn-success" onclick="wgetDownload()"><i class="fas fa-cloud-download-alt"></i>
-            <span data-i18n="Download file from URL">Download file from URL</span></button>
-        <button class="fm-btn fm-btn-primary" style="background:#28a745; color:#fff; border-left: 1px solid #1e7e34;"
-            onclick="createNewFile()"><i class="fas fa-file-medical"></i> <span data-i18n="Create File">Create File</span></button>
-        <button class="fm-btn fm-btn-primary" style="background:#ff9800; color:#fff; border-left: 1px solid #e08e0b;"
-            onclick="document.getElementById('file-upload').click()"><i class="fas fa-upload"></i> <span data-i18n="Upload File">Upload File</span></button>
-        <input type="file" id="file-upload" multiple style="display: none;" onchange="uploadFiles(this)">
-    </div>
+        <div class="fm-more">
+            <button class="fm-btn fm-btn-primary" type="button" id="fm-more-toggle" aria-haspopup="true" aria-expanded="false" aria-controls="fm-more-menu" onclick="toggleFmMenu()"><i class="fas fa-ellipsis-h"></i> <span data-i18n="More">More</span></button>
+            <div class="fm-menu" id="fm-more-menu" role="menu">
+                <input type="text" id="wget-url" class="fm-path-input"
+                    placeholder="Paste a file download URL..." data-i18n-placeholder="Paste a file download URL...">
+                <button class="fm-btn fm-btn-success" onclick="wgetDownload()"><i class="fas fa-cloud-download-alt"></i>
+                    <span data-i18n="Download file from URL">Download file from URL</span></button>
+                <button class="fm-btn fm-btn-primary" style="background:#28a745; color:#fff;"
+                    onclick="createNewFile()"><i class="fas fa-file-medical"></i> <span data-i18n="Create File">Create File</span></button>
+                <button class="fm-btn fm-btn-primary" style="background:#ff9800; color:#fff;"
+                    onclick="document.getElementById('file-upload').click()"><i class="fas fa-upload"></i> <span data-i18n="Upload File">Upload File</span></button>
+                <input type="file" id="file-upload" multiple style="display: none;" onchange="uploadFiles(this)">
+                <button class="fm-btn fm-btn-primary" style="background:#6c757d;" onclick="copySelected()"><i
+                        class="fas fa-copy"></i> <span data-i18n="Copy Selected">Copy Selected</span></button>
+                <button class="fm-btn fm-btn-primary" style="background:#e0a800;" onclick="cutSelected()"><i
+                        class="fas fa-cut"></i> <span data-i18n="Cut Selected">Cut Selected</span></button>
+                <button class="fm-btn fm-btn-primary" style="background:#17a2b8;" onclick="pasteClipboard()"><i
+                        class="fas fa-paste"></i> Paste (<span id="clip-count">0</span>)</button>
+                <button class="fm-btn fm-btn-primary" style="background:#5a67d8;" onclick="compressSelected()"><i
+                        class="fas fa-file-archive"></i> <span data-i18n="Compress">Compress</span></button>
+                <button class="fm-btn fm-btn-primary" style="background:#20c997;" onclick="extractSelected()"><i
+                        class="fas fa-box-open"></i> <span data-i18n="Extract">Extract</span></button>
+            </div>
+        </div>
 
-    <!-- ROW 2 ADVANCED ACTIONS -->
-    <div class="fm-toolbar" style="margin-top: 5px; gap: 8px;">
-        <button class="fm-btn fm-btn-primary" style="background:#6c757d;" onclick="copySelected()"><i
-                class="fas fa-copy"></i> <span data-i18n="Copy Selected">Copy Selected</span></button>
-        <button class="fm-btn fm-btn-primary" style="background:#e0a800;" onclick="cutSelected()"><i
-                class="fas fa-cut"></i> <span data-i18n="Cut Selected">Cut Selected</span></button>
-        <button class="fm-btn fm-btn-primary" style="background:#17a2b8;" onclick="pasteClipboard()"><i
-                class="fas fa-paste"></i> Paste (<span id="clip-count">0</span>)</button>
-        <button class="fm-btn fm-btn-primary" style="background:#5a67d8;" onclick="compressSelected()"><i
-                class="fas fa-file-archive"></i> <span data-i18n="Compress">Compress</span></button>
-        <button class="fm-btn fm-btn-primary" style="background:#20c997;" onclick="extractSelected()"><i
-                class="fas fa-box-open"></i> <span data-i18n="Extract">Extract</span></button>
         <button class="fm-btn" style="background: #dc3545; margin-left: auto;" onclick="deleteSelected()"><i
                 class="fas fa-trash-alt"></i> <span data-i18n="Delete Selected">Delete Selected</span></button>
     </div>
@@ -1011,6 +1077,35 @@ window.WinMNGSettings?.registerTranslations({
         else loadDrives();
     }
 
+    function setFmMenu(open) {
+        const menu = document.getElementById('fm-more-menu');
+        const toggle = document.getElementById('fm-more-toggle');
+        if (!menu || !toggle) return;
+        menu.classList.toggle('open', open);
+        toggle.setAttribute('aria-expanded', String(open));
+    }
+
+    function toggleFmMenu() {
+        const menu = document.getElementById('fm-more-menu');
+        setFmMenu(!(menu && menu.classList.contains('open')));
+    }
+
+    document.addEventListener('click', event => {
+        const more = document.getElementById('fm-more-menu');
+        if (!more || !more.classList.contains('open')) return;
+        if (event.target.closest('.fm-more')) return;
+        setFmMenu(false);
+    });
+
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        const more = document.getElementById('fm-more-menu');
+        if (!more || !more.classList.contains('open')) return;
+        setFmMenu(false);
+        document.getElementById('fm-more-toggle')?.focus();
+    });
+
+
     function openDir(folderName) {
         loadFiles(joinPath(currentPath, folderName));
     }
@@ -1210,8 +1305,22 @@ window.WinMNGSettings?.registerTranslations({
     // ======================================
     // FILE ACTIONS & EDITOR
     // ======================================
+    const scriptLikeExts = new Set(['sh', 'bash', 'zsh', 'fish', 'py', 'js', 'mjs', 'cjs', 'ts', 'rb', 'pl', 'php', 'lua', 'bat', 'cmd', 'ps1', 'exe', 'com', 'run']);
+
     function openFileAction(name, fullPath, size) {
         const icon = getFileIcon(name);
+        const ext = (name.split('.').pop() || '').toLowerCase();
+        const canEdit = size <= 1024 * 1024;
+        const canRead = size <= 4.7 * 1024 * 1024;
+        const canShell = scriptLikeExts.has(ext);
+        const actions = [];
+        if (canShell) actions.push(`<button id="file-action-shell" class="fm-btn fm-btn-secondary"><i class="fas fa-terminal" aria-hidden="true"></i><span data-i18n="Run as shell">Run as shell</span></button>`);
+        if (canEdit) actions.push(`<button id="file-action-edit" class="fm-btn fm-btn-secondary"><i class="fas fa-edit" aria-hidden="true"></i><span data-i18n="Edit file">Edit file</span></button>`);
+        if (canRead) actions.push(`<button id="file-action-read" class="fm-btn fm-btn-secondary"><i class="fas fa-book-open" aria-hidden="true"></i><span data-i18n="Read only">Read only</span></button>`);
+        actions.push(`<button id="file-action-rename" class="fm-btn fm-btn-secondary"><i class="fas fa-i-cursor" aria-hidden="true"></i><span data-i18n="Rename">Rename</span></button>`);
+        actions.push(`<button id="file-action-properties" class="fm-btn fm-btn-secondary"><i class="fas fa-info-circle" aria-hidden="true"></i><span data-i18n="Properties">Properties</span></button>`);
+        actions.push(`<button id="file-action-download" class="fm-btn fm-btn-secondary"><i class="fas fa-cloud-download-alt" aria-hidden="true"></i><span data-i18n="Download to this device">Download to this device</span></button>`);
+        actions.push(`<button id="file-action-copy" class="fm-btn fm-btn-secondary"><i class="fas fa-copy" aria-hidden="true"></i><span data-i18n="Copy path">Copy path</span></button>`);
         const html = `
             <div class="fm-file-summary">
                 <span class="fm-file-summary-icon" aria-hidden="true">${icon}</span>
@@ -1219,14 +1328,15 @@ window.WinMNGSettings?.registerTranslations({
                     <div class="fm-file-summary-size">${formatSize(size)}</div></div>
             </div>
             <div class="fm-file-action-list">
-                <button id="file-action-shell" class="fm-btn fm-btn-secondary"><i class="fas fa-terminal" aria-hidden="true"></i><span data-i18n="Run as shell">Run as shell</span></button>
-                <button ${size <= 1024 * 1024 ? 'id="file-action-edit"' : 'disabled title="Larger than 1 MB" data-i18n-title="Larger than 1 MB"'} class="fm-btn fm-btn-secondary"><i class="fas fa-edit" aria-hidden="true"></i><span data-i18n="Edit file">Edit file</span></button>
-                <button ${size <= 4.7 * 1024 * 1024 ? 'id="file-action-read"' : 'disabled title="Larger than 4.7 MB" data-i18n-title="Larger than 4.7 MB"'} class="fm-btn fm-btn-secondary"><i class="fas fa-book-open" aria-hidden="true"></i><span data-i18n="Read only">Read only</span></button>
-                <button id="file-action-copy" class="fm-btn fm-btn-secondary"><i class="fas fa-copy" aria-hidden="true"></i><span data-i18n="Copy path">Copy path</span></button>
+                ${actions.join('\n')}
             </div>`;
         openConfirmModal('File actions', html, () => closeConfirmModal());
-        document.getElementById('file-action-shell').onclick = () => runAsShell(fullPath);
+        const shell = document.getElementById('file-action-shell');
+        if (shell) shell.onclick = () => runAsShell(fullPath);
         document.getElementById('file-action-copy').onclick = () => copyTextToClipboard(fullPath);
+        document.getElementById('file-action-rename').onclick = () => { closeConfirmModal(); renamePath(fullPath, name); };
+        document.getElementById('file-action-properties').onclick = () => { closeConfirmModal(); showProperties(fullPath); };
+        document.getElementById('file-action-download').onclick = () => { closeConfirmModal(); downloadFile(fullPath, true); };
         const edit = document.getElementById('file-action-edit');
         const read = document.getElementById('file-action-read');
         if (edit) edit.onclick = () => openEditor(name, fullPath, 'edit');
@@ -1486,7 +1596,7 @@ window.WinMNGSettings?.registerTranslations({
                 <!-- Thời gian -->
                 <div class="fi-section">
                     <div class="fi-section-title">🕐 <span data-i18n="Timestamps">Timestamps</span></div>
-                    <div class="fi-row"><span class="fi-label" data-i18n="Created">Created</span><span class="fi-value">${formatDate(p.created)}</span></div>
+                    ${p.created ? `<div class="fi-row"><span class="fi-label" data-i18n="Created">Created</span><span class="fi-value">${formatDate(p.created)}</span></div>` : ''}
                     <div class="fi-row"><span class="fi-label" data-i18n="Modified">Modified</span><span class="fi-value">${formatDate(p.modified)}</span></div>
                     ${p.accessed ? `<div class="fi-row"><span class="fi-label" data-i18n="Accessed">Accessed</span><span class="fi-value">${formatDate(p.accessed)}</span></div>` : ''}
                 </div>

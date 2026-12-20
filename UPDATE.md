@@ -1,5 +1,56 @@
 # Nhật ký cập nhật
 
+## Hoàn thiện File Manager, bảo mật server và dọn lỗi audit — 2026-12-20
+
+- File Manager (`src/features/files/file_manager.html`): thanh công cụ gọn lại,
+  các nút ít dùng (tải từ URL, tạo/tải file, copy/cut/paste, nén/giải nén) nằm
+  trong menu "More" (đóng khi bấm ra ngoài hoặc Escape); modal thao tác file chỉ
+  hiện nút phù hợp (Sửa/Chỉ đọc theo giới hạn dung lượng, Chạy shell chỉ với
+  script/exe) và thêm Đổi tên/Thuộc tính/Tải về; dưới 480px ba nút thao tác mỗi
+  dòng xếp dọc, không tràn ngang. Dòng "Created" chỉ hiện khi server có ngày tạo.
+- File API (`src/features/files/backend.rs`, `src/common/fs.rs`): giới hạn
+  upload 256 MiB/file và 1 GiB/request khi stream, timeout đọc 60 giây và tổng
+  30 phút; wget chặn đích loopback/private/metadata (kể cả sau redirect) và giới
+  hạn 512 MiB; đổi tên/ghi không ghi đè ngầm, upload bắt buộc thư mục đích tồn
+  tại; không xoá filesystem root hay thư mục dữ liệu; tên không phải UTF-8 được
+  đánh dấu và không bị thao tác nhầm; copy_path ghi qua thư mục tạm và dọn khi
+  lỗi, paste trả lỗi từng mục; editor từ chối nội dung không phải UTF-8; tìm
+  kiếm đi đệ quy có giới hạn độ sâu/số mục và so khớp NFC tiếng Việt; giải nén
+  ước lượng dung lượng thật từ metadata; 7z nén qua file tạm.
+- Server: lỗi accept tạm thời không làm dừng server; `/login` chuyển hướng khi
+  đã đăng nhập; rate-limit login dùng chung `AttemptLimiter` cho manager và
+  relay, evict mục cũ nhất thay vì chặn IP mới; WebSocket metrics giới hạn
+  64 KiB; thao tác module không còn thay thế process đang chạy; `--outbound-only`
+  không bị chặn bởi cấu hình https thiếu chứng chỉ.
+- Test: thêm `tests/files_api_smoke.cjs` (HTTP thật: auth, list/search,
+  write/read, Range 200/206/416, rename/properties/delete, paste, nén/giải nén,
+  archive nền, upload, wget phải bị chặn với đích private), `tests/files_actions.test.cjs`,
+  `tests/settings_preferences.test.cjs`; cập nhật picker smoke theo trang Setting mới.
+- Kiểm chứng cục bộ với `target/debug/winmng`: `cargo fmt --check` sạch, Clippy
+  `-D warnings` sạch, 213 Rust test đạt, Node 299 test (297 đạt, 2 skip có sẵn),
+  `files_api_smoke` 15/15, `browser_smoke`, `files_picker_browser_smoke`,
+  `standalone_smoke`, `file_errors_smoke` đều đạt. Server debug chạy với dữ liệu
+  tạm: `/login` 303 khi có cookie, `/api/files/drives` 200 / 401 khi không cookie,
+  `/file_manager`, `/settings` 200, download Range 206.
+
+## Ổn định test PTY khi chạy song song — 2026-12-20
+
+- `native_pty_preserves_vietnamese_input_and_output` và
+  `native_pty_canonical_read_preserves_telex_replacement_and_emoji_erasure`
+  (`src/features/shell/backend.rs`) không còn dùng hạn chót cố định 3-10 giây.
+  Thêm `wait_for_history` dùng chung: poll mỗi 10 ms với hạn chót tổng 30 giây,
+  và khi quá hạn panic kèm toàn bộ history đã bắt được để biết shell chưa khởi
+  động, input bị hỏng hay output chậm.
+- Test tiếng Việt chờ shell sẵn sàng (marker `ready-pty-<pid>` do chính shell in
+  ra, pid truyền qua tham số nên lệnh bị echo không chứa marker đầy đủ) trước khi
+  gõ, thay vì giả định readline đã sẵn sàng ngay sau spawn.
+- Giữ nguyên mọi assertion UTF-8/IME/Telex/emoji; không skip test nào.
+- Kiểm chứng: `cargo fmt --check` và Clippy `-D warnings` đạt; `cargo test
+  --locked` chạy lặp lại nhiều lượt, các test `native_pty*` luôn đạt kể cả khi cả
+  suite chạy song song (có lượt mất ~26 giây do tải). Một số lượt đỏ do các test
+  đang được agent khác sửa trong `features/files/backend.rs`
+  (`download_urls_...`, `upload_reads_time_out_...`), không liên quan PTY.
+
 ## Tạo lại giao diện Server Relay bằng Tabler — 2026-12-20
 
 - Dựng lại `src/ui/relay_home.html` và `src/ui/relay_settings.html` trên các

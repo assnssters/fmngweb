@@ -1113,6 +1113,31 @@ async fn shell_exec(State(state): State<AppState>, Json(data): Json<ExecRequest>
 mod tests {
     use super::*;
 
+    // Shell startup (Bash sourcing rc files) is slow when the whole suite runs
+    // in parallel, so PTY waits share one generous deadline instead of a fixed
+    // short one. The assertions themselves are unchanged.
+    #[cfg(unix)]
+    const PTY_WAIT: Duration = Duration::from_secs(30);
+
+    /// Polls the session's scrollback until `needle` appears. On timeout the
+    /// panic message carries the captured history, so a failure shows whether
+    /// the shell never started, the input was mangled, or output was delayed.
+    #[cfg(unix)]
+    async fn wait_for_history(session: &Session, needle: &str, context: &str) {
+        let deadline = Instant::now() + PTY_WAIT;
+        loop {
+            let history = lock(&session.output).history.clone();
+            if history.contains(needle) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{context}: {needle:?} not found after {PTY_WAIT:?}; history so far: {history:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn terminal_shell_candidates_prefer_bash_over_plain_sh() {
@@ -1388,6 +1413,20 @@ mod tests {
         let session = state
             .create("test-vietnamese-terminal".into(), "user".into(), true)
             .unwrap();
+        // Wait for the interactive shell's prompt before typing: readline sets
+        // up its line editor (and can still be sourcing rc files) after spawn,
+        // and input sent too early is discarded or misparsed under load.
+        // The pid is passed as an argument, so the echoed command never contains
+        // the full marker: only the shell actually executing it can print it.
+        let ready = format!("ready-pty-{}", std::process::id());
+        session
+            .input(format!(
+                "printf '\\162eady-pty-%s\\n' {}\r",
+                std::process::id()
+            ))
+            .await
+            .unwrap();
+        wait_for_history(&session, &ready, "PTY shell did not become ready").await;
         // The emitted marker differs from the echoed command, so this checks
         // actual UTF-8 command execution and PTY output rather than line echo.
         session
@@ -1395,17 +1434,7 @@ mod tests {
             .await
             .unwrap();
         let expected = "native: Tiếng Việt Đường truyền 🎉";
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            if lock(&session.output).history.contains(expected) {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "PTY corrupted Vietnamese text"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_for_history(&session, expected, "PTY corrupted Vietnamese text").await;
         assert!(state.remove("test-vietnamese-terminal"));
     }
 
@@ -1431,22 +1460,15 @@ mod tests {
                 .await
                 .unwrap();
             let ready = format!("ready-telex-{index}");
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while !lock(&session.output).history.contains(&ready) {
-                assert!(Instant::now() < deadline, "PTY read did not become ready");
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            wait_for_history(&session, &ready, "PTY read did not become ready").await;
             session.input(input).await.unwrap();
             let expected = format!("result-telex-{index}:<{expected}>");
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while !lock(&session.output).history.contains(&expected) {
-                assert!(
-                    Instant::now() < deadline,
-                    "PTY corrupted a Unicode replacement: {:?}",
-                    lock(&session.output).history
-                );
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
+            wait_for_history(
+                &session,
+                &expected,
+                "PTY corrupted a Unicode replacement",
+            )
+            .await;
         }
         assert!(state.remove("test-telex-terminal"));
     }

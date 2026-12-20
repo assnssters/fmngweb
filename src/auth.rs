@@ -48,12 +48,61 @@ use subtle::ConstantTimeEq;
 const TTL: Duration = Duration::from_secs(12 * 60 * 60);
 const SESSION_CAP: usize = 1024;
 const COOKIE: &str = "winmng_session";
+/// Login throttling shared by the manager and the relay admin login.
+const ATTEMPT_WINDOW: Duration = Duration::from_secs(60);
+const ATTEMPT_MAX: u32 = 10;
+const ATTEMPT_CAP: usize = 4096;
+
+/// Per-IP brute-force limiter with a sliding window and a bounded table.
+/// Failed attempts are counted per address; a successful login clears the
+/// address. When the table is full the oldest bucket is evicted instead of
+/// locking out new clients (many distinct IPs behind a public relay).
+pub struct AttemptLimiter {
+    attempts: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    max_attempts: u32,
+    window: Duration,
+    cap: usize,
+}
+
+impl AttemptLimiter {
+    pub fn new(max_attempts: u32, window: Duration, cap: usize) -> Self {
+        Self {
+            attempts: Mutex::new(HashMap::new()),
+            max_attempts,
+            window,
+            cap,
+        }
+    }
+    /// Count one attempt from `ip`; returns false once it exceeds the limit
+    /// inside the current window.
+    pub fn allow(&self, ip: IpAddr) -> bool {
+        let mut attempts = self.attempts.lock().unwrap();
+        let now = Instant::now();
+        attempts.retain(|_, (t, _)| now.duration_since(*t) < self.window);
+        if attempts.len() >= self.cap
+            && !attempts.contains_key(&ip)
+            && let Some(oldest) = attempts
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(key, _)| *key)
+        {
+            attempts.remove(&oldest);
+        }
+        let item = attempts.entry(ip).or_insert((now, 0));
+        item.1 += 1;
+        item.1 <= self.max_attempts
+    }
+    /// Forget an address, typically after a successful login.
+    pub fn clear(&self, ip: IpAddr) {
+        self.attempts.lock().unwrap().remove(&ip);
+    }
+}
 
 pub struct AuthState {
     hash: Mutex<Option<String>>,
     setup_lock: Arc<tokio::sync::Mutex<()>>,
     sessions: Mutex<HashMap<String, Instant>>,
-    attempts: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    attempts: AttemptLimiter,
     crypto: Arc<tokio::sync::Semaphore>,
 }
 impl AuthState {
@@ -74,7 +123,7 @@ impl AuthState {
             hash: Mutex::new(hash),
             setup_lock: Arc::new(tokio::sync::Mutex::new(())),
             sessions: Mutex::new(HashMap::new()),
-            attempts: Mutex::new(HashMap::new()),
+            attempts: AttemptLimiter::new(ATTEMPT_MAX, ATTEMPT_WINDOW, ATTEMPT_CAP),
             crypto: Arc::new(tokio::sync::Semaphore::new(1)),
         })
     }
@@ -94,15 +143,7 @@ impl AuthState {
         }
     }
     fn allow_attempt(&self, ip: IpAddr) -> bool {
-        let mut attempts = self.attempts.lock().unwrap();
-        let now = Instant::now();
-        attempts.retain(|_, (t, _)| now.duration_since(*t) < Duration::from_secs(60));
-        if attempts.len() >= 4096 && !attempts.contains_key(&ip) {
-            return false;
-        }
-        let item = attempts.entry(ip).or_insert((now, 0));
-        item.1 += 1;
-        item.1 <= 10
+        self.attempts.allow(ip)
     }
 
     fn password_configured(&self) -> bool {
@@ -166,7 +207,12 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
 
 pub async fn login_page(
     State(s): State<AppState>,
-) -> Result<axum::response::Html<String>, ApiError> {
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    // A signed-in visitor should not see the sign-in form again.
+    if s.auth.valid(&headers) {
+        return Ok(Redirect::to("/").into_response());
+    }
     crate::render(
         &s,
         "login.html",
@@ -175,6 +221,7 @@ pub async fn login_page(
             setup_required=>!s.auth.password_configured(),
         },
     )
+    .map(IntoResponse::into_response)
 }
 #[derive(Deserialize)]
 pub struct LoginForm {
@@ -276,7 +323,7 @@ pub async fn login(
             }
         }
         drop(_setup);
-        return create_session(&s, ip);
+        return create_session(&s, ip, s.secure_cookies);
     };
     let permit = s.auth.crypto.clone().try_acquire_owned().map_err(|_| {
         ApiError(
@@ -291,6 +338,7 @@ pub async fn login(
     .await
     .unwrap_or(false);
     if !valid {
+        // A wrong guess keeps the attempt counted; a valid password clears it.
         return crate::render(
             &s,
             "login.html",
@@ -301,12 +349,12 @@ pub async fn login(
         )
         .map(IntoResponse::into_response);
     }
-    s.auth.attempts.lock().unwrap().remove(&ip);
-    create_session(&s, ip)
+    s.auth.attempts.clear(ip);
+    create_session(&s, ip, s.secure_cookies)
 }
 
-fn create_session(s: &AppState, ip: IpAddr) -> Result<Response, ApiError> {
-    s.auth.attempts.lock().unwrap().remove(&ip);
+fn create_session(s: &AppState, ip: IpAddr, secure: bool) -> Result<Response, ApiError> {
+    s.auth.attempts.clear(ip);
     let token = crate::random_id();
     {
         let mut sessions = s.auth.sessions.lock().unwrap();
@@ -325,8 +373,9 @@ fn create_session(s: &AppState, ip: IpAddr) -> Result<Response, ApiError> {
     response.headers_mut().insert(
         header::SET_COOKIE,
         format!(
-            "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
-            TTL.as_secs()
+            "{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}",
+            TTL.as_secs(),
+            if secure { "; Secure" } else { "" }
         )
         .parse()
         .unwrap(),
@@ -340,9 +389,12 @@ pub async fn logout(State(s): State<AppState>, headers: HeaderMap) -> Response {
     let mut res = Redirect::to("/login").into_response();
     res.headers_mut().insert(
         header::SET_COOKIE,
-        format!("{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0")
-            .parse()
-            .unwrap(),
+        format!(
+            "{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}",
+            if s.secure_cookies { "; Secure" } else { "" }
+        )
+        .parse()
+        .unwrap(),
     );
     res
 }
@@ -466,6 +518,46 @@ fn save_password_once(root: &Path, password: &str) -> std::io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
+
+    fn ip(n: u8) -> IpAddr {
+        IpAddr::V4(Ipv4Addr::new(10, 0, 0, n))
+    }
+
+    #[test]
+    fn limiter_counts_within_window_and_expires() {
+        let limiter = AttemptLimiter::new(2, Duration::from_millis(50), 16);
+        assert!(limiter.allow(ip(1)));
+        assert!(limiter.allow(ip(1)));
+        assert!(!limiter.allow(ip(1)));
+        // Other addresses are unaffected.
+        assert!(limiter.allow(ip(2)));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(limiter.allow(ip(1)));
+    }
+
+    #[test]
+    fn limiter_clear_resets_an_address() {
+        let limiter = AttemptLimiter::new(1, Duration::from_secs(60), 16);
+        assert!(limiter.allow(ip(1)));
+        assert!(!limiter.allow(ip(1)));
+        limiter.clear(ip(1));
+        assert!(limiter.allow(ip(1)));
+    }
+
+    #[test]
+    fn limiter_evicts_oldest_when_full() {
+        let limiter = AttemptLimiter::new(1, Duration::from_secs(60), 2);
+        assert!(limiter.allow(ip(1)));
+        assert!(limiter.allow(ip(2)));
+        // Full: a new address evicts the oldest bucket rather than being
+        // locked out, and evicted addresses start over.
+        assert!(limiter.allow(ip(3)));
+        assert!(limiter.allow(ip(1)));
+        // The newest bucket survived, so it is still limited.
+        assert!(!limiter.allow(ip(3)));
+    }
+
     #[test]
     fn werkzeug_password_compatibility() {
         let hash =
@@ -491,7 +583,7 @@ mod tests {
             hash: Mutex::new(Some(String::new())),
             setup_lock: Arc::new(tokio::sync::Mutex::new(())),
             sessions: Mutex::new(HashMap::new()),
-            attempts: Mutex::new(HashMap::new()),
+            attempts: AttemptLimiter::new(ATTEMPT_MAX, ATTEMPT_WINDOW, ATTEMPT_CAP),
             crypto: Arc::new(tokio::sync::Semaphore::new(1)),
         };
         let mut headers = HeaderMap::new();

@@ -43,6 +43,17 @@ const MAX_LEGACY_PENDING: usize = 2;
 const MAX_TUNNELS: usize = 32;
 const MAX_CLIENTS: usize = 2048;
 const IDLE: Duration = Duration::from_secs(40);
+/// Offline clients are removed once their last heartbeat is this old.
+const OFFLINE_RETENTION: Duration = Duration::from_secs(20 * 24 * 60 * 60);
+/// Stagger new registrations so a relay full of machines does not answer
+/// every client's first probe in the same instant.
+const REGISTER_STAGGER: Duration = Duration::from_millis(300);
+/// Upper bound for the staggered registration wait (2048 clients × 300 ms).
+const REGISTER_STAGGER_MAX: Duration = Duration::from_secs(10 * 60);
+/// The relay UI polls the live list at this interval (10-15 s requested).
+const PAGE_REFRESH_MS: u64 = 12_000;
+/// Each machine's liveness probe is spaced this far apart on the page.
+const PAGE_STAGGER_MS: u64 = 300;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// The control stream carries JSON commands and negotiated raw WS payloads.
 /// Keeping frames binary avoids a base64 allocation and ~33% wire overhead
@@ -141,11 +152,14 @@ struct Relay {
     admin_root: PathBuf,
     admin_hash: Mutex<Option<String>>,
     admin_sessions: Mutex<HashMap<String, Instant>>,
-    admin_attempts: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    admin_attempts: crate::auth::AttemptLimiter,
     admin_crypto: Arc<Semaphore>,
     /// Optional shared secret for agent registration.  It is deliberately
     /// kept out of the persisted relay state and never echoed in responses.
     token: Option<String>,
+    /// Admission order of registrations, used to stagger their first probe.
+    register_order: Mutex<Vec<String>>,
+    started: Instant,
 }
 type Shared = Arc<Relay>;
 
@@ -301,8 +315,11 @@ fn state_router(state: Shared) -> Router {
     Router::new()
         .route("/", get(home))
         .route("/settings", get(settings_page))
+        .route("/admin", get(admin_page))
         .route("/static/{*path}", get(relay_static))
         .route("/api/clients", get(clients))
+        .route("/api/clients/{id}", axum::routing::delete(delete_client))
+        .route("/api/stats", get(stats))
         .route(
             "/api/admin/settings",
             get(admin_settings).put(save_admin_settings),
@@ -382,9 +399,11 @@ pub async fn serve_with_token_tls_and_root(
         admin_root,
         admin_hash: Mutex::new(admin_hash),
         admin_sessions: Mutex::new(HashMap::new()),
-        admin_attempts: Mutex::new(HashMap::new()),
+        admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
         admin_crypto: Arc::new(Semaphore::new(1)),
         token,
+        register_order: Mutex::new(Vec::new()),
+        started: Instant::now(),
     });
     let listener = tokio::net::TcpListener::bind((host, port)).await?;
     println!(
@@ -397,6 +416,7 @@ pub async fn serve_with_token_tls_and_root(
         let mut interval = tokio::time::interval(Duration::from_secs(15));
         loop {
             interval.tick().await;
+            prune_offline(&persist_state);
             if let Err(e) = save_state(&persist_state).await {
                 eprintln!("[Relay] state save: {e}");
             }
@@ -433,6 +453,7 @@ pub async fn serve_with_token_tls_and_root(
 async fn save_state(state: &Shared) -> io::Result<()> {
     let snapshot = {
         let mut inner = state.inner.lock().unwrap();
+        remove_expired(&mut inner, crate::now() as u64);
         let online: HashMap<_, _> = inner
             .live
             .iter()
@@ -453,6 +474,49 @@ async fn save_state(state: &Shared) -> io::Result<()> {
     let tmp = state.state_path.with_extension("json.tmp");
     tokio::fs::write(&tmp, serde_json::to_vec(&snapshot)?).await?;
     tokio::fs::rename(tmp, &state.state_path).await
+}
+
+/// Drop offline records whose last heartbeat is older than the retention.
+/// Online clients are never removed, whatever their stored timestamp says.
+fn remove_expired(inner: &mut Inner, now: u64) -> usize {
+    let expired: Vec<String> = inner
+        .records
+        .iter()
+        .filter(|(id, record)| {
+            let online = inner
+                .live
+                .get(*id)
+                .is_some_and(|l| l.last_seen.elapsed() < IDLE);
+            let last_seen = record["last_seen"].as_u64().unwrap_or(0);
+            !online && now.saturating_sub(last_seen) >= OFFLINE_RETENTION.as_secs()
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in &expired {
+        inner.records.remove(id);
+    }
+    expired.len()
+}
+
+fn prune_offline(state: &Shared) {
+    let removed = remove_expired(&mut state.inner.lock().unwrap(), crate::now() as u64);
+    if removed > 0 {
+        eprintln!("[Relay] removed {removed} client(s) offline for 20 days");
+    }
+}
+
+/// Remove one client record. A genuinely online client is refused so the
+/// admin cannot silently delete a machine that would reappear on reconnect.
+fn remove_client(state: &Shared, id: &str) -> bool {
+    let mut inner = state.inner.lock().unwrap();
+    if inner
+        .live
+        .get(id)
+        .is_some_and(|l| l.last_seen.elapsed() < IDLE)
+    {
+        return false;
+    }
+    inner.records.remove(id).is_some()
 }
 
 async fn control_upgrade(State(state): State<Shared>, ws: WebSocketUpgrade) -> Response {
@@ -517,6 +581,23 @@ async fn control(socket: WebSocket, state: Shared) {
             };
             if !valid_client_id(&id) {
                 break;
+            }
+            // Stagger first probes: a fresh registration waits its place in
+            // line so a relay full of machines does not answer all at once.
+            let delay = {
+                let mut order = state.register_order.lock().unwrap();
+                order.retain(|entry| entry != &id);
+                order.push(id.clone());
+                let position = (order.len() - 1) as u32;
+                if order.len() > MAX_CLIENTS {
+                    order.remove(0);
+                }
+                REGISTER_STAGGER
+                    .saturating_mul(position)
+                    .min(REGISTER_STAGGER_MAX)
+            };
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
             }
             let (admitted, collision) = {
                 let mut inner = state.inner.lock().unwrap();
@@ -731,6 +812,11 @@ async fn control(socket: WebSocket, state: Shared) {
                 record["last_seen"] = json!(crate::now() as u64);
             }
         }
+        state
+            .register_order
+            .lock()
+            .unwrap()
+            .retain(|entry| entry != &identity);
         inner.pending.retain(|_, p| {
             if p.owner == identity && p.generation == generation {
                 *p.error.lock().unwrap() = Some("Forward client disconnected".to_owned());
@@ -1241,6 +1327,10 @@ async fn settings_page() -> Html<&'static str> {
     Html(SETTINGS_HTML)
 }
 
+async fn admin_page() -> Html<&'static str> {
+    Html(ADMIN_HTML)
+}
+
 async fn relay_static(Path(path): Path<String>) -> Response {
     let Some((content_type, bytes)) = crate::assets::static_asset(&path) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -1328,15 +1418,8 @@ async fn admin_login(
     if form.password.len() > 4096 {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     }
-    {
-        let mut attempts = state.admin_attempts.lock().unwrap();
-        let now = Instant::now();
-        attempts.retain(|_, (at, _)| now.duration_since(*at) < Duration::from_secs(60));
-        let attempt = attempts.entry(peer.ip()).or_insert((now, 0));
-        attempt.1 += 1;
-        if attempt.1 > 10 {
-            return StatusCode::TOO_MANY_REQUESTS.into_response();
-        }
+    if !state.admin_attempts.allow(peer.ip()) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let hash = state.admin_hash.lock().unwrap().clone();
     let Some(hash) = hash else {
@@ -1355,7 +1438,7 @@ async fn admin_login(
     if !valid {
         return unauthorized();
     }
-    state.admin_attempts.lock().unwrap().remove(&peer.ip());
+    state.admin_attempts.clear(peer.ip());
     let token = crate::random_id();
     {
         let mut sessions = state.admin_sessions.lock().unwrap();
@@ -1488,6 +1571,7 @@ async fn clients(
                     "id":id,
                     "online":inner.live.get(id).is_some_and(|live| live.last_seen.elapsed() < IDLE),
                     "last_seen":record["last_seen"].as_u64().unwrap_or(0),
+                    "first_seen":record["first_seen"].as_u64().unwrap_or(0),
                     "hostname":record["meta"]["hostname"],
                     "os":record["meta"]["os"],
                     "os_version":record["meta"]["os_version"],
@@ -1506,9 +1590,66 @@ async fn clients(
     axum::Json(json!({"clients":clients}))
 }
 
+/// Public machine list plus relay counters used by the start page.
+async fn stats(State(state): State<Shared>) -> axum::Json<Value> {
+    let (total, online) = {
+        let inner = state.inner.lock().unwrap();
+        (
+            inner.records.len(),
+            inner
+                .live
+                .iter()
+                .filter(|(id, live)| {
+                    inner.records.contains_key(*id) && live.last_seen.elapsed() < IDLE
+                })
+                .count(),
+        )
+    };
+    axum::Json(json!({
+        "total": total,
+        "online": online,
+        "offline": total.saturating_sub(online),
+        "uptime": state.started.elapsed().as_secs(),
+        "refresh_ms": PAGE_REFRESH_MS,
+        "stagger_ms": PAGE_STAGGER_MS,
+        "offline_retention_days": OFFLINE_RETENTION.as_secs() / (24 * 60 * 60),
+    }))
+}
+
+/// Delete a machine from the relay registry. The admin must be signed in,
+/// and a machine that is still online is refused.
+async fn delete_client(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !admin_authorized(&state, &headers) {
+        return unauthorized();
+    }
+    if !valid_id(&id) {
+        return (StatusCode::BAD_REQUEST, "Invalid client ID").into_response();
+    }
+    if !remove_client(&state, &id) {
+        return (
+            StatusCode::CONFLICT,
+            axum::Json(json!({"error":"Client not found or still online"})),
+        )
+            .into_response();
+    }
+    if let Err(error) = save_state(&state).await {
+        eprintln!("[Relay] cannot persist client removal: {error}");
+    }
+    axum::Json(json!({"status":"ok","id":id})).into_response()
+}
+
 const HOME_HTML: &str = crate::assets::RELAY_HOME;
 
 const SETTINGS_HTML: &str = crate::assets::RELAY_SETTINGS;
+
+const ADMIN_HTML: &str = crate::assets::RELAY_ADMIN;
 
 // Outbound manager connection -------------------------------------------------
 fn control_url(server: &str) -> String {
@@ -2138,6 +2279,98 @@ mod tests {
         }
     }
 
+    #[test]
+    fn offline_records_expire_after_twenty_days_but_online_ones_never_do() {
+        let now = 1_800_000_000u64;
+        let day = 24 * 60 * 60;
+        let mut inner = Inner::default();
+        inner.records.insert(
+            "recent".into(),
+            json!({"id":"recent","last_seen":now - 19 * day}),
+        );
+        inner
+            .records
+            .insert("old".into(), json!({"id":"old","last_seen":now - 20 * day}));
+        inner.records.insert(
+            "ancient".into(),
+            json!({"id":"ancient","last_seen":now - 400 * day}),
+        );
+        // An online client with a stale stored timestamp is still kept.
+        inner.records.insert(
+            "online".into(),
+            json!({"id":"online","last_seen":now - 400 * day}),
+        );
+        let (wire, _) = Wire::channel(1);
+        inner.live.insert(
+            "online".into(),
+            Live {
+                generation: "g".into(),
+                tx: wire,
+                last_seen: Instant::now(),
+                streaming: false,
+                binary_ws: false,
+                ws_flow_control: false,
+            },
+        );
+        assert_eq!(remove_expired(&mut inner, now), 2);
+        let mut ids = inner.records.keys().cloned().collect::<Vec<_>>();
+        ids.sort();
+        assert_eq!(ids, ["online", "recent"]);
+        assert_eq!(remove_expired(&mut inner, now), 0, "cleanup is idempotent");
+        // A record without a timestamp is treated as already old.
+        inner
+            .records
+            .insert("notime".into(), json!({"id":"notime"}));
+        assert_eq!(remove_expired(&mut inner, now), 1);
+        assert!(!inner.records.contains_key("notime"));
+    }
+    #[test]
+    fn machine_removal_refuses_online_clients_and_reports_missing_ids() {
+        let (wire, _) = Wire::channel(1);
+        let state = Arc::new(Relay {
+            inner: Mutex::new(Inner::default()),
+            state_path: std::env::temp_dir().join(format!("relay-{}.json", crate::random_id())),
+            admin_root: PathBuf::new(),
+            admin_hash: Mutex::new(None),
+            admin_sessions: Mutex::new(HashMap::new()),
+            admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
+            admin_crypto: Arc::new(Semaphore::new(1)),
+            token: None,
+            register_order: Mutex::new(Vec::new()),
+            started: Instant::now(),
+        });
+        {
+            let mut inner = state.inner.lock().unwrap();
+            inner
+                .records
+                .insert("offline1".into(), json!({"id":"offline1"}));
+            inner
+                .records
+                .insert("online01".into(), json!({"id":"online01"}));
+            inner.live.insert(
+                "online01".into(),
+                Live {
+                    generation: "g".into(),
+                    tx: wire,
+                    last_seen: Instant::now(),
+                    streaming: false,
+                    binary_ws: false,
+                    ws_flow_control: false,
+                },
+            );
+        }
+        assert!(!remove_client(&state, "online01"), "online client is kept");
+        assert!(state.inner.lock().unwrap().records.contains_key("online01"));
+        assert!(
+            remove_client(&state, "offline1"),
+            "offline client is removed"
+        );
+        assert!(!state.inner.lock().unwrap().records.contains_key("offline1"));
+        assert!(
+            !remove_client(&state, "missing1"),
+            "missing client reports false"
+        );
+    }
     #[tokio::test]
     async fn raw_binary_tunnels_enforce_owner_and_connection_generation() {
         let (wire, _) = Wire::channel(1);
@@ -2148,9 +2381,11 @@ mod tests {
             admin_root: PathBuf::new(),
             admin_hash: Mutex::new(None),
             admin_sessions: Mutex::new(HashMap::new()),
-            admin_attempts: Mutex::new(HashMap::new()),
+            admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
+            register_order: Mutex::new(Vec::new()),
+            started: Instant::now(),
         });
         {
             let mut inner = state.inner.lock().unwrap();
@@ -2193,9 +2428,11 @@ mod tests {
             admin_root: PathBuf::new(),
             admin_hash: Mutex::new(None),
             admin_sessions: Mutex::new(HashMap::new()),
-            admin_attempts: Mutex::new(HashMap::new()),
+            admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
+            register_order: Mutex::new(Vec::new()),
+            started: Instant::now(),
         });
         let (wire, _) = Wire::channel(1);
         let guard = PendingGuard {
@@ -2496,9 +2733,11 @@ mod tests {
             admin_root: PathBuf::new(),
             admin_hash: Mutex::new(None),
             admin_sessions: Mutex::new(HashMap::new()),
-            admin_attempts: Mutex::new(HashMap::new()),
+            admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
+            register_order: Mutex::new(Vec::new()),
+            started: Instant::now(),
         });
         let relay = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await

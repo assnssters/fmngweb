@@ -7,6 +7,7 @@
 /// Relay web pages are standalone embedded HTML so the relay has no runtime asset dependency.
 pub const RELAY_HOME: &str = include_str!("ui/relay_home.html");
 pub const RELAY_SETTINGS: &str = include_str!("ui/relay_settings.html");
+pub const RELAY_ADMIN: &str = include_str!("ui/relay_admin.html");
 
 /// The templates used by the manager's MiniJinja environment.
 pub const TEMPLATES: &[(&str, &str)] = &[

@@ -33,6 +33,10 @@
             'settings.saveTransport': 'Lưu cấu hình kết nối',
             'settings.restartRequired': 'Đã lưu. Khởi động lại WinMNG để áp dụng cấu hình HTTP / HTTPS.',
             'settings.saveFailed': 'Không lưu được tùy chọn.',
+            'settings.relayAdmin': 'Quản trị relay',
+            'settings.relayAdminHint': 'HTTP / HTTPS, danh sách máy và xoá máy được quản lý ở trang quản trị của relay. Mở trang và đăng nhập bằng mật khẩu quản trị.',
+            'settings.relayAdminOpen': 'Mở trang quản trị relay',
+            'settings.relayAdminButton': 'Mở quản trị',
             'settings.remoteTimeout': 'Máy chủ chưa xác nhận cài đặt Remote. Hãy thử lại.'
         })
     };
@@ -205,6 +209,15 @@
                     if (typeof entries[key] === 'string') translations[language][key] = entries[key];
                 });
             });
+        },
+        registration(delay) {
+            const wait = Number(delay);
+            if (!Number.isFinite(wait) || wait <= 0 || wait > 120000) return 0;
+            const key = 'winmng.relay.registration';
+            const previous = Number(read(key)) || 0;
+            const until = Math.max(previous, Date.now() + wait);
+            write(key, String(until));
+            return Math.ceil((until - Date.now()) / 1000);
         }
     });
     applyTheme();

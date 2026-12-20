@@ -124,8 +124,8 @@ async function main() {
         const settingsScriptPath = await evaluate('(async()=>{const source=await (await fetch("/settings")).text();return new DOMParser().parseFromString(source,"text/html").querySelector("script[src*=settings]")?.getAttribute("src");})()');
         assert.equal(settingsScriptPath, prefix + '/static/settings.js', 'template-generated script URLs stay within the selected relay client');
         await call('Page.navigate', { url: base + prefix + '/settings' });
-        await until(() => evaluate('!!window.WinMNGSettings && !!document.getElementById("settings-server-protocol")'), 'embedded HTTPS settings');
-        await until(() => evaluate('!document.getElementById("settings-server-save").disabled && document.getElementById("settings-server-protocol").value==="http"'), 'loaded server transport');
+        await until(() => evaluate('!!window.WinMNGSettings && !!document.getElementById("settings-language")'), 'embedded settings page');
+        await until(() => evaluate('!!document.querySelector("#settings-relay-admin")?.getAttribute("href")?.endsWith("/admin")'), 'relay admin entry at the end of settings');
         await call('Page.navigate', { url: base + prefix + '/monitor' });
         await until(() => evaluate('typeof startWebSocketRDP==="function" && document.getElementById("loading-txt").textContent.includes("No displays")'), 'remote page without a display');
         await pause(1700);
@@ -150,7 +150,7 @@ async function main() {
         }
         assert.deepEqual(errors, [], 'no JavaScript errors in relay/login/dashboard/settings/remote');
         assert.deepEqual(failedRequests.filter(request => !request.endsWith('/favicon.ico')), [], 'assets and API routes resolve behind relay prefix');
-        console.log('Relay browser smoke passed: web Connect, outbound-only login, embedded assets, metrics WebSocket, HTTPS settings, remote discovery without clipboard errors and absent virtual desktop creation routes.');
+        console.log('Relay browser smoke passed: web Connect, outbound-only login, embedded assets, metrics WebSocket, settings with relay admin entry, remote discovery without clipboard errors and absent virtual desktop creation routes.');
     } catch (error) {
         if (evaluateBrowser) {
             console.error(await evaluateBrowser('({url:location.href,title:document.title,text:document.body?.innerText.slice(0,2500),scripts:[...document.scripts].map(x=>x.src),settings:!!window.WinMNGSettings})').catch(() => 'Browser unavailable'));

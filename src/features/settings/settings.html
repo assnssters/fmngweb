@@ -36,25 +36,13 @@
 Hello, terminal!</div>
     </section>
     {% endif %}
-    <section class="settings-card" aria-labelledby="settings-transport-title">
-        <h2 id="settings-transport-title" data-i18n="settings.serverTransport">HTTP / HTTPS connection</h2>
-        <p class="settings-description" data-i18n="settings.transportHint">Save this machine's server configuration. Restart WinMNG to apply; relative paths use the data directory.</p>
-        <form id="settings-transport-form">
-            <div class="settings-row">
-                <label for="settings-server-protocol" data-i18n="settings.protocol">Protocol</label>
-                <select id="settings-server-protocol"><option value="http">HTTP</option><option value="https">HTTPS</option></select>
-            </div>
-            <div class="settings-row">
-                <label for="settings-server-cert" data-i18n="settings.certificate">PEM certificate file</label>
-                <input id="settings-server-cert" type="text" maxlength="4096" placeholder="tls/cert.pem" spellcheck="false" autocomplete="off">
-            </div>
-            <div class="settings-row">
-                <label for="settings-server-key" data-i18n="settings.privateKey">PEM private key file</label>
-                <input id="settings-server-key" type="text" maxlength="4096" placeholder="tls/key.pem" spellcheck="false" autocomplete="off">
-            </div>
-            <button type="submit" class="settings-reset" id="settings-server-save" disabled data-i18n="settings.saveTransport">Save connection settings</button>
-        </form>
-        <p id="settings-server-status" role="status" aria-live="polite" class="settings-description"></p>
+    <section class="settings-card" aria-labelledby="settings-relay-title">
+        <h2 id="settings-relay-title" data-i18n="settings.relayAdmin">Relay administration</h2>
+        <p class="settings-description" data-i18n="settings.relayAdminHint">HTTP / HTTPS, the machine list and machine removal are managed on the relay's admin page. Open it and sign in with the admin password.</p>
+        <div class="settings-row">
+            <label for="settings-relay-admin" data-i18n="settings.relayAdminOpen">Open the relay admin page</label>
+            <a id="settings-relay-admin" class="settings-reset" href="/admin" target="_blank" rel="noopener" data-i18n="settings.relayAdminButton">Open admin</a>
+        </div>
     </section>
     <div class="settings-actions">
         <button type="button" class="settings-reset" id="settings-reset" data-i18n="settings.reset">Reset preferences</button>
@@ -71,29 +59,6 @@ Hello, terminal!</div>
     const fontValue = document.getElementById('settings-terminal-font-value');
     const preview = document.getElementById('settings-terminal-preview');
     const status = document.getElementById('settings-save-status');
-    const protocol = document.getElementById('settings-server-protocol');
-    const cert = document.getElementById('settings-server-cert');
-    const key = document.getElementById('settings-server-key');
-    const serverSave = document.getElementById('settings-server-save');
-    const serverStatus = document.getElementById('settings-server-status');
-    function renderServer(value) {
-        protocol.value = value.http.protocol;
-        cert.value = value.http.cert_path || '';
-        key.value = value.http.key_path || '';
-        cert.required = key.required = protocol.value === 'https';
-    }
-    protocol.addEventListener('change', () => { cert.required = key.required = protocol.value === 'https'; });
-    document.getElementById('settings-transport-form').addEventListener('submit', async event => {
-        event.preventDefault();
-        if (serverSave.disabled) return;
-        serverSave.disabled = true;
-        try {
-            renderServer(await preferences.saveServerSettings({ protocol: protocol.value, cert_path: cert.value, key_path: key.value }));
-            serverStatus.textContent = preferences.t('settings.restartRequired', 'Saved. Restart WinMNG to apply HTTP / HTTPS settings.');
-        } catch (error) {
-            serverStatus.textContent = error.message || preferences.t('settings.saveFailed', 'Could not save preferences.');
-        } finally { serverSave.disabled = false; }
-    });
     function render(settings) {
         language.value = settings.language;
         theme.value = preferences.getTheme();
@@ -111,7 +76,6 @@ Hello, terminal!</div>
     preferences.subscribe(render);
     window.addEventListener('winmng:theme', () => { theme.value = preferences.getTheme(); });
     render(preferences.get());
-    preferences.loadServerSettings().then(value => { renderServer(value); serverSave.disabled = false; }).catch(error => { serverStatus.textContent = error.message; });
 })();
 </script>
 {% endblock %}

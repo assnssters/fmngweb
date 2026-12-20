@@ -24,6 +24,13 @@ impl Drop for TempFile {
         let _ = fs::remove_file(&self.0);
     }
 }
+/// Staged copy or directory that is discarded unless it was renamed into place.
+struct TempPath(PathBuf);
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0).or_else(|_| fs::remove_dir_all(&self.0));
+    }
+}
 
 #[cfg(any(winmng_feature = "modules", all(test, winmng_feature = "files")))]
 pub(crate) async fn stream_download(path: PathBuf) -> Result<Response, ApiError> {
@@ -138,6 +145,10 @@ pub(crate) async fn download_with_range(
 }
 
 /// Recursively copy regular files and directories without following links or copying into itself.
+///
+/// The copy is staged in a temporary sibling of `destination` and renamed into
+/// place only after it fully succeeds. On any error the stage is removed and the
+/// source (and an existing destination) are left untouched.
 pub(crate) fn copy_path(source: &Path, destination: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(source)?;
     if meta.file_type().is_symlink() {
@@ -145,11 +156,10 @@ pub(crate) fn copy_path(source: &Path, destination: &Path) -> io::Result<()> {
     }
     let source_abs = fs::canonicalize(source)?;
     let dest_parent = destination.parent().unwrap_or_else(|| Path::new("."));
-    let dest_abs = fs::canonicalize(dest_parent)?.join(
-        destination
-            .file_name()
-            .ok_or_else(|| io::Error::other("Invalid destination"))?,
-    );
+    let dest_name = destination
+        .file_name()
+        .ok_or_else(|| io::Error::other("Invalid destination"))?;
+    let dest_abs = fs::canonicalize(dest_parent)?.join(dest_name);
     if dest_abs == source_abs || (meta.is_dir() && dest_abs.starts_with(&source_abs)) {
         return Err(io::Error::other("Cannot copy a path into itself"));
     }
@@ -164,15 +174,17 @@ pub(crate) fn copy_path(source: &Path, destination: &Path) -> io::Result<()> {
             ));
         }
     }
-    if meta.is_file() {
-        fs::copy(source, destination)?;
-        return Ok(());
-    }
-    if !meta.is_dir() {
+    if !meta.is_file() && !meta.is_dir() {
         return Err(io::Error::other("Not a regular file or directory"));
     }
-    fs::create_dir(destination)?;
-    let mut pending = vec![(source.to_path_buf(), destination.to_path_buf())];
+    let stage = TempPath(dest_parent.join(format!(".winmng-copy-{}", crate::random_id())));
+    if meta.is_file() {
+        fs::copy(source, &stage.0)?;
+        move_replace(&stage.0, destination)?;
+        return Ok(());
+    }
+    fs::create_dir(&stage.0)?;
+    let mut pending = vec![(source.to_path_buf(), stage.0.clone())];
     while let Some((src, dst)) = pending.pop() {
         for entry in fs::read_dir(&src)? {
             let entry = entry?;
@@ -190,8 +202,9 @@ pub(crate) fn copy_path(source: &Path, destination: &Path) -> io::Result<()> {
                 return Err(io::Error::other("Cannot copy a special file"));
             }
         }
-        fs::set_permissions(dst, fs::metadata(src)?.permissions())?;
+        fs::set_permissions(&dst, fs::metadata(&src)?.permissions())?;
     }
+    fs::rename(&stage.0, destination)?;
     Ok(())
 }
 
@@ -224,6 +237,33 @@ async fn rename_replace(source: &Path, destination: &Path) -> std::io::Result<()
         .map_err(std::io::Error::other)?
     }
 }
+/// Rename a completed stage into place, replacing an existing regular file.
+fn move_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        fs::rename(source, destination)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+        let destination: Vec<u16> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        if unsafe { MoveFileExW(source.as_ptr(), destination.as_ptr(), 0x1 | 0x8) } == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+}
+
 pub(crate) async fn replace_file(source: &Path, destination: &Path) -> Result<(), ApiError> {
     let permissions = match tokio::fs::metadata(destination).await {
         Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),

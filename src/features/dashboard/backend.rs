@@ -733,7 +733,9 @@ async fn processes(
     Ok(Json(state.system.processes(query).await?))
 }
 async fn metrics_upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |socket| metrics_socket(socket, state.system))
+    ws.max_message_size(64 * 1024)
+        .max_frame_size(64 * 1024)
+        .on_upgrade(move |socket| metrics_socket(socket, state.system))
 }
 async fn metrics_socket(mut socket: WebSocket, state: Arc<SystemState>) {
     let mut timer = tokio::time::interval(METRICS_TTL);

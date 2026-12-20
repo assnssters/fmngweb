@@ -30,6 +30,8 @@ use std::{io::IsTerminal, path::PathBuf, sync::Arc};
 #[derive(Clone)]
 pub struct AppState {
     pub root: PathBuf,
+    /// True when the public listener serves HTTPS, so cookies get `Secure`.
+    pub secure_cookies: bool,
     pub auth: Arc<auth::AuthState>,
     #[cfg(winmng_feature = "files")]
     pub files: Arc<files::FilesState>,
@@ -604,6 +606,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if opts.allow_remote_input {
         config.remote_desktop.allow_input = true;
     }
+    // Outbound-only never opens a TLS listener, so https settings without a
+    // certificate must not block it.
+    if opts.outbound_only && config.http.protocol == "https" && !opts.relay {
+        config.http.protocol = "http".into();
+    }
     config.validate()?;
     let host = opts
         .host
@@ -695,6 +702,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(winmng_feature = "shell")]
     let terminal_root = terminal_home(config.terminal_home.as_deref())?;
     let s = AppState {
+        secure_cookies: tls.is_some(),
         auth: Arc::new(auth::AuthState::new(&root)?),
         #[cfg(winmng_feature = "files")]
         files: Arc::new(files::FilesState::new(&root)),
@@ -954,6 +962,7 @@ mod ui_tests {
     fn state(root: &std::path::Path) -> AppState {
         AppState {
             root: root.to_owned(),
+            secure_cookies: false,
             auth: Arc::new(auth::AuthState::new(root).unwrap()),
             #[cfg(winmng_feature = "files")]
             files: Arc::new(files::FilesState::new(root)),
@@ -1312,6 +1321,7 @@ mod integration_tests {
             let root = &self.0;
             AppState {
                 root: root.clone(),
+                secure_cookies: false,
                 auth: Arc::new(auth::AuthState::new(root).unwrap()),
                 #[cfg(winmng_feature = "files")]
                 files: Arc::new(files::FilesState::new(root)),

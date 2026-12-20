@@ -134,7 +134,16 @@ where
             _ = &mut shutdown => break,
             Some(_) = connections.join_next(), if !connections.is_empty() => {},
             accepted = listener.accept() => {
-                let (socket, peer) = accepted?;
+                let (socket, peer) = match accepted {
+                    Ok(accepted) => accepted,
+                    // A transient accept error (EMFILE, ECONNABORTED, ...) must
+                    // not take the whole server down; back off and retry.
+                    Err(error) => {
+                        eprintln!("[Server] accept failed: {error}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                };
                 let Ok(permit) = permits.clone().try_acquire_owned() else { continue; };
                 let _ = socket.set_nodelay(true);
                 let app = app.clone().layer(Extension(ConnectInfo(peer)));

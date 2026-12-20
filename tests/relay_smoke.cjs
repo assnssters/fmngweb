@@ -181,15 +181,29 @@ async function main() {
         assert.ok(Number.isFinite(firstClient?.ram_gb) && firstClient.ram_gb > 0, 'relay stores RAM metadata');
         assert.match(first.output, /outbound-only/);
         const home = await (await fetch(base)).text();
-        assert.ok(home.includes('Server Relay') && home.includes('Máy đã đăng ký'));
-        assert.ok(home.includes('tabler.min.css'), 'relay uses locally embedded Tabler theme');
-        assert.equal((await fetch(base + '/static/vendor/tabler.min.css')).status, 200);
-        assert.ok(home.includes('item.connect_url') && home.includes('Vào máy'));
+        assert.ok(home.includes('WinMNG Relay') && home.includes('Registered machines'));
+        assert.ok(home.includes('/static/style.css'), 'relay uses the embedded WinMNG theme');
+        assert.ok(!home.includes('tabler.min.css'), 'relay no longer depends on the Tabler stylesheet');
+        assert.equal((await fetch(base + '/static/style.css')).status, 200);
+        assert.ok(home.includes('item.connect_url') && home.includes("relay.enter"));
         assert.equal(firstClient.connect_url, `/winmng/${id}/web/`, 'client API provides the relay route');
+        const statsResponse = await fetch(base + '/api/stats');
+        assert.equal(statsResponse.status, 200);
+        const stats = await statsResponse.json();
+        assert.equal(stats.total, 2, 'relay stats count registered machines');
+        assert.equal(stats.online, 2, 'relay stats count online machines');
+        assert.equal(stats.offline, 0, 'relay stats count offline machines');
+        assert.equal(stats.offline_retention_days, 20, 'offline machines are retained for 20 days');
+        assert.ok(stats.refresh_ms >= 10000 && stats.refresh_ms <= 15000, 'relay list refresh stays between 10 and 15 seconds');
+        assert.equal(stats.stagger_ms, 300, 'per-machine checks are staggered by 300 ms');
         const settingsPage = await fetch(base + '/settings');
         assert.equal(settingsPage.status, 200);
-        assert.match(await settingsPage.text(), /Xác thực quản trị/);
+        const settingsHtml = await settingsPage.text();
+        assert.match(settingsHtml, /Your configuration/, 'settings page is the user configuration');
+        assert.ok(settingsHtml.includes('href="/admin"'), 'settings page links to the admin page');
+        assert.equal((await fetch(base + '/admin')).status, 200, 'admin page is served');
         assert.equal((await fetch(base + '/api/admin/settings')).status, 401, 'relay settings require admin authentication');
+        assert.equal((await fetch(base + '/api/clients/' + id, { method: 'DELETE' })).status, 401, 'deleting a machine requires admin authentication');
         const adminLogin = await fetch(base + '/api/admin/login', {
             method: 'POST',
             headers: { 'content-type': 'application/json', origin: base },
@@ -198,6 +212,7 @@ async function main() {
         assert.equal(adminLogin.status, 200, 'relay admin password authenticates');
         const adminCookie = adminLogin.headers.get('set-cookie').split(';')[0];
         assert.match(adminLogin.headers.get('set-cookie'), /HttpOnly; SameSite=Strict/);
+        assert.equal((await fetch(base + '/api/clients/' + id, { method: 'DELETE', headers: { cookie: adminCookie, origin: base } })).status, 409, 'online machine is not deleted');
         const adminSettings = await fetch(base + '/api/admin/settings', { headers: { cookie: adminCookie } });
         assert.equal(adminSettings.status, 200);
         assert.equal((await adminSettings.json()).http.protocol, 'http');
@@ -260,6 +275,9 @@ async function main() {
         await until(async () => (await list()).find(client => client.id === id)?.online, 'client reconnect preserves ID');
         assert.equal(await fs.readFile(path.join(roots[0], 'winmng_client_id.txt'), 'utf8'), beforeId);
         await stop(first);
+        // Offline machine can be removed by the admin, and stays removed.
+        assert.equal((await fetch(base + '/api/clients/' + id, { method: 'DELETE', headers: { cookie: adminCookie, origin: base } })).status, 200, 'offline machine is deleted');
+        await until(async () => !(await list()).some(client => client.id === id), 'deleted machine leaves the list');
         await fs.rm(path.join(roots[0], 'config.json'), { force: true });
         first = start(['--root', roots[0], '--outbound-only', '--server', base]);
         await until(async () => (await list()).find(client => client.id === id)?.online, 'client ID persists after config deletion');
@@ -269,7 +287,7 @@ async function main() {
         await until(async () => (await list()).filter(client => client.online).length === 2, 'both clients reconnect after relay restart', 30000);
         assert.ok(!(await fs.readFile(state, 'utf8')).includes(token), 'token excluded from relay state');
         assert.ok(children.every(child => !child.output.includes(token)), 'token excluded from output');
-        console.log(`Relay smoke passed: ${tlsRelay ? 'HTTPS/WSS relay' : 'HTTP relay'}, ${tlsManager ? 'outbound-only and HTTPS managers' : 'two outbound-only clients'}, web Connect, auth isolation, assets, UTF-8 binary WS, offline/reconnect, relay restart.`);
+        console.log(`Relay smoke passed: ${tlsRelay ? 'HTTPS/WSS relay' : 'HTTP relay'}, ${tlsManager ? 'outbound-only and HTTPS managers' : 'two outbound-only clients'}, WinMNG-theme web Connect, stats, admin list/delete, auth isolation, UTF-8 binary WS, offline/reconnect, relay restart.`);
     } catch (error) {
         for (const child of children) console.error(child.output);
         throw error;
