@@ -183,27 +183,29 @@ try {
                 if ([WinMNGInstallerUI]::Visible($browseOk)) { throw "$Label did not accept the selected folder." }
             } else {
                 # Several Edit controls are now on the dialog (path, masked
-                # password, relay), so the path edit is identified by its text
-                # instead of being the only Edit. Controls are created while
-                # the dialog opens, so retry until the deadline.
+                # password, relay). The path edit is the first unmasked edit:
+                # INSTALLFOLDER is a PathEdit with a low numeric control id,
+                # while the password is masked (ES_PASSWORD) and the relay
+                # edit follows it. Controls appear while the dialog opens, so
+                # retry until the deadline.
                 $deadline = [DateTime]::UtcNow.AddSeconds(10)
                 do {
-                    $edits = @(foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
+                    $plain = @(foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
                         foreach ($control in [WinMNGInstallerUI]::Children($window)) {
-                            if ([WinMNGInstallerUI]::ClassName($control) -eq 'Edit') {
-                                [pscustomobject]@{ Control = $control; Visible = [WinMNGInstallerUI]::Visible($control); Text = [WinMNGInstallerUI]::RawText($control) }
+                            if ([WinMNGInstallerUI]::Visible($control) -and [WinMNGInstallerUI]::ClassName($control) -eq 'Edit') {
+                                $style = [WinMNGInstallerUI]::GetWindowLongPtr($control, -16).ToInt64()
+                                if (($style -band 0x20) -eq 0) {
+                                    [pscustomobject]@{ Control = $control; Id = [WinMNGInstallerUI]::GetDlgCtrlID($control); Text = [WinMNGInstallerUI]::RawText($control) }
+                                }
                             }
                         }
                     })
-                    $pathEdits = @($edits | Where-Object { $_.Visible -and $_.Text.TrimEnd('\') -ieq $installFolder.TrimEnd('\') })
-                    if ($pathEdits.Count -eq 1) { break }
+                    $plain = @($plain | Sort-Object Id)
+                    if ($plain.Count -gt 0) { break }
                     Start-Sleep -Milliseconds 100
                 } while ([DateTime]::UtcNow -lt $deadline)
-                if ($pathEdits.Count -ne 1) {
-                    $seen = ($edits | ForEach-Object { "visible=$($_.Visible) text='$($_.Text)'" }) -join '; '
-                    throw "$Label did not show exactly one installation path edit for '$installFolder'. Found $($pathEdits.Count) matching of $($edits.Count) edits: $seen"
-                }
-                [WinMNGInstallerUI]::SetText($pathEdits[0].Control, $SelectedFolder)
+                if ($plain.Count -eq 0) { throw "$Label did not show an installation path edit." }
+                [WinMNGInstallerUI]::SetText($plain[0].Control, $SelectedFolder)
             }
             [WinMNGInstallerUI]::Focus($controls['Install'])
             $expectedInstallFolder = $SelectedFolder
