@@ -1,5 +1,25 @@
 # Nhật ký cập nhật
 
+## Sửa smoke MSI Windows cho tới khi CI xanh — 2026-12-21
+
+- `installer/windows_ui_smoke.ps1`: MSI vẽ `PathEdit` dưới lớp `RichEdit20W`
+  (không phải `Edit`) và tạo control trong lúc dialog đang mở, nên smoke giờ
+  liệt kê cả hai lớp, chờ tới khi ô đường dẫn xuất hiện, và bỏ qua ô bị mask
+  (`ES_PASSWORD`) khi chọn ô đường dẫn; hộp chọn thư mục dùng cùng cách.
+- `installer/windows/Product.wxs`: một lựa chọn PATH đã lưu là `0` từng bị
+  thay bằng mặc định `1` khi repair (`NOT ADDTOPATH` đúng cả với chuỗi "0"),
+  làm guard từ chối repair hợp lệ. Thêm action `DefaultPathChoiceZero`; guard
+  và các bước restore relay chạy sau nó.
+- `installer/windows_smoke.ps1`: bước "repair với lựa chọn bị đổi" dùng
+  `msiexec /i REINSTALL=ALL REINSTALLMODE=amus` thay cho `/fa`, vì `/f` bỏ qua
+  mọi property trên dòng lệnh (theo tài liệu Microsoft) nên guard không nhận
+  được giá trị mới; in lệnh msiexec và trạng thái liên quan khi một bước lỗi,
+  giữ log lỗi trong artifact.
+- Kiểm chứng: `Build installers` run 50669972860 đạt cả 4 target (Linux
+  x64/arm64, Windows x64/arm64), gồm MSI UI smoke, cài/repair/nâng cấp/gỡ/
+  service/mật khẩu/relay trên Windows thật.
+
+
 ## Installer Windows/Linux có cấu hình, uninstall và CI publish — 2026-12-20
 
 - `winmng --version` (và `-V`) in phiên bản; `--add-path` đưa thư mục binary
