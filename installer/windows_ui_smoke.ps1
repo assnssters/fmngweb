@@ -22,6 +22,7 @@ public static class WinMNGInstallerUI {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int maximum);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, UIntPtr word, IntPtr value);
     [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, StringBuilder text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, string text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, IntPtr value, uint flags, uint timeout, out UIntPtr result);
@@ -52,6 +53,7 @@ public static class WinMNGInstallerUI {
     }
     public static bool Visible(IntPtr window) { return IsWindowVisible(window); }
     public static int Id(IntPtr window) { return GetDlgCtrlID(window); }
+    public static long Style(IntPtr window) { return GetWindowLongPtr(window, -16).ToInt64(); }
     public static void Focus(IntPtr window) {
         // WM_NEXTDLGCTL runs SetFocus on the installer UI thread. Moving from
         // PathEdit to its button also delivers the real focus-change notification.
@@ -193,9 +195,9 @@ try {
                     $plain = @(foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
                         foreach ($control in [WinMNGInstallerUI]::Children($window)) {
                             if ([WinMNGInstallerUI]::Visible($control) -and [WinMNGInstallerUI]::ClassName($control) -eq 'Edit') {
-                                $style = [WinMNGInstallerUI]::GetWindowLongPtr($control, -16).ToInt64()
+                                $style = [WinMNGInstallerUI]::Style($control)
                                 if (($style -band 0x20) -eq 0) {
-                                    [pscustomobject]@{ Control = $control; Id = [WinMNGInstallerUI]::GetDlgCtrlID($control); Text = [WinMNGInstallerUI]::RawText($control) }
+                                    [pscustomobject]@{ Control = $control; Id = [WinMNGInstallerUI]::Id($control); Text = [WinMNGInstallerUI]::RawText($control) }
                                 }
                             }
                         }
