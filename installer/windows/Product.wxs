@@ -79,6 +79,12 @@
          so the service starts with the new password and relay. Each action's
          CustomActionData is written by the matching type 51 action below; the
          password target is hidden so its value never reaches the log. -->
+    <!-- Windows Installer cannot write a secret file without a script
+         action, which this product intentionally does not ship, so the
+         password is passed on the command line of the deferred action. It is
+         hidden from the MSI log (HideTarget) and the action only runs during
+         an elevated install; the process-command-line exposure lasts for the
+         few milliseconds the setpass command runs. -->
     <CustomAction Id="SetPassword" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" ExeCommand="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --setpass &quot;[WINMNG_PASSWORD]&quot;" />
     <CustomAction Id="AddRelay" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --add-relay &quot;[WINMNG_RELAY]&quot;" />
     <CustomAction Id="RemoveRelay" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --remove-relay &quot;[WINMNG_RELAY]&quot;" />
