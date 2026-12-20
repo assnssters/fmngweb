@@ -206,7 +206,16 @@ try {
                     if ($plain.Count -gt 0) { break }
                     Start-Sleep -Milliseconds 100
                 } while ([DateTime]::UtcNow -lt $deadline)
-                if ($plain.Count -eq 0) { throw "$Label did not show an installation path edit." }
+                if ($plain.Count -eq 0) {
+                    $all = @(foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
+                        foreach ($control in [WinMNGInstallerUI]::Children($window)) {
+                            $cls = [WinMNGInstallerUI]::ClassName($control)
+                            [pscustomobject]@{ Class = $cls; Id = [WinMNGInstallerUI]::Id($control); Visible = [WinMNGInstallerUI]::Visible($control); Text = [WinMNGInstallerUI]::RawText($control) }
+                        }
+                    })
+                    $dump = ($all | ForEach-Object { "$($_.Class)/$($_.Id)/visible=$($_.Visible)/'$($_.Text)'" }) -join '; '
+                    throw "$Label did not show an installation path edit. Controls: $dump"
+                }
                 [WinMNGInstallerUI]::SetText($plain[0].Control, $SelectedFolder)
             }
             [WinMNGInstallerUI]::Focus($controls['Install'])
