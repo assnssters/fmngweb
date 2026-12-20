@@ -38,15 +38,20 @@ function Initialize-Data([string]$Folder) {
 Initialize-Data $data
 function Invoke-Msi([string[]]$Arguments, [string]$Label, [int]$ExpectedExitCode = 0) {
     $log = Join-Path $temporary ($Label + '.log')
+    Write-Output ('msiexec ' + ($Arguments -join ' '))
     $process = Start-Process -FilePath msiexec.exe -ArgumentList ($Arguments + @('/qn', '/norestart', '/L*v', ('"' + $log + '"'))) -PassThru -Wait
     $allowed = if ($ExpectedExitCode) { @($ExpectedExitCode) } else { @(0, 3010) }
     if ($process.ExitCode -notin $allowed) {
         # Show the relevant state, not only the tail: the failure may be a
         # guard that did not fire or a property restored to the wrong value.
         if (Test-Path -LiteralPath $log) {
+            # The client session's command line is at the top, the result at the
+            # end: print both ends, the relevant properties, and keep the log.
+            Get-Content -LiteralPath $log -TotalCount 25 | Write-Output
             Get-Content -LiteralPath $log -Tail 20 | Write-Output
-            Select-String -LiteralPath $log -Pattern 'Command Line|PREVIOUS|ADDTOPATH|INSTALLSERVICE|Reject|Return value 3|Doing action: (Default|Restore)' |
+            Select-String -LiteralPath $log -Pattern 'Command Line|Ignoring|PREVIOUS|ADDTOPATH|INSTALLSERVICE|Reject|Return value 3|Doing action: (Default|Restore)' |
                 ForEach-Object { Write-Output ($_.Line.Substring(0, [Math]::Min(240, $_.Line.Length))) }
+            if (Test-Path -LiteralPath 'artifacts') { Copy-Item -LiteralPath $log -Destination (Join-Path 'artifacts' ('failed-' + $Label + '.log')) -Force }
         }
         throw "MSI $Label failed: $($process.ExitCode)"
     }
