@@ -22,27 +22,44 @@
       <DialogRef Id="FatalError" /><DialogRef Id="FilesInUse" /><DialogRef Id="MsiRMFilesInUse" />
       <DialogRef Id="PrepareDlg" /><DialogRef Id="ProgressDlg" /><DialogRef Id="ResumeDlg" />
       <DialogRef Id="UserExit" /><DialogRef Id="ExitDialog" />
-      <Dialog Id="WinMNGInstallDlg" Width="370" Height="250" Title="WinMNG setup">
-        <Control Id="Title" Type="Text" X="20" Y="16" Width="330" Height="25" Text="{\WixUI_Font_Title}Install WinMNG" />
-        <Control Id="FolderLabel" Type="Text" X="20" Y="55" Width="330" Height="14" Text="Install folder" />
-        <Control Id="Folder" Type="PathEdit" X="20" Y="73" Width="258" Height="19" Property="INSTALLFOLDER" />
-        <Control Id="Browse" Type="PushButton" X="285" Y="73" Width="65" Height="19" Text="Browse...">
+      <Dialog Id="WinMNGInstallDlg" Width="370" Height="360" Title="WinMNG setup">
+        <Control Id="Title" Type="Text" X="20" Y="12" Width="330" Height="25" Text="{\WixUI_Font_Title}Install WinMNG" />
+        <Control Id="Version" Type="Text" X="20" Y="38" Width="330" Height="14" Text="WinMNG $(var.Version)" />
+        <Control Id="FolderLabel" Type="Text" X="20" Y="54" Width="330" Height="14" Text="Install folder" />
+        <Control Id="Folder" Type="PathEdit" X="20" Y="70" Width="258" Height="19" Property="INSTALLFOLDER" />
+        <Control Id="Browse" Type="PushButton" X="285" Y="70" Width="65" Height="19" Text="Browse...">
           <Publish Property="_BrowseProperty" Value="INSTALLFOLDER" Order="1" />
           <Publish Event="SpawnDialog" Value="BrowseDlg" Order="2" />
         </Control>
-        <Control Id="PathOption" Type="CheckBox" X="20" Y="108" Width="330" Height="18" Property="WinMNGUIAddToPath" CheckBoxValue="1" Text="Add WinMNG to the system PATH" />
-        <Control Id="ServiceOption" Type="CheckBox" X="20" Y="134" Width="330" Height="18" Property="WinMNGUIInstallService" CheckBoxValue="1" Text="Run automatically as a Windows service" />
-        <Control Id="ServiceInfo" Type="Text" X="20" Y="164" Width="330" Height="36" Text="Administrator permission is required. Service data is stored in [DATADIR] and kept after uninstall." />
-        <Control Id="BottomLine" Type="Line" X="0" Y="212" Width="370" Height="0" />
-        <Control Id="Install" Type="PushButton" X="215" Y="224" Width="65" Height="18" Default="yes" ElevationShield="yes" Text="Install">
+        <Control Id="PasswordLabel" Type="Text" X="20" Y="94" Width="330" Height="14" Text="Admin password (optional, at least 8 characters)" />
+        <!-- The masked password field: an Edit control with Password="yes"
+             (WiX has no separate PasswordEdit control type). The password is
+             shown only here, never in a text control. -->
+        <Control Id="Password" Type="Edit" X="20" Y="110" Width="330" Height="18" Property="WINMNG_PASSWORD" Password="yes" Sunken="yes" />
+        <Control Id="RelayLabel" Type="Text" X="20" Y="133" Width="330" Height="14" Text="Relay server (optional, e.g. 1.2.3.4:8766)" />
+        <Control Id="Relay" Type="Edit" X="20" Y="149" Width="330" Height="18" Property="WINMNG_RELAY" Sunken="yes" />
+        <Control Id="RelayMode" Type="RadioButtonGroup" X="20" Y="171" Width="330" Height="34" Property="WINMNG_RELAY_MODE">
+          <RadioButtonGroup Property="WINMNG_RELAY_MODE">
+            <RadioButton Value="add" X="0" Y="0" Width="200" Height="15" Text="Add or update relay" />
+            <RadioButton Value="remove" X="0" Y="18" Width="200" Height="15" Text="Remove relay" />
+          </RadioButtonGroup>
+        </Control>
+        <Control Id="PathOption" Type="CheckBox" X="20" Y="210" Width="330" Height="18" Property="WinMNGUIAddToPath" CheckBoxValue="1" Text="Add WinMNG to the system PATH" />
+        <Control Id="ServiceOption" Type="CheckBox" X="20" Y="232" Width="330" Height="18" Property="WinMNGUIInstallService" CheckBoxValue="1" Text="Run automatically as a Windows service" />
+        <Control Id="ServiceInfo" Type="Text" X="20" Y="254" Width="330" Height="34" Text="Administrator permission is required. Service data is stored in [DATADIR] and kept after uninstall." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="322" Width="370" Height="0" />
+        <Control Id="Install" Type="PushButton" X="215" Y="334" Width="65" Height="18" Default="yes" ElevationShield="yes" Text="Install">
           <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="1" />
           <Publish Property="ADDTOPATH" Value="1" Condition="WinMNGUIAddToPath" Order="2" />
           <Publish Property="ADDTOPATH" Value="0" Condition="NOT WinMNGUIAddToPath" Order="3" />
           <Publish Property="INSTALLSERVICE" Value="1" Condition="WinMNGUIInstallService" Order="4" />
           <Publish Property="INSTALLSERVICE" Value="0" Condition="NOT WinMNGUIInstallService" Order="5" />
-          <Publish Event="EndDialog" Value="Return" Order="6" />
+          <!-- The radio group already writes add/remove into WINMNG_RELAY_MODE.
+               Only clear it when no relay is typed so a saved relay is kept. -->
+          <Publish Property="WINMNG_RELAY_MODE" Value="none" Condition="NOT WINMNG_RELAY" Order="6" />
+          <Publish Event="EndDialog" Value="Return" Order="7" />
         </Control>
-        <Control Id="Cancel" Type="PushButton" X="287" Y="224" Width="65" Height="18" Cancel="yes" Text="Cancel"><Publish Event="SpawnDialog" Value="CancelDlg" /></Control>
+        <Control Id="Cancel" Type="PushButton" X="287" Y="334" Width="65" Height="18" Cancel="yes" Text="Cancel"><Publish Event="SpawnDialog" Value="CancelDlg" /></Control>
       </Dialog>
       <Dialog Id="WinMNGMaintenanceDlg" Width="370" Height="180" Title="WinMNG setup">
         <Control Id="Title" Type="Text" X="20" Y="20" Width="330" Height="25" Text="{\WixUI_Font_Title}Maintain WinMNG" />
