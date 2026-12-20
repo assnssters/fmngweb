@@ -1513,7 +1513,8 @@ pub fn launch_via_task_scheduler(
     match running {
         VariantArg::Dispatch(pointer) => {
             // The IRunningTask reference is not needed once the task runs.
-            unsafe { (ComPtr(pointer).vtable().release)(pointer) };
+            // Own it in a ComPtr so exactly one Release happens on drop.
+            drop(ComPtr(pointer));
             Ok(name)
         }
         _ => Err("IRegisteredTask::RunEx returned no running task".into()),

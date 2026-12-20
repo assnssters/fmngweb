@@ -96,6 +96,10 @@
   fallback dừng ở `Cannot resolve the account name for session 2`: SID trả về
   trỏ vào buffer `TOKEN_USER` đã bị free trước khi `LookupAccountSidW`. Đã gộp
   tra tên tài khoản vào trong phạm vi buffer còn sống.
+- Run `50570289519` (commit `065a14a`) vào được nhánh Task Scheduler nhưng
+  manager crash `0xC0000005` sau `RunEx`: `IRunningTask` bị Release hai lần
+  (thủ công rồi bởi Drop của `ComPtr` tạm). Đã bỏ Release thủ công, để đúng
+  một lần Drop sở hữu.
 - Local: fmt, Linux/Windows GNU Clippy `-D warnings`, `cargo test --locked`
   (189 đạt, gồm unit test XML task), Node 285 đạt/2 skip. Chưa có runtime
   Windows cho nhánh Task Scheduler; cần Actions để xác nhận smoke production.
