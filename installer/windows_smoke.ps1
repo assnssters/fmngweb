@@ -41,7 +41,13 @@ function Invoke-Msi([string[]]$Arguments, [string]$Label, [int]$ExpectedExitCode
     $process = Start-Process -FilePath msiexec.exe -ArgumentList ($Arguments + @('/qn', '/norestart', '/L*v', ('"' + $log + '"'))) -PassThru -Wait
     $allowed = if ($ExpectedExitCode) { @($ExpectedExitCode) } else { @(0, 3010) }
     if ($process.ExitCode -notin $allowed) {
-        if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 100 | Write-Output }
+        # Show the relevant state, not only the tail: the failure may be a
+        # guard that did not fire or a property restored to the wrong value.
+        if (Test-Path -LiteralPath $log) {
+            Get-Content -LiteralPath $log -Tail 20 | Write-Output
+            Select-String -LiteralPath $log -Pattern 'Command Line|PREVIOUS|ADDTOPATH|INSTALLSERVICE|Reject|Return value 3|Doing action: (Default|Restore)' |
+                ForEach-Object { Write-Output ($_.Line.Substring(0, [Math]::Min(240, $_.Line.Length))) }
+        }
         throw "MSI $Label failed: $($process.ExitCode)"
     }
 }
