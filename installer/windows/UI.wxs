@@ -11,7 +11,7 @@
     <SetProperty Id="WINMNG_RELAY_MODE" Action="RestoreRelayModeAdd" Value="add" After="SetWinMNGUIInstallService" Sequence="ui" Condition="RelayMode = &quot;add&quot;" />
     <SetProperty Id="WINMNG_RELAY_MODE" Action="RestoreRelayModeRemove" Value="remove" After="RestoreRelayModeAdd" Sequence="ui" Condition="RelayMode = &quot;remove&quot;" />
     <SetProperty Id="WINMNG_RELAY_MODE" Action="DefaultWinMNGUIRelayMode" Value="add" After="RestoreRelayModeRemove" Sequence="ui" Condition="NOT WINMNG_RELAY_MODE" />
-    <SetProperty Id="WINMNG_RELAY" Action="RestoreRelayUrl" Value="[RelayUrl]" After="DefaultWinMNGUIRelayMode" Sequence="ui" Condition="RelayUrl" />
+    <SetProperty Id="WINMNG_RELAY" Action="RestoreRelayUrlUI" Value="[RelayUrl]" After="DefaultWinMNGUIRelayMode" Sequence="ui" Condition="RelayUrl" />
     <UI Id="WinMNGUI">
       <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
       <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
@@ -76,7 +76,7 @@
       </Dialog>
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
       <InstallUISequence>
-        <Show Dialog="WinMNGInstallDlg" After="RestoreRelayUrl" Condition="NOT Installed" />
+        <Show Dialog="WinMNGInstallDlg" After="RestoreRelayUrlUI" Condition="NOT Installed" />
         <Show Dialog="WinMNGMaintenanceDlg" After="WinMNGInstallDlg" Condition="Installed AND NOT RESUME AND NOT Preselected" />
       </InstallUISequence>
     </UI>
