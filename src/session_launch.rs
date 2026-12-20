@@ -1391,15 +1391,9 @@ impl Drop for TaskScheduler {
 /// Resolve the account name of the user logged on to a session.
 fn interactive_user_name(session_id: u32) -> Result<String, String> {
     let token = user_token(session_id)?;
-    let sid = token_user_sid(token.raw())?;
-    lookup_account_name(sid)
-        .ok_or_else(|| format!("Cannot resolve the account name for session {session_id}"))
-}
-
-fn token_user_sid(token: HANDLE) -> Result<*mut c_void, String> {
     let mut required = 0u32;
     unsafe {
-        if GetTokenInformation(token, TokenUser, null_mut(), 0, &mut required) != 0
+        if GetTokenInformation(token.raw(), TokenUser, null_mut(), 0, &mut required) != 0
             || GetLastError() != windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER
         {
             return Err(format!(
@@ -1416,7 +1410,7 @@ fn token_user_sid(token: HANDLE) -> Result<*mut c_void, String> {
         let mut buffer = vec![0usize; words];
         let mut returned = 0u32;
         if GetTokenInformation(
-            token,
+            token.raw(),
             TokenUser,
             buffer.as_mut_ptr().cast(),
             (buffer.len() * size_of::<usize>()) as u32,
@@ -1428,7 +1422,10 @@ fn token_user_sid(token: HANDLE) -> Result<*mut c_void, String> {
                 GetLastError()
             ));
         }
-        Ok(*(buffer.as_ptr().cast::<*mut c_void>()))
+        // The SID points into `buffer`; resolve it before the buffer is freed.
+        let sid = *(buffer.as_ptr().cast::<*mut c_void>());
+        lookup_account_name(sid)
+            .ok_or_else(|| format!("Cannot resolve the account name for session {session_id}"))
     }
 }
 

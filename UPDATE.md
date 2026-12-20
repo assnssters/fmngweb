@@ -92,6 +92,10 @@
   `0x80040154` (class not registered), dù PowerShell `Schedule.Service` cùng
   session hoạt động. Đổi sang `CLSCTX_SERVER` (in-proc handler + local server)
   như PowerShell dùng.
+- Run `50569828354` (commit `46bf7d9`) kích hoạt Task Scheduler được, nhưng
+  fallback dừng ở `Cannot resolve the account name for session 2`: SID trả về
+  trỏ vào buffer `TOKEN_USER` đã bị free trước khi `LookupAccountSidW`. Đã gộp
+  tra tên tài khoản vào trong phạm vi buffer còn sống.
 - Local: fmt, Linux/Windows GNU Clippy `-D warnings`, `cargo test --locked`
   (189 đạt, gồm unit test XML task), Node 285 đạt/2 skip. Chưa có runtime
   Windows cho nhánh Task Scheduler; cần Actions để xác nhận smoke production.
