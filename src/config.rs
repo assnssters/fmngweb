@@ -138,8 +138,9 @@ pub struct RelayConfig {
 
 /// One machine can stay connected to at most this many relays at once.
 pub const MAX_RELAY_SERVERS: usize = 50;
-/// Longest accepted relay URL, matching `relay.advertise`.
-pub const MAX_RELAY_URL: usize = 2048;
+/// Longest accepted relay URL. Kept at 1 KiB so a full list of
+/// `MAX_RELAY_SERVERS` entries still fits inside the 64 KiB config limit.
+pub const MAX_RELAY_URL: usize = 1024;
 
 impl Default for RelayConfig {
     fn default() -> Self {

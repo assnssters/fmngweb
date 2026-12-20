@@ -1,5 +1,29 @@
 # Nhật ký cập nhật
 
+## Sửa theo review multi-relay — 2026-12-20
+
+- `normalize_relay`: chuẩn hoá host về chữ thường và bỏ cổng mặc định (80/443),
+  nên `http://Host`, `http://host:80` và `http://host` là một relay duy nhất
+  (trước đây mỗi biến thể mở một kết nối, kết nối sau bị `hello_error`).
+- `relay_targets` có chế độ `strict`: khi chạy server, một URL sai bị bỏ qua kèm
+  log lỗi thay vì chặn toàn bộ manager khởi động; lệnh CLI relay vẫn báo lỗi.
+- `--list-relay` dùng đúng cổng theo scheme (80/443) thay vì luôn 8766, và
+  trả exit code khác 0 nếu có relay không kết nối được.
+- `--add-relay` thử được địa chỉ IPv6 trần (tự thêm ngoặc vuông).
+- ID client relay được đọc/ghi một lần trong `start_clients` trước khi spawn,
+  tránh mỗi task sinh một ID khác nhau.
+- Manager trả lời `hb` của relay bằng `hb_ack`, nên cột RTT trong trang relay có
+  dữ liệu; `connect_ms` đo từ lúc gửi `hello_ack` (bỏ thời gian xếp hàng đăng ký).
+- `/api/stats` công khai chỉ còn địa chỉ chính + cổng; danh sách IP giao diện,
+  IP công khai và IP quan sát chỉ có ở `/api/admin/settings` sau đăng nhập.
+- Log lỗi chứng chỉ CA có tiền tố relay; vòng reconnect cố định 12 giây được
+  viết lại gọn (bỏ nhánh thừa). `MAX_RELAY_URL` còn 1 KiB để 50 URL vẫn nằm
+  trong giới hạn 64 KiB của `config.json`.
+- Kiểm chứng: `cargo fmt`/Clippy `-D warnings` sạch, 220 test Rust đạt, Node 299
+  test (297 đạt, 2 skip), `relay_smoke`, `files_api_smoke` 15/15 và
+  `browser_smoke` đạt với `target/debug/winmng`; thử tay `--add-relay` IPv6,
+  `--list-relay` (exit 1 khi có relay chết), và manager nối relay thật.
+
 ## Manager nối nhiều relay bằng CLI, lỗi relay ghi vào log — 2026-12-20
 
 - `relay.servers` (tối đa 50 URL, mỗi URL ≤ 2048 byte, tự dedup) trong

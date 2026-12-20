@@ -245,6 +245,34 @@ impl Relay {
     /// Public lookups are cached, so this stays cheap under the 12 s poll.
     async fn address_info(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> Value {
         let port = self.listen_port.get().copied().unwrap_or(0);
+        let observed = forwarded_ip(headers, peer).map(|ip| ip.to_string());
+        let local = local_interface_ips()
+            .into_iter()
+            .map(host_text)
+            .collect::<Vec<_>>();
+        let public = self.public_ip().await;
+        let primary = observed
+            .clone()
+            .or_else(|| public.clone())
+            .or_else(|| local.first().cloned());
+        let command_addr = primary
+            .as_ref()
+            .map(|ip| format!("{ip}:{port}"))
+            .unwrap_or_else(|| format!("127.0.0.1:{port}"));
+        // The start page only needs the address a manager should use; the
+        // interface list and public IP stay in the admin panel.
+        json!({
+            "address": primary,
+            "port": port,
+            "command_addr": command_addr,
+            "detected": observed.is_some() || public.is_some(),
+        })
+    }
+
+    /// Full address details (interface list, public and observed IP) for the
+    /// sign-in-protected admin page.
+    async fn address_details(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> Value {
+        let port = self.listen_port.get().copied().unwrap_or(0);
         let scheme = if self.https { "https" } else { "http" };
         let observed = forwarded_ip(headers, peer).map(|ip| ip.to_string());
         let local = local_interface_ips()
@@ -745,14 +773,13 @@ async fn control_upgrade(
     ws: WebSocketUpgrade,
 ) -> Response {
     let peer_ip = observed_ip(&headers, Some(peer));
-    let upgraded = Instant::now();
     ws.read_buffer_size(16 * 1024)
         .write_buffer_size(16 * 1024)
         .max_message_size(V1_LIMIT * 2)
         .max_frame_size(V1_LIMIT * 2)
-        .on_upgrade(move |socket| control(socket, state, peer_ip, upgraded))
+        .on_upgrade(move |socket| control(socket, state, peer_ip))
 }
-async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>, upgraded: Instant) {
+async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
     let (mut sink, mut source) = socket.split();
     let (tx, mut rx) = Wire::channel(8);
     let mut writer = tokio::spawn(async move {
@@ -884,6 +911,7 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>, upgr
                 break;
             }
             identity = id;
+            let ack_started = Instant::now();
             if tx
                 .send(json!({"type":"hello_ack","id":identity,"stream":true,"binary_ws":true,"heartbeat_ack":true,"ws_flow_control":true}))
                 .await
@@ -891,9 +919,9 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>, upgr
             {
                 break;
             }
-            // The manager receives hello_ack only after the upgrade, so the
-            // elapsed time here is the practical connect latency.
-            let connect_ms = upgraded.elapsed().as_millis().min(u64::MAX as u128) as u64;
+            // hello_ack is sent right after the upgrade and the registration
+            // stagger, so measure from just before it to exclude the queue.
+            let connect_ms = ack_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
             if let Some(live) = state.inner.lock().unwrap().live.get_mut(&identity) {
                 live.connect_ms = Some(connect_ms);
             }
@@ -1738,7 +1766,7 @@ async fn admin_settings(State(state): State<Shared>, headers: HeaderMap, peer: P
     if !admin_authorized(&state, &headers) {
         return unauthorized();
     }
-    let address = state.address_info(&headers, Some(peer.0.0)).await;
+    let address = state.address_details(&headers, Some(peer.0.0)).await;
     let root = state.admin_root.clone();
     match tokio::task::spawn_blocking(move || crate::config::load(&root)).await {
         Ok(Ok(config)) => axum::Json(json!({"http":config.http,"address":address})).into_response(),
@@ -1927,8 +1955,6 @@ pub const DEFAULT_RELAY_PORT: u16 = 8766;
 const RECONNECT_WAIT: Duration = Duration::from_secs(12);
 /// Spacing between concurrent relay connections by relay index.
 const CONNECT_STAGGER: Duration = Duration::from_millis(300);
-/// A connection that stayed alive this long counts as healthy.
-const HEALTHY_CONNECTION: Duration = Duration::from_secs(30);
 
 /// Normalize one configured relay into a full base URL.
 ///
@@ -1988,11 +2014,30 @@ pub fn normalize_relay(server: &str) -> Option<String> {
             None => false,
         }
     };
-    let explicit_scheme = trimmed.contains("://");
-    let authority = if has_port || explicit_scheme {
-        rest.to_owned()
+    // Canonicalize so the same relay cannot be configured twice: hosts are
+    // case-insensitive and the scheme's default port (80/443) is redundant.
+    let (host, port) = if let Some(inner) = rest.strip_prefix('[') {
+        let end = inner.find(']')?;
+        let host = format!("[{}]", &inner[..end]);
+        let port = inner[end + 1..]
+            .strip_prefix(':')
+            .and_then(|port| port.parse::<u16>().ok());
+        (host, port)
     } else {
-        format!("{rest}:{DEFAULT_RELAY_PORT}")
+        match rest.rsplit_once(':') {
+            Some((host, port)) => (host.to_owned(), port.parse::<u16>().ok()),
+            None => (rest.to_owned(), None),
+        }
+    };
+    let host = host.to_ascii_lowercase();
+    let explicit_scheme = trimmed.contains("://");
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let authority = match port {
+        Some(port) if port == default_port => host,
+        Some(port) => format!("{host}:{port}"),
+        None if has_port => return None,
+        None if explicit_scheme => host,
+        None => format!("{host}:{DEFAULT_RELAY_PORT}"),
     };
     Some(format!("{scheme}://{authority}"))
 }
@@ -2005,8 +2050,15 @@ fn validate_port(port: &str) -> Option<()> {
 }
 
 /// Merge the legacy `server` URL and `relay.servers` into one normalized,
-/// deduplicated list of at most `MAX_RELAY_SERVERS` relays.
-pub fn relay_targets(legacy: Option<&str>, servers: &[String]) -> Result<Vec<String>, String> {
+/// deduplicated list of at most `MAX_RELAY_SERVERS` relays. Invalid entries are
+/// skipped so one bad URL cannot stop the manager from starting; `strict`
+/// (used by the relay CLI commands, which are about the relay list) reports
+/// them as errors instead.
+pub fn relay_targets(
+    legacy: Option<&str>,
+    servers: &[String],
+    strict: bool,
+) -> Result<Vec<String>, String> {
     let mut raw: Vec<String> = legacy
         .into_iter()
         .chain(servers.iter().map(String::as_str))
@@ -2016,8 +2068,14 @@ pub fn relay_targets(legacy: Option<&str>, servers: &[String]) -> Result<Vec<Str
     crate::config::dedup_servers(&mut raw);
     let mut targets = Vec::with_capacity(raw.len());
     for server in &raw {
-        let normalized =
-            normalize_relay(server).ok_or_else(|| format!("Invalid relay URL: {server}"))?;
+        let Some(normalized) = normalize_relay(server) else {
+            let message = format!("Invalid relay URL: {server}");
+            if strict {
+                return Err(message);
+            }
+            crate::logging::error(format!("{message} (skipped)"));
+            continue;
+        };
         if !targets.contains(&normalized) {
             targets.push(normalized);
         }
@@ -2102,6 +2160,25 @@ fn control_url(server: &str) -> String {
     format!("{base}/winmng/ws")
 }
 
+/// Resolve the shared forward-client ID once, before any relay task starts,
+/// so concurrent connections cannot each generate and persist a different ID.
+async fn forward_client_id(root: &FsPath) -> Option<String> {
+    let path = root.join("winmng_client_id.txt");
+    if let Ok(value) = tokio::fs::read_to_string(&path).await
+        && valid_id(value.trim())
+    {
+        return Some(value.trim().to_owned());
+    }
+    let id = crate::client_id();
+    match tokio::fs::write(&path, &id).await {
+        Ok(()) => Some(id),
+        Err(error) => {
+            crate::logging::error(format!("[Forward] cannot persist client id: {error}"));
+            None
+        }
+    }
+}
+
 fn relay_ca_connector(path: &FsPath) -> Result<Connector, String> {
     use tokio_rustls::rustls::{
         self, RootCertStore,
@@ -2139,11 +2216,6 @@ fn relay_ca_connector(path: &FsPath) -> Result<Connector, String> {
     Ok(Connector::Rustls(Arc::new(config)))
 }
 
-#[allow(dead_code)]
-pub async fn start_client(server: String, local_addr: SocketAddr, root: PathBuf) {
-    start_client_with_token(server, local_addr, root, configured_token()).await
-}
-
 /// Connect to every configured relay concurrently, one task per relay with a
 /// 300 ms stagger by index so they do not all connect in the same instant.
 pub fn start_clients(
@@ -2152,40 +2224,31 @@ pub fn start_clients(
     root: PathBuf,
     relay_token: Option<String>,
 ) {
-    for (index, server) in servers.into_iter().enumerate() {
-        let root = root.clone();
-        let relay_token = relay_token.clone();
-        tokio::spawn(async move {
-            let stagger = CONNECT_STAGGER * index as u32;
-            if !stagger.is_zero() {
-                tokio::time::sleep(stagger).await;
-            }
-            start_client_with_token(server, local_addr, root, relay_token).await;
-        });
-    }
+    tokio::spawn(async move {
+        let Some(id) = forward_client_id(&root).await else {
+            return;
+        };
+        for (index, server) in servers.into_iter().enumerate() {
+            let relay_token = relay_token.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                let stagger = CONNECT_STAGGER * index as u32;
+                if !stagger.is_zero() {
+                    tokio::time::sleep(stagger).await;
+                }
+                start_client_with_token(server, local_addr, relay_token, id).await;
+            });
+        }
+    });
 }
 
 pub async fn start_client_with_token(
     server: String,
     local_addr: SocketAddr,
-    root: PathBuf,
     relay_token: Option<String>,
+    id: String,
 ) {
     let local_addr = local_endpoint(local_addr);
-    let path = root.join("winmng_client_id.txt");
-    let id = match tokio::fs::read_to_string(&path).await {
-        Ok(value) if valid_id(value.trim()) => value.trim().to_owned(),
-        _ => {
-            let id = crate::client_id();
-            if let Err(error) = tokio::fs::write(path, &id).await {
-                crate::logging::error(format!(
-                    "[Forward {server}] cannot persist client id: {error}"
-                ));
-                return;
-            }
-            id
-        }
-    };
     let label = format!("[Forward {server}]");
     let http = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -2205,7 +2268,7 @@ pub async fn start_client_with_token(
         Some(path) => match relay_ca_connector(FsPath::new(&path)) {
             Ok(connector) => Some(connector),
             Err(error) => {
-                crate::logging::error(error);
+                crate::logging::error(format!("{label} CA certificate: {error}"));
                 return;
             }
         },
@@ -2213,9 +2276,7 @@ pub async fn start_client_with_token(
     };
     println!("{label} connecting id={id}");
     loop {
-        let connected_at = Instant::now();
-        let mut delay = RECONNECT_WAIT;
-        match client_connection_with_token(
+        if let Err(e) = client_connection_with_token(
             &url,
             &id,
             local_addr,
@@ -2225,17 +2286,14 @@ pub async fn start_client_with_token(
         )
         .await
         {
-            Ok(()) => {}
-            Err(e) => {
-                crate::logging::error(format!("{label} reconnect in {}s: {e}", delay.as_secs()))
-            }
+            crate::logging::error(format!(
+                "{label} reconnect in {}s: {e}",
+                RECONNECT_WAIT.as_secs()
+            ));
         }
-        // A connection that survived a full heartbeat interval was healthy;
-        // keep the fixed 12 s wait instead of growing it.
-        if connected_at.elapsed() >= HEALTHY_CONNECTION {
-            delay = RECONNECT_WAIT;
-        }
-        tokio::time::sleep(delay).await;
+        // Fixed wait between attempts: every relay retries at the same pace,
+        // so a dead relay cannot spin the manager or starve the healthy ones.
+        tokio::time::sleep(RECONNECT_WAIT).await;
     }
 }
 #[allow(dead_code)]
@@ -2348,6 +2406,10 @@ async fn client_connection_with_token(
                         binary_ws=data["binary_ws"].as_bool().unwrap_or(false);
                         ws_flow_control=data["ws_flow_control"].as_bool().unwrap_or(false);
                         heartbeat_ack=data["heartbeat_ack"].as_bool().unwrap_or(false);
+                    },
+                    // The relay measures RTT between its `hb` and this reply.
+                    "hb"|"hb_ack"=>{
+                        if tx.send(json!({"type":"hb_ack"})).await.is_err(){break;}
                     },
                     "hello_error"=>{
                         return Err(text_field(&data,"error").to_owned());
@@ -3122,13 +3184,18 @@ mod tests {
             ("1.2.3.4:9000", "http://1.2.3.4:9000"),
             ("http://1.2.3.4", "http://1.2.3.4"),
             ("http://1.2.3.4:8766/", "http://1.2.3.4:8766"),
-            ("https://relay.example:443", "https://relay.example:443"),
+            ("https://relay.example:8443", "https://relay.example:8443"),
             ("https://relay.example", "https://relay.example"),
             ("wss://relay.example:8443", "https://relay.example:8443"),
             ("ws://relay.example:8766", "http://relay.example:8766"),
             ("[::1]", "http://[::1]:8766"),
             ("[::1]:9000", "http://[::1]:9000"),
             ("relay.example", "http://relay.example:8766"),
+            // Host case and default ports are canonical so one relay cannot
+            // be configured twice.
+            ("http://Relay.Example", "http://relay.example"),
+            ("http://relay.example:80", "http://relay.example"),
+            ("https://relay.example:443", "https://relay.example"),
         ] {
             assert_eq!(normalize_relay(input).as_deref(), Some(expected), "{input}");
         }
@@ -3157,25 +3224,34 @@ mod tests {
                 "5.6.7.8:9000".into(),
                 "  ".into(),
             ],
+            true,
         )
         .unwrap();
         assert_eq!(targets, ["http://1.2.3.4:8766", "http://5.6.7.8:9000"]);
-        assert_eq!(relay_targets(None, &[]).unwrap(), Vec::<String>::new());
+        assert_eq!(
+            relay_targets(None, &[], true).unwrap(),
+            Vec::<String>::new()
+        );
         assert!(
-            relay_targets(Some("ftp://relay"), &[])
+            relay_targets(Some("ftp://relay"), &[], true)
                 .unwrap_err()
                 .contains("Invalid relay URL")
+        );
+        // Lenient mode (server start) skips a bad entry instead of failing.
+        assert_eq!(
+            relay_targets(Some("ftp://relay"), &["1.2.3.4".into()], false).unwrap(),
+            ["http://1.2.3.4:8766"]
         );
         let many: Vec<String> = (0..=crate::config::MAX_RELAY_SERVERS)
             .map(|index| format!("10.0.0.{index}"))
             .collect();
         assert!(
-            relay_targets(None, &many)
+            relay_targets(None, &many, true)
                 .unwrap_err()
                 .contains("at most 50")
         );
         assert_eq!(
-            relay_targets(None, &many[..crate::config::MAX_RELAY_SERVERS])
+            relay_targets(None, &many[..crate::config::MAX_RELAY_SERVERS], true)
                 .unwrap()
                 .len(),
             crate::config::MAX_RELAY_SERVERS

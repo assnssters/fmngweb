@@ -550,19 +550,35 @@ fn data_root(explicit: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::E
     Ok(std::fs::canonicalize(root)?)
 }
 
+/// Relay list for the relay CLI commands, where an invalid entry is an error
+/// worth reporting instead of being skipped.
 fn relay_targets(config: &config::Config) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    relay::relay_targets(config.server.as_deref(), &config.relay.servers)
+    relay::relay_targets(config.server.as_deref(), &config.relay.servers, true)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
+}
+
+/// Port a relay URL actually connects to: the explicit one, else the
+/// scheme default (80/443), else the WinMNG relay port.
+fn relay_port(url: &str) -> Option<u16> {
+    let (_, port) = relay::relay_host(url)?;
+    let scheme = url
+        .split_once("://")
+        .map(|(scheme, _)| scheme.to_ascii_lowercase());
+    Some(port.unwrap_or(match scheme.as_deref() {
+        Some("https" | "wss") => 443,
+        Some("http" | "ws") => 80,
+        _ => relay::DEFAULT_RELAY_PORT,
+    }))
 }
 
 /// Short TCP connectivity check against a relay's control endpoint.
 async fn check_relay(url: &str) -> Result<u128, String> {
-    let (host, port) = relay::relay_host(url).ok_or("Invalid relay URL")?;
+    let (host, _) = relay::relay_host(url).ok_or("Invalid relay URL")?;
     let host = host
         .trim_start_matches('[')
         .trim_end_matches(']')
         .to_owned();
-    let port = port.unwrap_or(relay::DEFAULT_RELAY_PORT);
+    let port = relay_port(url).ok_or("Invalid relay URL")?;
     let started = std::time::Instant::now();
     tokio::time::timeout(
         std::time::Duration::from_secs(3),
@@ -622,6 +638,12 @@ async fn add_relay(root: &std::path::Path, target: &str) -> Result<(), Box<dyn s
         Some((_, Some(_))) => relay::normalize_relay(target)
             .ok_or_else(|| format!("Invalid relay address: {target}"))?,
         Some((host, None)) => {
+            // Re-bracket IPv6 so the probe URL stays valid.
+            let host = if host.contains(':') {
+                format!("[{host}]")
+            } else {
+                host
+            };
             let client = probe_client()?;
             let mut chosen = None;
             for (port, scheme) in [(8766u16, "http"), (80, "http"), (443, "https")] {
@@ -674,14 +696,21 @@ async fn list_relays(root: &std::path::Path) -> Result<(), Box<dyn std::error::E
         return Ok(());
     }
     let results = futures_util::future::join_all(targets.iter().map(|url| check_relay(url))).await;
+    let mut failed = 0;
     for (index, (url, result)) in targets.iter().zip(results).enumerate() {
         let position = format!("[{}/{}]", index + 1, targets.len());
         match result {
             Ok(ms) => println!("{position} {url}  OK ({ms} ms)"),
-            Err(error) => println!("{position} {url}  ERROR: {error}"),
+            Err(error) => {
+                failed += 1;
+                println!("{position} {url}  ERROR: {error}");
+            }
         }
     }
     println!("Total: {} relay(s)", targets.len());
+    if failed > 0 {
+        return Err(format!("{failed} of {} relay(s) unreachable", targets.len()).into());
+    }
     Ok(())
 }
 
@@ -882,17 +911,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .server
         .or(config.server.clone())
         .filter(|s| !s.is_empty());
-    let relay_servers = relay_targets(&config)?;
-    // --server joins the configured relays instead of being dropped when the
-    // config already lists some; relay_targets deduplicates and bounds them.
-    let relay_servers = if let Some(server) = server_url.as_deref() {
-        relay::relay_targets(Some(server), &relay_servers)?
-    } else {
-        relay_servers
-    };
+    // A bad entry is skipped with a logged error so it cannot block startup;
+    // --server joins the configured relays instead of replacing them.
+    let mut relay_servers =
+        relay::relay_targets(server_url.as_deref(), &config.relay.servers, false)?;
+    if !config.server.as_deref().is_some_and(|s| s.is_empty()) {
+        relay_servers = relay::relay_targets(config.server.as_deref(), &relay_servers, false)?;
+    }
+    relay_servers.dedup();
     if opts.outbound_only && relay_servers.is_empty() {
         return Err(
-            "--outbound-only requires --server URL or a server value in config.json".into(),
+            "--outbound-only requires --server URL, relay.servers or a server value in config.json"
+                .into(),
         );
     }
     let tls = if opts.outbound_only {
