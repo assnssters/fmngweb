@@ -115,7 +115,10 @@ function Assert-Console([string]$Folder) {
 function Assert-RejectedChoiceChanges([string]$Folder, [int]$PathChoice, [int]$ServiceChoice, [string]$Label) {
     foreach ($change in @(@('ADDTOPATH', (1 - $PathChoice)), @('INSTALLSERVICE', (1 - $ServiceChoice)))) {
         $case = $Label + '-reject-' + $change[0]
-        Invoke-Msi @('/fa', ('"' + $activeMsi + '"'), ($change[0] + '=' + $change[1])) $case 1603
+        # msiexec /f ignores command-line properties (documented by Microsoft),
+        # so a repair with changed choices is requested with /i and REINSTALL,
+        # which behaves as a repair but keeps the property values.
+        Invoke-Msi @('/i', ('"' + $activeMsi + '"'), 'REINSTALL=ALL', 'REINSTALLMODE=amus', ($change[0] + '=' + $change[1])) $case 1603
         $log = Get-Content -LiteralPath (Join-Path $temporary ($case + '.log')) -Raw
         if (-not $log.Contains('Repair keeps the installed PATH and service choices.')) { throw 'Maintenance failed without the expected choice-change guard.' }
         if ($ServiceChoice) { Assert-Service $Folder $data } else { Assert-Console $Folder }
