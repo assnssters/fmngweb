@@ -2042,7 +2042,12 @@ pub fn stop_agents() {
 }
 /// Agent mode intentionally has its own loopback router and never serves the
 /// manager's files or API. Every request requires the launcher's random token.
-pub async fn agent_main(sid: u32, token: String, port: u16) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn agent_main(
+    sid: u32,
+    token: String,
+    port: u16,
+    parent_pid: Option<u32>,
+) -> Result<(), Box<dyn std::error::Error>> {
     if !cfg!(windows) {
         return Err("Session agents require Windows".into());
     }
@@ -2052,6 +2057,22 @@ pub async fn agent_main(sid: u32, token: String, port: u16) -> Result<(), Box<dy
         || !token.chars().all(|c| c.is_ascii_hexdigit())
     {
         return Err("Invalid session-agent arguments".into());
+    }
+    if let Some(parent_pid) = parent_pid {
+        if parent_pid == 0 || parent_pid == std::process::id() {
+            return Err("Invalid session-agent parent process".into());
+        }
+        // A Task Scheduler-launched agent is not our process-tree child. The
+        // server owns its lifetime through the parent manager: exit as soon as
+        // that manager disappears so a stopped server cannot leave an agent.
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if !crate::windows_agent::process_is_running(parent_pid) {
+                    std::process::exit(0);
+                }
+            }
+        });
     }
     let state = Arc::new(RemoteState::new(Path::new(".")));
     let router = agent_router(state, token);

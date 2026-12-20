@@ -93,6 +93,20 @@ pub fn ensure_agent(session_id: u32, token: &str, port: u16) -> Result<(), Strin
         Err("Windows session agents are unavailable on this operating system".into())
     }
 }
+/// Whether a process ID still names a live process. Used by Task Scheduler-launched
+/// agents, whose real parent is the Task Scheduler service, to follow the manager
+/// that owns them instead of the process tree.
+pub fn process_is_running(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        native::process_is_running(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        true
+    }
+}
 #[cfg(winmng_feature = "monitor")]
 pub fn stop_agents() {
     #[cfg(windows)]
@@ -953,13 +967,28 @@ mod native {
     static STOPPING: AtomicBool = AtomicBool::new(false);
     #[cfg(winmng_feature = "monitor")]
     struct OwnedAgent {
+        /// Process handle for a direct launch, or 0 for a Task Scheduler launch.
         process: usize,
+        /// Registered Task Scheduler task that owns the agent, if any.
+        task: Option<String>,
         token: String,
     }
     #[cfg(winmng_feature = "monitor")]
     fn processes() -> &'static Mutex<HashMap<u32, OwnedAgent>> {
         static P: OnceLock<Mutex<HashMap<u32, OwnedAgent>>> = OnceLock::new();
         P.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+    pub fn process_is_running(pid: u32) -> bool {
+        // Querying a process that has already exited fails and closes the race
+        // left by a plain PID check; the exit-code check rejects a zombie handle
+        // whose PID has not been reused yet.
+        let process = unsafe { OpenProcess(0x1000, 0, pid) };
+        if process.is_null() {
+            return false;
+        }
+        let process = OwnedHandle(process);
+        let mut code = 0;
+        unsafe { GetExitCodeProcess(process.0, &mut code) != 0 && code == 259 }
     }
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -1094,28 +1123,46 @@ mod native {
         if STOPPING.load(Ordering::Acquire) {
             return Err("Session agent manager is stopping".into());
         }
-        unsafe {
-            if let Some(agent) = owned.get(&sid) {
-                let handle = agent.process as Handle;
-                let mut code = 0;
-                if GetExitCodeProcess(handle, &mut code) != 0 && code == 259 {
-                    if agent.token == token {
-                        // The async caller authenticates /health before routing
-                        // any input or capture request to this live process.
-                        return Ok(());
-                    }
-                    // A server token change must not silently reuse an agent
-                    // whose router accepts the previous token. Only terminate
-                    // the process represented by our owned handle.
-                    if TerminateProcess(handle, 0) == 0 {
-                        return Err(last_error("TerminateProcess stale session agent"));
-                    }
-                    if WaitForSingleObject(handle, 2000) != 0 {
-                        return Err("The previous session agent did not exit in time".into());
+        if let Some(agent) = owned.get(&sid) {
+            let alive = match (agent.task.as_deref(), agent.process) {
+                // A Task Scheduler agent has no process handle here; the
+                // registered task is its lifetime owner and the token check
+                // below decides whether it can be reused.
+                (Some(_), _) => true,
+                (None, process) => unsafe {
+                    let mut code = 0;
+                    GetExitCodeProcess(process as Handle, &mut code) != 0 && code == 259
+                },
+            };
+            if alive && agent.token == token {
+                // The async caller authenticates /health before routing any
+                // input or capture request to this live process.
+                return Ok(());
+            }
+            let agent = owned.remove(&sid).expect("agent entry exists");
+            if alive {
+                // A server token change must not silently reuse an agent
+                // whose router accepts the previous token.
+                if let Some(task) = agent.task.as_deref() {
+                    super::session_launch::stop_task_scheduler_agent(task).map_err(|error| {
+                        format!("Could not stop the previous session agent: {error}")
+                    })?;
+                } else {
+                    unsafe {
+                        if TerminateProcess(agent.process as Handle, 0) == 0 {
+                            return Err(last_error("TerminateProcess stale session agent"));
+                        }
+                        if WaitForSingleObject(agent.process as Handle, 2000) != 0 {
+                            return Err("The previous session agent did not exit in time".into());
+                        }
                     }
                 }
-                CloseHandle(handle);
-                owned.remove(&sid);
+            }
+            if let Some(task) = agent.task.as_deref() {
+                let _ = super::session_launch::stop_task_scheduler_agent(task);
+            }
+            if agent.process != 0 {
+                unsafe { CloseHandle(agent.process as Handle) };
             }
         }
         if !sessions().iter().any(|session| {
@@ -1125,8 +1172,14 @@ mod native {
             return Err("The target session has no logged-in user or is unavailable".into());
         }
 
+        // The agent follows the manager process rather than its process tree:
+        // a Task Scheduler launch makes the Task Scheduler service its parent.
+        let arguments = format!(
+            "--agent-session {sid} --agent-token {token} --agent-port {port} --agent-parent-pid {}",
+            std::process::id()
+        );
         let command = format!(
-            "{} --agent-session {sid} --agent-token {token} --agent-port {port}",
+            "{} {arguments}",
             super::quote_argument(&exe.to_string_lossy())
         );
         let mut request = super::session_launch::LaunchRequest::new(command);
@@ -1134,20 +1187,46 @@ mod native {
             .parent()
             .filter(|directory| directory.is_dir())
             .map(|directory| directory.to_string_lossy().into_owned());
-        let outcome = super::session_launch::launch_in_session(sid, &request).map_err(|error| {
-            crate::logging::error(format!("Session {sid} agent launch failed: {error}"));
-            error
-        })?;
-        for line in &outcome.log {
-            println!("Session agent launch: {line}");
-        }
-        owned.insert(
-            sid,
-            OwnedAgent {
-                process: outcome.process.into_raw() as usize,
-                token: token.to_owned(),
-            },
-        );
+        let agent = match super::session_launch::launch_in_session(sid, &request) {
+            Ok(outcome) => {
+                for line in &outcome.log {
+                    println!("Session agent launch: {line}");
+                }
+                OwnedAgent {
+                    process: outcome.process.into_raw() as usize,
+                    task: None,
+                    token: token.to_owned(),
+                }
+            }
+            Err(direct_error) => {
+                crate::logging::error(format!(
+                    "Direct session {sid} agent launch failed: {direct_error}; trying Task Scheduler"
+                ));
+                // Task Scheduler can start an interactive process where a
+                // direct token launch is denied. Its task owns the agent, so
+                // keep the task name for status checks and shutdown.
+                let task = super::session_launch::launch_via_task_scheduler(
+                    sid,
+                    &exe.to_string_lossy(),
+                    &arguments,
+                    request.cwd.as_deref(),
+                )
+                .map_err(|task_error| {
+                    let error = format!(
+                        "Session {sid} agent launch failed: {direct_error}; Task Scheduler: {task_error}"
+                    );
+                    crate::logging::error(&error);
+                    error
+                })?;
+                println!("Session agent launch: Task Scheduler task {task}");
+                OwnedAgent {
+                    process: 0,
+                    task: Some(task),
+                    token: token.to_owned(),
+                }
+            }
+        };
+        owned.insert(sid, agent);
         Ok(())
     }
     #[cfg(winmng_feature = "monitor")]
@@ -1155,9 +1234,18 @@ mod native {
         STOPPING.store(true, Ordering::Release);
         if let Ok(mut owned) = processes().lock() {
             for (_, agent) in owned.drain() {
-                unsafe {
-                    TerminateProcess(agent.process as Handle, 0);
-                    CloseHandle(agent.process as Handle);
+                if let Some(task) = agent.task.as_deref()
+                    && let Err(error) = super::session_launch::stop_task_scheduler_agent(task)
+                {
+                    crate::logging::error(format!(
+                        "Could not stop Task Scheduler session agent {task}: {error}"
+                    ));
+                }
+                if agent.process != 0 {
+                    unsafe {
+                        TerminateProcess(agent.process as Handle, 0);
+                        CloseHandle(agent.process as Handle);
+                    }
                 }
             }
         }

@@ -1,5 +1,25 @@
 # Nhật ký cập nhật
 
+## Tạo lại giao diện Server Relay bằng Tabler — 2026-12-20
+
+- Dựng lại `src/ui/relay_home.html` và `src/ui/relay_settings.html` trên các
+  lớp/utility Tabler nhúng sẵn (navbar, card, input-icon, btn, form-control,
+  form-select, badge trạng thái, empty, pager) thay vì CSS tự viết chồng lên
+  Tabler. Giữ nguyên route, giao thức API (`/api/clients`, `/api/admin/*`),
+  chu kỳ làm mới 5 giây, tìm kiếm/phân trang, luồng đăng nhập admin và mọi
+  text tiếng Việt; danh sách máy vẫn tạo bằng DOM, không nội suy HTML.
+- `meta color-scheme` chuyển sang `light dark` để tôn trọng theme Tabler;
+  bố cục co lại ở màn hình hẹp, nút "Vào máy" chiếm toàn hàng trên mobile.
+- Sửa lỗi có sẵn ở trang Setting: nút "Lưu cài đặt" vẫn bị vô hiệu sau khi
+  xác thực thành công; giờ được bật khi panel cài đặt hiện ra.
+- Kiểm chứng cục bộ với `target/debug/winmng`: `cargo fmt --check`, build
+  `--locked`, 187 Rust test và `tests/relay_smoke.cjs` đạt. Chụp Chromium thật
+  qua relay tạm (`/tmp/opencode/relay-ui`) cho Home có một máy online, Home
+  mobile 390px, Setting trước/sau đăng nhập: đúng bố cục, không tràn ngang.
+  `tests/relay_browser_smoke.cjs` dừng ở bước Remote "No displays" (cùng lỗi
+  trên bản HTML cũ) do host headless không có display, không liên quan giao
+  diện relay.
+
 ## Relay Tabler, ID ổn định và quy trình debug — 2026-12-19
 
 - Relay mới cấp ID ngẫu nhiên CSPRNG 8 ký tự, lưu riêng trong
@@ -53,24 +73,23 @@
   `CreateProcessAsUser`. [Microsoft UIAccess docs](https://learn.microsoft.com/en-us/windows/win32/winauto/uiauto-securityoverview)
   giới hạn UIAccess cho accessibility app có manifest, Authenticode và cài trong
   đường dẫn được bảo vệ. Binary WinMNG chưa đáp ứng, nên không bật UIAccess tùy tiện.
-- Thử kế tiếp dùng [Task Scheduler `IRegisteredTask::RunEx`](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
+- Thử [Task Scheduler `IRegisteredTask::RunEx`](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/nf-taskschd-iregisteredtask-runex)
   với [`TASK_RUN_USE_SESSION_ID`](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/ne-taskschd-task_run_flags)
-  và [`TASK_LOGON_INTERACTIVE_TOKEN`](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/ne-taskschd-task_logon_type): temporary task
-  chạy agent bằng token user đã đăng nhập ở session đích, xác minh PID/session/SID
-  và authenticated health 204, rồi stop/xóa task. Microsoft xác nhận `RunEx` với
-  session ID hợp lệ và user rỗng sẽ chạy dưới interactive user của session đó.
-  Nếu đạt, đây là broker khác với lời gọi trực tiếp bị lỗi; vẫn phải thiết kế
-  lifecycle/stop an toàn trước khi đưa vào launcher production.
-- Actions `50552793634` đã chạy tới helper nhưng dừng trước `RunEx`: tham số
-  `-AllowDemandStart` không tồn tại trong phiên bản ScheduledTasks của runner.
-  Cmdlet mặc định cho phép demand start; đã bỏ tham số sai để thử lại. Lượt này
-  không cung cấp kết luận về khả năng chạy task/session.
-- Local sau candidate: fmt, `git diff --check`, Windows GNU
-  `cargo check --all-targets`/Clippy và Linux Clippy đạt; Rust 187/187, Node
-  283 đạt/2 skip. Debug build, standalone smoke đạt; binary mới đã restart bằng
-  root tạm, `/login` và CSS HTTP 200 tại `http://127.0.0.1:18766`.
-- Môi trường Linux không có PowerShell nên task probe chỉ có thể kiểm trên
-  Actions; chưa tuyên bố runtime Windows đã sửa.
+  và [`TASK_LOGON_INTERACTIVE_TOKEN`](https://learn.microsoft.com/en-us/windows/win32/api/taskschd/ne-taskschd-task_logon_type): task tạm chạy agent bằng token user đã đăng nhập ở session đích. Actions `50552793634` dừng trước `RunEx` vì `-AllowDemandStart` không tồn tại trong cmdlet ScheduledTasks; mặc định đã demand-start.
+- Actions `50553277024` chứng minh RunEx thực sự khởi động `winmng.exe` dưới user đích: PID 7128 ở session 2, SID khớp WTS user và authenticated `TASK_SCHEDULER_HEALTH=204`; cleanup stop task/process đạt. Tuy nhiên manager production `ensure_agent` trong cùng lượt vẫn exit 1 / lỗi 5. CI xanh nhầm vì điều kiện cũ chỉ tìm chuỗi chung `HEALTH=204` nên task probe được tính thay production. Đã siết workflow yêu cầu `ensure_agent` thành công và đúng dòng health của production; không coi run này là production pass.
+- Task Scheduler là broker khả thi nhất, nên đã tích hợp vào production:
+  `src/session_launch.rs` thêm broker COM qua `IDispatch` (không thêm crate;
+  `ITaskService`/`ITaskFolder`/`IRegisteredTask` khai báo vtable cục bộ) đăng ký
+  task `WinMNG-SessionAgent-<sid>` bằng XML `InteractiveToken`, gọi `RunEx` với
+  `TASK_RUN_USE_SESSION_ID`, và `ensure_agent` chỉ chuyển sang broker này khi
+  `CreateProcessAsUserW` trực tiếp thất bại. Task được `Stop`+`DeleteTask` khi
+  đổi token hoặc lúc shutdown.
+- Agent do task chạy không phải con của manager trong cây process (parent là
+  Task Scheduler service), nên thêm `--agent-parent-pid`: agent tự thoát khi
+  manager biến mất (`process_is_running`), tránh để lại process mồ côi.
+- Local: fmt, Linux/Windows GNU Clippy `-D warnings`, `cargo test --locked`
+  (189 đạt, gồm unit test XML task), Node 285 đạt/2 skip. Chưa có runtime
+  Windows cho nhánh Task Scheduler; cần Actions để xác nhận smoke production.
 
 ## Khắc phục tạo agent xuyên session trong job Windows — 2026-12-19
 
@@ -1984,3 +2003,39 @@ kết quả kiểm chứng bản nhúng và workflow đa nền tảng bên dư�
   VirGL hoặc guest audio; không coi guest emulation là native runtime.
   Không phát hiện blocker còn lại trong phạm vi review; ghi DONE trong
   STATUS dưới 100 dòng và chỉ bỏ đúng dòng dash đầu UTODO, giữ phần còn lại.
+
+## 2026-12-20 – Relay UI tiếng Anh theo theme WinMNG, admin page và dọn máy offline
+
+- `src/ui/relay_home.html`, `src/ui/relay_settings.html`, `src/ui/relay_admin.html`
+  (mới) viết lại hoàn toàn bằng tiếng Anh trên theme riêng của WinMNG
+  (`static/style.css` + `static/settings.js`), bỏ Tabler. Trang chủ tự làm mới
+  mỗi 12 giây (`PAGE_REFRESH_MS`) và kiểm tra từng máy cách nhau 300 ms
+  (`PAGE_STAGGER_MS`) để tránh dồn tải relay.
+- `/settings` là trang cấu hình cho người dùng (ngôn ngữ, giao diện sáng/tối),
+  cuối trang có nút vào `/admin`. `/admin` yêu cầu mật khẩu quản trị, cho xem
+  danh sách máy, xoá máy offline và đổi HTTP / HTTPS.
+- `src/relay.rs`: thêm `/api/stats` (tổng/online/offline, uptime, chu kỳ làm
+  mới, độ trễ so le, thời hạn giữ 20 ngày); thêm `DELETE /api/clients/{id}`
+  (chỉ admin, từ chối máy đang online); `/api/clients` trả thêm
+  `first_seen`, cho tra cứu theo ID chính xác. Máy offline quá 20 ngày bị xoá
+  khỏi state khi lưu/đọc. Đăng ký máy mới được so le 300 ms, tối đa 10 phút.
+- `src/features/settings/settings.html`: bỏ mục HTTP / HTTPS của máy (đã
+  chuyển sang trang admin relay), thêm thẻ "Relay administration" trỏ `/admin`.
+  `static/settings.js`: dùng chung lựa chọn ngôn ngữ cho relay và manager, thêm
+  helper `registration(delay)` có giới hạn.
+- `src/assets.rs` nhúng thêm `RELAY_ADMIN`.
+- Kiểm chứng: `cargo fmt --check`, Clippy `-D warnings`, 189 test Rust và 285
+  test Node (2 skip) đạt; `relay_smoke` đạt (stats, admin list/delete, từ chối
+  xoá máy online); `browser_smoke` đạt; `relay_browser_smoke` cập nhật bước
+  Settings. Chạy thử binary debug tại http://127.0.0.1:8799 với root tạm
+  `/tmp/opencode/relay-v2`, chụp ảnh Chrome xác nhận Home/Settings/Admin,
+  giao diện tối và mobile không lỗi JS.
+- Sửa responsive relay (theo phản hồi người dùng): topbar `.navbar.relay-navbar`
+  kéo dài toàn chiều ngang (bỏ giới hạn 900px và bo góc của theme chung).
+  `.relay-main` dùng `box-sizing: border-box; width: 100%; max-width: …` thay
+  cho `width: min(…,100%)` nên không còn tràn ngang do padding. Mobile: ô tìm
+  kiếm và nút Search chiếm hết chiều rộng, nút "Vào máy" thêm `box-sizing`
+  để không tràn khỏi card, input dùng `font-size: 16px` để tránh bị
+  Safari/iOS tự zoom khi focus, nav cho phép xuống dòng. Đo bằng Chrome
+  headless cỡ 390×844: `scrollWidth` bằng `clientWidth` (390) ở cả Home,
+  Settings và Admin, không còn phần tử tràn.

@@ -334,6 +334,7 @@ struct Options {
     agent_session: Option<u32>,
     agent_token: Option<String>,
     agent_port: Option<u16>,
+    agent_parent_pid: Option<u32>,
     smoke_session_agent: Option<u32>,
     smoke_report: Option<PathBuf>,
     state_file: Option<PathBuf>,
@@ -440,6 +441,14 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
                         .map_err(|_| "Invalid agent port")?,
                 )
             }
+            "--agent-parent-pid" => {
+                opts.agent_parent_pid = Some(
+                    args.next()
+                        .ok_or("Agent parent PID required")?
+                        .parse()
+                        .map_err(|_| "Invalid agent parent PID")?,
+                )
+            }
             "--smoke-session-agent" => {
                 opts.smoke_session_agent = Some(
                     args.next()
@@ -467,6 +476,7 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
             || opts.agent_session.is_some()
             || opts.agent_token.is_some()
             || opts.agent_port.is_some()
+            || opts.agent_parent_pid.is_some()
         {
             return Err("--windows-service cannot be combined with admin, relay, credentials, ID reset or session-agent commands".into());
         }
@@ -557,6 +567,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             id,
             opts.agent_token.ok_or("Agent token required")?,
             opts.agent_port.ok_or("Agent port required")?,
+            opts.agent_parent_pid,
         )
         .await;
         #[cfg(not(winmng_feature = "monitor"))]
@@ -906,10 +917,13 @@ mod cli_tests {
             "abcdef0123456789abcdef0123456789",
             "--agent-port",
             "19001",
+            "--agent-parent-pid",
+            "4242",
         ])
         .unwrap();
         assert_eq!(opts.agent_session, Some(7));
         assert_eq!(opts.agent_port, Some(19001));
+        assert_eq!(opts.agent_parent_pid, Some(4242));
     }
 
     #[cfg(windows)]
@@ -924,6 +938,7 @@ mod cli_tests {
             vec!["--agent-session", "1"],
             vec!["--agent-token", "unused"],
             vec!["--agent-port", "19001"],
+            vec!["--agent-parent-pid", "4242"],
         ] {
             let mut args = vec!["--windows-service", "--root", r"C:\ProgramData\WinMNG"];
             args.extend(extra);

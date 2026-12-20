@@ -31,7 +31,7 @@ try {
     $port = [uint16]$listener.LocalEndpoint.Port
     $listener.Stop()
     $token = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
-    $arguments = "--agent-session $TargetSession --agent-token $token --agent-port $port"
+    $arguments = "--agent-session $TargetSession --agent-token $token --agent-port $port --agent-parent-pid $PID"
 
     $action = New-ScheduledTaskAction -Execute $BinaryPath `
         -Argument $arguments `
@@ -51,7 +51,8 @@ try {
     $registeredTask = $folder.GetTask("\$taskName")
     $runningTask = $registeredTask.RunEx($null, 4, [int]$TargetSession, $null)
     if (-not $runningTask) { throw 'IRegisteredTask::RunEx returned no running task.' }
-    $report.Add("RunEx submitted for target session $TargetSession, port $port")
+    $enginePid = [int]$runningTask.EnginePID
+    $report.Add("RunEx submitted for target session $TargetSession, port $port, engine_pid=$enginePid")
 
     $httpClient = [Net.Http.HttpClient]::new()
     $deadline = (Get-Date).AddSeconds(15)
@@ -62,6 +63,7 @@ try {
             Select-Object -First 1
         if ($process) {
             $processId = [int]$process.ProcessId
+            $report.Add("RunEx engine PID matches child: $($enginePid -eq $processId)")
             $ownerResult = Invoke-CimMethod -InputObject $process -MethodName GetOwnerSid
             $ownerSid = [string]$ownerResult.Sid
             $childSession = [int]$process.SessionId
@@ -123,9 +125,21 @@ try {
             Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
             Start-Sleep -Milliseconds 100
         } while ((Get-Date) -lt $stopDeadline)
+        if (Get-Process -Id $processId -ErrorAction SilentlyContinue) {
+            $report.Add("RunEx cleanup failed: child pid=$processId is still running")
+            $exitCode = 1
+        } else {
+            $report.Add("RunEx child pid=$processId stopped")
+        }
     }
     if ($taskRegistered) {
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+        if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+            $report.Add("RunEx cleanup failed: task $taskName remains registered")
+            $exitCode = 1
+        } else {
+            $report.Add("RunEx task $taskName unregistered")
+        }
     }
     $report | Set-Content -LiteralPath $ResultPath -Encoding utf8
 }
