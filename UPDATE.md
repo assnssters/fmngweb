@@ -110,6 +110,11 @@
   release (Drop của struct chạy trước Drop của field), và `S_FALSE` (COM đã
   được caller khởi tạo) vẫn bị coi là cần `CoUninitialize`. Đã tách
   `ComApartment` khai báo sau `folder` và chỉ dọn khi `hr == S_OK`.
+- Run `50572366075` (commit `7bb0dc1`) xanh: production `ensure_agent` dùng
+  Task Scheduler đạt (`Session agent launch: Task Scheduler task
+  WinMNG-SessionAgent-2`, `HEALTH=204 Session-agent smoke passed: target
+  session 2`, manager exit code 0) trên Windows x64. Sau đó đã bỏ stage log
+  chẩn đoán.
 - Local: fmt, Linux/Windows GNU Clippy `-D warnings`, `cargo test --locked`
   (189 đạt, gồm unit test XML task), Node 285 đạt/2 skip. Chưa có runtime
   Windows cho nhánh Task Scheduler; cần Actions để xác nhận smoke production.
