@@ -1,5 +1,13 @@
 # Nhật ký cập nhật
 
+## Lỗi kết nối server cũng ghi vào winmng.log — 2026-12-20
+
+- `src/transport.rs`: lỗi accept và lỗi bắt tay TLS của kết nối vào server
+  giờ đi qua `logging::error` (in terminal + ghi `ERROR:` vào
+  `<data dir>/winmng.log`) thay vì chỉ `eprintln!`; trước đây lỗi TLS bị bỏ qua
+  hoàn toàn. Log vẫn bị xoá khi server thoát sạch (`logging::clear`), nên chỉ
+  còn lại khi tiến trình dừng đột ngột hoặc đang chạy.
+
 ## Sửa theo review multi-relay — 2026-12-20
 
 - `normalize_relay`: chuẩn hoá host về chữ thường và bỏ cổng mặc định (80/443),

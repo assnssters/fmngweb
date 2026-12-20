@@ -139,7 +139,7 @@ where
                     // A transient accept error (EMFILE, ECONNABORTED, ...) must
                     // not take the whole server down; back off and retry.
                     Err(error) => {
-                        eprintln!("[Server] accept failed: {error}");
+                        crate::logging::error(format!("[Server] accept failed: {error}"));
                         tokio::time::sleep(Duration::from_millis(100)).await;
                         continue;
                     }
@@ -152,8 +152,11 @@ where
                 connections.spawn(async move {
                     let _permit = permit;
                     if let Some(acceptor) = acceptor {
-                        if let Ok(Ok(socket)) = tokio::time::timeout(Duration::from_secs(8), acceptor.accept(socket)).await {
-                            connection(socket, app, stopped).await;
+                        match tokio::time::timeout(Duration::from_secs(8), acceptor.accept(socket)).await {
+                            Ok(Ok(socket)) => connection(socket, app, stopped).await,
+                            // A failed TLS handshake is per-connection, not fatal.
+                            Ok(Err(error)) => crate::logging::error(format!("[Server] TLS handshake failed: {error}")),
+                            Err(_) => crate::logging::error("[Server] TLS handshake timed out"),
                         }
                     } else {
                         connection(socket, app, stopped).await;
