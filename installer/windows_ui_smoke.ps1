@@ -21,6 +21,7 @@ public static class WinMNGInstallerUI {
     [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int maximum);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, UIntPtr word, IntPtr value);
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, StringBuilder text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, string text, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, UIntPtr word, IntPtr value, uint flags, uint timeout, out UIntPtr result);
@@ -50,6 +51,7 @@ public static class WinMNGInstallerUI {
         return name.ToString();
     }
     public static bool Visible(IntPtr window) { return IsWindowVisible(window); }
+    public static int Id(IntPtr window) { return GetDlgCtrlID(window); }
     public static void Focus(IntPtr window) {
         // WM_NEXTDLGCTL runs SetFocus on the installer UI thread. Moving from
         // PathEdit to its button also delivers the real focus-change notification.
@@ -180,13 +182,26 @@ try {
                 while ([WinMNGInstallerUI]::Visible($browseOk) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 50 }
                 if ([WinMNGInstallerUI]::Visible($browseOk)) { throw "$Label did not accept the selected folder." }
             } else {
-                $pathEdits = @(foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
+                # Several Edit controls are now on the dialog (path, masked
+                # password, relay). The path edit is identified by its text,
+                # and a mismatch reports every edit so the log is actionable.
+                $edits = @(foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
                     foreach ($control in [WinMNGInstallerUI]::Children($window)) {
-                        if ([WinMNGInstallerUI]::Visible($control) -and [WinMNGInstallerUI]::ClassName($control) -eq 'Edit' -and [WinMNGInstallerUI]::RawText($control).TrimEnd('\') -ieq $installFolder.TrimEnd('\')) { $control }
+                        if ([WinMNGInstallerUI]::ClassName($control) -eq 'Edit') {
+                            [pscustomobject]@{ Control = $control; Id = [WinMNGInstallerUI]::Id($control); Visible = [WinMNGInstallerUI]::Visible($control); Text = [WinMNGInstallerUI]::RawText($control) }
+                        }
                     }
                 })
-                if ($pathEdits.Count -ne 1) { throw "$Label did not show exactly one installation path edit." }
-                [WinMNGInstallerUI]::SetText($pathEdits[0], $SelectedFolder)
+                $pathEdits = @($edits | Where-Object { $_.Visible -and $_.Text.TrimEnd('\') -ieq $installFolder.TrimEnd('\') })
+                if ($pathEdits.Count -ne 1) {
+                    # The path is a PathEdit (MSI class Edit, id from INSTALLFOLDER's
+                    # numeric control id); the password and relay fields are
+                    # plain Edits that start empty. Match on the text only and
+                    # report the other edits so the log is actionable.
+                    $masked = @($edits | Where-Object { $_.Id -eq 0 -or -not $_.Visible }).Count
+                    throw "$Label did not show exactly one installation path edit for '$installFolder'. Found $($pathEdits.Count) matching and $($edits.Count) edits total ($masked hidden/unnamed)."
+                }
+                [WinMNGInstallerUI]::SetText($pathEdits[0].Control, $SelectedFolder)
             }
             [WinMNGInstallerUI]::Focus($controls['Install'])
             $expectedInstallFolder = $SelectedFolder
