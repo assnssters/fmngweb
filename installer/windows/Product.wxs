@@ -51,12 +51,15 @@
     <SetProperty Id="INSTALLSERVICE" Action="RestoreServiceChoice" Value="[PREVIOUSSERVICE]" After="DefaultDataDirectory" Sequence="first" Condition="NOT INSTALLSERVICE AND PREVIOUSSERVICE" />
     <SetProperty Id="INSTALLSERVICE" Action="DefaultServiceChoice" Value="1" After="RestoreServiceChoice" Sequence="first" Condition="NOT INSTALLSERVICE" />
     <SetProperty Id="ADDTOPATH" Action="RestorePathChoice" Value="[PREVIOUSPATH]" After="DefaultServiceChoice" Sequence="first" Condition="NOT ADDTOPATH AND PREVIOUSPATH" />
-    <SetProperty Id="ADDTOPATH" Action="DefaultPathChoice" Value="1" After="RestorePathChoice" Sequence="first" Condition="NOT ADDTOPATH" />
+    <!-- The saved value is 0 or 1, and "0" is still a defined MSI property, so
+         an explicit PREVIOUSPATH=0 must not fall through to the default 1. -->
+    <SetProperty Id="ADDTOPATH" Action="DefaultPathChoice" Value="1" After="RestorePathChoice" Sequence="first" Condition="NOT ADDTOPATH AND NOT PREVIOUSPATH" />
+    <SetProperty Id="ADDTOPATH" Action="DefaultPathChoiceZero" Value="0" After="DefaultPathChoice" Sequence="first" Condition="NOT ADDTOPATH AND PREVIOUSPATH" />
     <!-- Relay choice is restored like the PATH/service choices. RelayMode feeds
          the install dialog radio group; RelayUrl feeds the relay edit box
          (UI.wxs restores it in the UI sequence). Sequence 'both' so a quiet or
          maintenance install has the values for persistence and uninstall. -->
-    <SetProperty Id="RelayMode" Action="RestoreRelayMode" Value="[PREVIOUSRELAYMODE]" After="DefaultPathChoice" Sequence="both" Condition="NOT RelayMode AND PREVIOUSRELAYMODE" />
+    <SetProperty Id="RelayMode" Action="RestoreRelayMode" Value="[PREVIOUSRELAYMODE]" After="DefaultPathChoiceZero" Sequence="both" Condition="NOT RelayMode AND PREVIOUSRELAYMODE" />
     <SetProperty Id="RelayUrl" Action="RestoreRelayUrl" Value="[PREVIOUSRELAYURL]" After="RestoreRelayMode" Sequence="both" Condition="NOT RelayUrl AND PREVIOUSRELAYURL" />
     <SetProperty Id="RelayMode" Action="DefaultRelayMode" Value="none" After="RestoreRelayUrl" Sequence="both" Condition="NOT RelayMode" />
     <!-- Uninstall: remove the relay the installer added, using the persisted URL.
@@ -96,11 +99,11 @@
     <CustomAction Id="SetRemoveRelayData" Property="RemoveRelay" Value="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --remove-relay &quot;[WINMNG_RELAY]&quot;" Execute="immediate" />
     <CustomAction Id="SetRemoveRelayOnUninstallData" Property="RemoveRelayOnUninstall" Value="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --remove-relay &quot;[REMOVEWINMNGRELAY]&quot;" Execute="immediate" />
     <InstallUISequence>
-      <Custom Action="RejectMaintenanceChoiceChange" After="DefaultPathChoice" Condition="Installed AND NOT (REMOVE ~= &quot;ALL&quot;) AND (ADDTOPATH &lt;&gt; PREVIOUSPATH OR INSTALLSERVICE &lt;&gt; PREVIOUSSERVICE)" />
+      <Custom Action="RejectMaintenanceChoiceChange" After="DefaultPathChoiceZero" Condition="Installed AND NOT (REMOVE ~= &quot;ALL&quot;) AND (ADDTOPATH &lt;&gt; PREVIOUSPATH OR INSTALLSERVICE &lt;&gt; PREVIOUSSERVICE)" />
       <Custom Action="RejectShortPassword" After="RejectMaintenanceChoiceChange" Condition="WINMNG_PASSWORD AND WINMNG_PASSWORD &lt; &quot;7 chars~&quot;" />
     </InstallUISequence>
     <InstallExecuteSequence>
-      <Custom Action="RejectMaintenanceChoiceChange" After="DefaultPathChoice" Condition="Installed AND NOT (REMOVE ~= &quot;ALL&quot;) AND (ADDTOPATH &lt;&gt; PREVIOUSPATH OR INSTALLSERVICE &lt;&gt; PREVIOUSSERVICE)" />
+      <Custom Action="RejectMaintenanceChoiceChange" After="DefaultPathChoiceZero" Condition="Installed AND NOT (REMOVE ~= &quot;ALL&quot;) AND (ADDTOPATH &lt;&gt; PREVIOUSPATH OR INSTALLSERVICE &lt;&gt; PREVIOUSSERVICE)" />
       <Custom Action="RejectShortPassword" After="RejectMaintenanceChoiceChange" Condition="WINMNG_PASSWORD AND WINMNG_PASSWORD &lt; &quot;7 chars~&quot;" />
       <Custom Action="SetSetPasswordData" After="InstallFiles" Condition="WINMNG_PASSWORD AND (NOT Installed OR REINSTALL)" />
       <Custom Action="SetPassword" After="SetSetPasswordData" Condition="WINMNG_PASSWORD AND (NOT Installed OR REINSTALL)" />

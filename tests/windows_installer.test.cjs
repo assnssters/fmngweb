@@ -121,13 +121,13 @@ test('maintenance rejects changed choices in UI and quiet execution before compo
   assert.equal(guards[0].DllEntry, undefined);
   for (const sequence of [list(authored.UI), list(authored.Execute)]) {
     assert.equal(sequence.length, 1);
-    assert.equal(sequence[0].After, 'DefaultPathChoice');
+    assert.equal(sequence[0].After, 'DefaultPathChoiceZero');
     assert.equal(sequence[0].Condition, 'Installed AND NOT (REMOVE ~= "ALL") AND (ADDTOPATH <> PREVIOUSPATH OR INSTALLSERVICE <> PREVIOUSSERVICE)');
   }
   // Following only before-costing anchors ensures saved/default values exist
   // when both UI and quiet repair evaluate the guard.
   const actions = new Map(authored.Defaults.map(action => [action.Action || 'Set' + action.Id, action]));
-  let action = 'DefaultPathChoice';
+  let action = 'DefaultPathChoiceZero';
   const visited = new Set();
   while (action !== 'AppSearch') {
     assert.ok(!visited.has(action), 'property initialization has no cycle');
@@ -137,6 +137,10 @@ test('maintenance rejects changed choices in UI and quiet execution before compo
     assert.equal(initializer.Sequence, 'first');
     action = initializer.After;
   }
+  // A saved 0 must be restored, not replaced by the default 1.
+  const zero = actions.get('DefaultPathChoiceZero');
+  assert.equal(zero.Value, '0');
+  assert.equal(zero.Condition, 'NOT ADDTOPATH AND PREVIOUSPATH');
   assert.doesNotMatch(read('Product.wxs'), /Transitive="yes"/);
 });
 
