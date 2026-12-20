@@ -1154,7 +1154,9 @@ impl ComPtr {
     /// them reversed.
     fn call(&self, name: &str, args: &[VariantArg]) -> Result<VariantArg, String> {
         let id = self.disp_id(name)?;
-        let mut values: Vec<VARIANT> = args.iter().map(VariantArg::to_variant).collect();
+        // IDispatch receives arguments in reverse declaration order:
+        // rgvarg[0] is the last parameter.
+        let mut values: Vec<VARIANT> = args.iter().rev().map(VariantArg::to_variant).collect();
         let mut params = DISPPARAMS {
             rgvarg: values.as_mut_ptr(),
             rgdispidNamedArgs: null_mut(),

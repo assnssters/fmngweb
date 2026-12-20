@@ -100,6 +100,10 @@
   manager crash `0xC0000005` sau `RunEx`: `IRunningTask` bị Release hai lần
   (thủ công rồi bởi Drop của `ComPtr` tạm). Đã bỏ Release thủ công, để đúng
   một lần Drop sở hữu.
+- Run `50571358634` (commit `66f9030`) cho thấy COM kết nối được (`Connect`,
+  `GetFolder` đạt) và crash nằm trong `RegisterTask`. Nguyên nhân: `IDispatch`
+  nhận tham số theo thứ tự đảo ngược khai báo, nhưng `call` truyền xuôi, nên
+  server đọc `BSTR` path từ slot `VT_EMPTY`. Đã đảo `rgvarg` và giữ stage log.
 - Local: fmt, Linux/Windows GNU Clippy `-D warnings`, `cargo test --locked`
   (189 đạt, gồm unit test XML task), Node 285 đạt/2 skip. Chưa có runtime
   Windows cho nhánh Task Scheduler; cần Actions để xác nhận smoke production.
