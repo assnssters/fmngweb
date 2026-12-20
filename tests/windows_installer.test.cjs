@@ -307,7 +307,11 @@ test('MSI builder is pinned, checks PE architecture and publishes only MSI', () 
   assert.match(read('package.ps1'), /version\\s\*/);
   assert.match(read('install-service.ps1'), /\$serviceBinaryPath = .*--windows-service/);
   for (const name of ['build.ps1', 'package.ps1', 'README.md', 'Product.wxs', 'UI.wxs']) {
-    assert.doesNotMatch(read(name), /[\x00-\x08\x0b-\x1f\x7f-\x9f]/, name + ' contains corrupted control characters');
+    // A Windows checkout may use CRLF line endings; only other control
+    // characters indicate an encoding-corrupted blob.
+    const text = read(name).replace(/\r\n/g, '\n');
+    assert.doesNotMatch(text, /[\x00-\x08\x0b-\x1f\x7f-\x9f]/, name + ' contains corrupted control characters');
+    assert.doesNotMatch(text.replace(/\n/g, ''), /\r/, name + ' contains stray carriage returns');
   }
 });
 
