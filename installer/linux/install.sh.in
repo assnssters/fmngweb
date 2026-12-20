@@ -535,14 +535,22 @@ apply_password() {
     [ -n "$data_dir" ] || fail 'HOME is unset; pass --data-dir to save a password.'
     mkdir -p -- "$data_dir" || fail "Cannot create the data directory: $data_dir"
     if HOME="$probe_home" "$destination" --help 2>/dev/null | grep -qF -- '--reg-pass-once-file'; then
+        # Prefer a private file so the password never shows in the process
+        # list. --reg-pass-once-file keeps the file (unlike its name suggests),
+        # so it is removed here, and it rejects fewer than 8 characters while
+        # --setpass accepts 3: fall back so a 3-7 character password still works.
         pass_file=$temporary/pass.txt
         ( umask 077; printf '%s' "$1" > "$pass_file" ) || fail 'Cannot write the temporary password file.'
-        if "$destination" --root "$data_dir" --reg-pass-once-file "$pass_file"; then
+        saved=0
+        if "$destination" --root "$data_dir" --reg-pass-once-file "$pass_file" >/dev/null 2>&1; then saved=1; fi
+        rm -f -- "$pass_file"
+        if [ "$saved" -eq 1 ]; then
+            printf 'Admin password saved in %s.\n' "$data_dir"
+        elif "$destination" --root "$data_dir" --setpass "$1"; then
             printf 'Admin password saved in %s.\n' "$data_dir"
         else
             warn 'Could not save the admin password.'
         fi
-        rm -f -- "$pass_file"
     else
         warn 'This build lacks --reg-pass-once-file; --setpass exposes the password in the process list briefly.'
         if "$destination" --root "$data_dir" --setpass "$1"; then
