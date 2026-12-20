@@ -1531,6 +1531,21 @@ pub fn launch_via_task_scheduler(
     }
 }
 
+/// Whether a task registered by `launch_via_task_scheduler` still runs.
+///
+/// `IRegisteredTask::State` reports TASK_STATE_RUNNING (4) while the agent
+/// started by `RunEx` lives. Any failure to query it is treated as "not
+/// running", so a crashed agent is relaunched instead of reused forever.
+pub fn task_scheduler_agent_running(task_name: &str) -> bool {
+    let Ok(scheduler) = TaskScheduler::connect() else {
+        return false;
+    };
+    let Ok(task) = scheduler.task(task_name) else {
+        return false;
+    };
+    matches!(task.call("GetState", &[]), Ok(VariantArg::I32(4)))
+}
+
 /// Stop and delete a task registered by `launch_via_task_scheduler`.
 pub fn stop_task_scheduler_agent(task_name: &str) -> Result<(), String> {
     let scheduler = TaskScheduler::connect()?;

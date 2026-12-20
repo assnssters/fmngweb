@@ -1125,10 +1125,9 @@ mod native {
         }
         if let Some(agent) = owned.get(&sid) {
             let alive = match (agent.task.as_deref(), agent.process) {
-                // A Task Scheduler agent has no process handle here; the
-                // registered task is its lifetime owner and the token check
-                // below decides whether it can be reused.
-                (Some(_), _) => true,
+                // A Task Scheduler agent has no process handle here, so ask
+                // the registered task whether the RunEx instance still runs.
+                (Some(task), _) => super::session_launch::task_scheduler_agent_running(task),
                 (None, process) => unsafe {
                     let mut code = 0;
                     GetExitCodeProcess(process as Handle, &mut code) != 0 && code == 259

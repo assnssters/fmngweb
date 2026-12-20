@@ -115,6 +115,10 @@
   WinMNG-SessionAgent-2`, `HEALTH=204 Session-agent smoke passed: target
   session 2`, manager exit code 0) trên Windows x64. Sau đó đã bỏ stage log
   chẩn đoán.
+- Run `50572797380` (`d4801ed`) xanh ở cả 5 job. Đóng nốt lỗ hổng vòng đời:
+  `ensure_agent` không còn coi agent do task là sống mãi; `GetState` qua COM
+  (`task_scheduler_agent_running`) kiểm TASK_STATE_RUNNING để phát hiện agent
+  đã chết và khởi chạy lại thay vì tái dùng task cũ.
 - Local: fmt, Linux/Windows GNU Clippy `-D warnings`, `cargo test --locked`
   (189 đạt, gồm unit test XML task), Node 285 đạt/2 skip. Chưa có runtime
   Windows cho nhánh Task Scheduler; cần Actions để xác nhận smoke production.
