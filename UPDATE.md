@@ -104,6 +104,12 @@
   `GetFolder` đạt) và crash nằm trong `RegisterTask`. Nguyên nhân: `IDispatch`
   nhận tham số theo thứ tự đảo ngược khai báo, nhưng `call` truyền xuôi, nên
   server đọc `BSTR` path từ slot `VT_EMPTY`. Đã đảo `rgvarg` và giữ stage log.
+- Run `50571869221` (commit `4cf3a49`) đăng ký task và `RunEx` thành công;
+  crash xảy ra sau khi release `IRunningTask`, khi dọn COM. Hai lỗi: `Drop`
+  của `TaskScheduler` gọi `CoUninitialize` trước khi field `folder` được
+  release (Drop của struct chạy trước Drop của field), và `S_FALSE` (COM đã
+  được caller khởi tạo) vẫn bị coi là cần `CoUninitialize`. Đã tách
+  `ComApartment` khai báo sau `folder` và chỉ dọn khi `hr == S_OK`.
 - Local: fmt, Linux/Windows GNU Clippy `-D warnings`, `cargo test --locked`
   (189 đạt, gồm unit test XML task), Node 285 đạt/2 skip. Chưa có runtime
   Windows cho nhánh Task Scheduler; cần Actions để xác nhận smoke production.

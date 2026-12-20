@@ -1292,8 +1292,22 @@ fn xml_escape(value: &str) -> String {
 
 /// COM apartment and the connected Task Scheduler root folder.
 struct TaskScheduler {
+    // Declared first so Rust drops it (releases ITaskFolder) before
+    // `_apartment` runs CoUninitialize in its Drop. The field is held only
+    // for that side effect, hence the underscore name.
     folder: ComPtr,
-    uninitialize: bool,
+    _apartment: ComApartment,
+}
+
+/// Owned COM apartment token; releases COM after all interface pointers.
+struct ComApartment(bool);
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() };
+        }
+    }
 }
 
 impl TaskScheduler {
@@ -1307,7 +1321,9 @@ impl TaskScheduler {
         if hr < 0 && hr != RPC_E_CHANGED_MODE {
             return Err(format!("CoInitializeEx failed: {hr:#010x}"));
         }
-        let uninitialize = hr >= 0;
+        // S_FALSE means COM was already initialized by the caller; only
+        // balance the apartment when this call created it.
+        let uninitialize = hr == 0;
         let result = (|| {
             let mut service: *mut c_void = null_mut();
             stage("CoCreateInstance(TaskScheduler)");
@@ -1346,7 +1362,7 @@ impl TaskScheduler {
             stage("Task Scheduler connected");
             Ok(Self {
                 folder,
-                uninitialize,
+                _apartment: ComApartment(uninitialize),
             })
         })();
         if result.is_err() && uninitialize {
@@ -1391,14 +1407,6 @@ impl TaskScheduler {
         match result {
             VariantArg::Dispatch(pointer) => Ok(ComPtr(pointer)),
             _ => Err("ITaskFolder::RegisterTask returned no task".into()),
-        }
-    }
-}
-
-impl Drop for TaskScheduler {
-    fn drop(&mut self) {
-        if self.uninitialize {
-            unsafe { CoUninitialize() };
         }
     }
 }
