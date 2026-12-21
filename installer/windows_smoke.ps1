@@ -78,7 +78,10 @@ function Assert-Preserved([string]$Folder = $data) {
     foreach ($name in @('host', 'port', 'terminal_home')) {
         if ([string]$document.$name -cne [string]$expected.$name) { throw "Changed user setting '$name' in config: $Folder" }
     }
-    if (@($document.relay.servers).Count -ne 0) { throw "Relay left in config after uninstall: $Folder" }
+    # StrictMode errors on a missing property; a relay-free config has no
+    # "relay" section at all.
+    $relay = $document.PSObject.Properties['relay']
+    if ($relay -and @($relay.Value.servers).Count -ne 0) { throw "Relay left in config after uninstall: $Folder" }
     if ([IO.File]::ReadAllText((Join-Path $Folder 'keep.txt')) -cne $sentinel) { throw "MSI changed existing user data: $Folder" }
 }
 function Assert-Private([string]$Folder) {
@@ -167,7 +170,9 @@ function Get-RelayServers {
     # Compare the relay list itself: config.json also stores the manager host
     # (127.0.0.1 here), so a raw text match is always true and proves nothing.
     $document = Get-Content -LiteralPath (Join-Path $data 'config.json') -Raw | ConvertFrom-Json
-    return @($document.relay.servers)
+    $relay = $document.PSObject.Properties['relay']
+    if (-not $relay) { return @() }
+    return @($relay.Value.servers)
 }
 function Assert-RelayAdded([string]$Folder, [string]$Relay) {
     if (-not (Test-Path -LiteralPath (Join-Path $data 'config.json'))) { throw 'Relay install did not keep the data configuration.' }
