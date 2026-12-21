@@ -308,6 +308,7 @@ fn router(s: AppState) -> Router {
     Router::new()
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/logout", get(auth::logout))
+        .route("/health", get(|| async { StatusCode::OK }))
         .route("/static/{*path}", get(static_file))
         .merge(builtins::router())
         .fallback(not_found)
