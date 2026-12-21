@@ -155,19 +155,25 @@ function Assert-ServiceRunning {
     $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
     Wait-Http
 }
+function Get-RelayServers {
+    # Compare the relay list itself: config.json also stores the manager host
+    # (127.0.0.1 here), so a raw text match is always true and proves nothing.
+    $document = Get-Content -LiteralPath (Join-Path $data 'config.json') -Raw | ConvertFrom-Json
+    return @($document.relay.servers)
+}
 function Assert-RelayAdded([string]$Folder, [string]$Relay) {
     if (-not (Test-Path -LiteralPath (Join-Path $data 'config.json'))) { throw 'Relay install did not keep the data configuration.' }
-    $config = Get-Content -LiteralPath (Join-Path $data 'config.json') -Raw
-    if ($config -notmatch [regex]::Escape($Relay.Split(':')[0])) { throw "Relay was not persisted: $Relay" }
+    $servers = Get-RelayServers
+    if (-not ($servers | Where-Object { $_ -match [regex]::Escape($Relay) })) { throw "Relay was not persisted: $Relay (have: $($servers -join ', '))" }
     $keys = @('HKLM:\Software\WinMNG\x64', 'HKLM:\Software\WinMNG\arm64') | Where-Object { Test-Path -LiteralPath $_ }
     $choices = Get-ItemProperty -LiteralPath @($keys)[0]
-    if ($choices.RelayMode -ne 'add' -or $choices.RelayUrl -notmatch [regex]::Escape($Relay.Split(':')[0])) { throw 'Relay choice was not persisted for uninstall.' }
+    if ($choices.RelayMode -ne 'add' -or $choices.RelayUrl -notmatch [regex]::Escape($Relay)) { throw "Relay choice was not persisted for uninstall: mode=$($choices.RelayMode) url=$($choices.RelayUrl)" }
     # The service must still be running after an update/repair replaced files.
     Assert-ServiceRunning
 }
 function Assert-RelayRemoved([string]$Relay) {
-    $config = Get-Content -LiteralPath (Join-Path $data 'config.json') -Raw
-    if ($config -match [regex]::Escape($Relay.Split(':')[0])) { throw "Uninstall left the installer-added relay: $Relay" }
+    $servers = Get-RelayServers
+    if ($servers | Where-Object { $_ -match [regex]::Escape($Relay) }) { throw "Uninstall left the installer-added relay: $Relay (have: $($servers -join ', '))" }
 }
 function Remove-Installed([string]$Folder, [string]$Label) {
     Invoke-Msi @('/x', ('"' + $activeMsi + '"')) $Label
