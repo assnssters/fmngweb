@@ -29,3 +29,24 @@
 - Relay chuan JSON ws_data, da co WMB1 binary frame de giam lag
 - sysinfo 0.37, doc file /etc/os-release, /proc/* de lay thong he thong
 - reqwest với json + blocking features de gui Telegram/Discord
+
+## Trang thai Release v2.0.6 (22/12/2026)
+- Tag v2.0.6 da push len main
+- CI "Build installers": SUCCESS (4 installer tai release v2.0.6)
+  - winmng-2.0.6-linux-x64.sh, winmng-2.0.6-linux-arm64.sh
+  - winmng-2.0.6-windows-x64.msi, winmng-2.0.6-windows-arm64.msi
+- CI "Build static binaries": FAIL (moitruong CI, khong phai code - local build x86_64-musl thanh cong)
+  - Can tao lai CI hoac build static binaries thu cong cho 3 con con lai
+  - Local da build thanh cong: x86_64-unknown-linux-musl/release/winmng
+
+## Da hoan thanh (tong ket)
+- Sua loi JSON proxy_error tra text -> JSON (commit 312982b)
+- Them thong he thong vao /api/resource_manager (commit 8bf4181)
+- Hien thi thong he thong tren taskmgr dashboard (commit 72404f7)
+- Them access_token cho relay proxy/WS (commit f2b3e66, 0e14fea)
+- Giam lag remote desktop: FRAME_STALL_TIMEOUT, FRAME_ACK_WINDOW, RECONNECT_WAIT, buffer (commit 0e14fea)
+- Them Telegram/Discord log sender (commit 5124a2d)
+- Them GET /api/admin/log va Log tab tren admin relay (commit 001a17f, 2864957, ed24aff)
+- Them GET /health endpoint (commit 139aab5)
+- Toi uu terminal flow control (OUTPUT_WINDOW 512KiB, ring 64) (commit 06e5e9c)
+- Toi chuc nang con lai: build static binaries 3 con con lai, release v2.0.6 hoan toan

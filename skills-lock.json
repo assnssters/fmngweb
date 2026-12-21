@@ -1,0 +1,19 @@
+{
+  "skills": {
+    "tabler": {
+      "commit": "8a53ffe4d4b3f7500fff9e5e5923b762bad8e1b6",
+      "computedHash": "89656327debccbe5ef92c756ae112828b6955ae603aa526e81534a3e0606b7ab",
+      "skillPath": "skills/tabler/SKILL.md",
+      "source": "tabler/tabler",
+      "sourceType": "github"
+    },
+    "tabler-upgrade": {
+      "commit": "8a53ffe4d4b3f7500fff9e5e5923b762bad8e1b6",
+      "computedHash": "bb2f9a1f0ef0a475bca51fdd77984322f72820598e59acac5c805a825abfdb97",
+      "skillPath": "skills/tabler-upgrade/SKILL.md",
+      "source": "tabler/tabler",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

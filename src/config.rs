@@ -218,19 +218,31 @@ pub struct NotificationsConfig {
 
 impl NotificationsConfig {
     fn validate(&self) -> io::Result<()> {
-        if self.telegram_bot_token.as_ref().is_some_and(|t| t.len() > 4096) {
+        if self
+            .telegram_bot_token
+            .as_ref()
+            .is_some_and(|t| t.len() > 4096)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "notifications.telegram_bot_token is too long",
             ));
         }
-        if self.telegram_chat_id.as_ref().is_some_and(|t| t.len() > 4096) {
+        if self
+            .telegram_chat_id
+            .as_ref()
+            .is_some_and(|t| t.len() > 4096)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "notifications.telegram_chat_id is too long",
             ));
         }
-        if self.discord_webhook_url.as_ref().is_some_and(|u| u.len() > 4096) {
+        if self
+            .discord_webhook_url
+            .as_ref()
+            .is_some_and(|u| u.len() > 4096)
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "notifications.discord_webhook_url is too long",

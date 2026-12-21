@@ -1833,10 +1833,7 @@ async fn admin_settings(State(state): State<Shared>, headers: HeaderMap, peer: P
 }
 
 /// Trả về nội dung winmng.log (dành cho trang admin xem log).
-async fn admin_log(
-    State(state): State<Shared>,
-    headers: HeaderMap,
-) -> Response {
+async fn admin_log(State(state): State<Shared>, headers: HeaderMap) -> Response {
     if !admin_authorized(&state, &headers) {
         return unauthorized();
     }

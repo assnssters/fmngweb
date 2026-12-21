@@ -24,7 +24,11 @@ pub fn set_notifications(cfg: NotificationsConfig) {
 /// Gửi một dòng log đến Telegram và Discord (không chờ phản hồi, chạy trong
 /// luồng riêng để không làm chậm ghi log chính).
 fn notify(message: &str) {
-    let cfg = match NOTIFICATIONS.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+    let cfg = match NOTIFICATIONS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .as_ref()
+    {
         Some(c) => c.clone(),
         None => return,
     };
