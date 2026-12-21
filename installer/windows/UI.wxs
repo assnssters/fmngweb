@@ -5,13 +5,9 @@
          Keep their presence/absence separate from the persisted 0/1 choices. -->
     <SetProperty Id="WinMNGUIAddToPath" Value="1" After="CostFinalize" Sequence="ui" Condition="ADDTOPATH = &quot;1&quot;" />
     <SetProperty Id="WinMNGUIInstallService" Value="1" After="SetWinMNGUIAddToPath" Sequence="ui" Condition="INSTALLSERVICE = &quot;1&quot;" />
-    <!-- Product.wxs persists and restores the relay choice (RelayUrl and
-         RelayMode registry values). Bring those saved values into the dialog
-         controls, default to add, and publish the edited values back. -->
-    <SetProperty Id="WINMNG_RELAY_MODE" Action="RestoreRelayModeAdd" Value="add" After="SetWinMNGUIInstallService" Sequence="ui" Condition="RelayMode = &quot;add&quot;" />
-    <SetProperty Id="WINMNG_RELAY_MODE" Action="RestoreRelayModeRemove" Value="remove" After="RestoreRelayModeAdd" Sequence="ui" Condition="RelayMode = &quot;remove&quot;" />
-    <SetProperty Id="WINMNG_RELAY_MODE" Action="DefaultWinMNGUIRelayMode" Value="add" After="RestoreRelayModeRemove" Sequence="ui" Condition="NOT WINMNG_RELAY_MODE" />
-    <SetProperty Id="WINMNG_RELAY" Action="RestoreRelayUrlUI" Value="[RelayUrl]" After="DefaultWinMNGUIRelayMode" Sequence="ui" Condition="RelayUrl" />
+    <!-- The relay field only adds a relay. Product.wxs restores the saved URL
+         (RelayUrl) into WINMNG_RELAY in both sequences, so the edit shows it
+         during repair, and persists the URL and mode for the uninstaller. -->
     <UI Id="WinMNGUI">
       <TextStyle Id="WixUI_Font_Normal" FaceName="Segoe UI" Size="9" />
       <TextStyle Id="WixUI_Font_Bigger" FaceName="Segoe UI" Size="12" />
@@ -31,35 +27,45 @@
           <Publish Property="_BrowseProperty" Value="INSTALLFOLDER" Order="1" />
           <Publish Event="SpawnDialog" Value="BrowseDlg" Order="2" />
         </Control>
-        <Control Id="PasswordLabel" Type="Text" X="20" Y="94" Width="330" Height="14" Text="Admin password (optional, at least 8 characters)" />
+        <Control Id="PasswordLabel" Type="Text" X="20" Y="94" Width="330" Height="14" Text="Password" />
         <!-- The masked password field: an Edit control with Password="yes"
              (WiX has no separate PasswordEdit control type). The password is
-             shown only here, never in a text control. -->
+             shown only here, never in a text control. There is no minimum
+             length; empty means "keep the current password". -->
         <Control Id="Password" Type="Edit" X="20" Y="110" Width="330" Height="18" Property="WINMNG_PASSWORD" Password="yes" Sunken="yes" />
-        <Control Id="RelayLabel" Type="Text" X="20" Y="133" Width="330" Height="14" Text="Relay server (optional, e.g. 1.2.3.4:8766)" />
-        <Control Id="Relay" Type="Edit" X="20" Y="149" Width="330" Height="18" Property="WINMNG_RELAY" Sunken="yes" />
-        <Control Id="RelayMode" Type="RadioButtonGroup" X="20" Y="171" Width="330" Height="34" Property="WINMNG_RELAY_MODE">
-          <RadioButtonGroup Property="WINMNG_RELAY_MODE">
-            <RadioButton Value="add" X="0" Y="0" Width="200" Height="15" Text="Add or update relay" />
-            <RadioButton Value="remove" X="0" Y="18" Width="200" Height="15" Text="Remove relay" />
-          </RadioButtonGroup>
-        </Control>
-        <Control Id="PathOption" Type="CheckBox" X="20" Y="210" Width="330" Height="18" Property="WinMNGUIAddToPath" CheckBoxValue="1" Text="Add WinMNG to the system PATH" />
+        <Control Id="ConfirmLabel" Type="Text" X="20" Y="132" Width="330" Height="14" Text="Confirm Password" />
+        <Control Id="ConfirmPassword" Type="Edit" X="20" Y="148" Width="330" Height="18" Property="WINMNG_PASSWORD_CONFIRM" Password="yes" Sunken="yes" />
+        <Control Id="RelayLabel" Type="Text" X="20" Y="170" Width="330" Height="14" Text="Relay server (optional, e.g. 1.2.3.4:8766)" />
+        <Control Id="Relay" Type="Edit" X="20" Y="186" Width="330" Height="18" Property="WINMNG_RELAY" Sunken="yes" />
+        <Control Id="PathOption" Type="CheckBox" X="20" Y="212" Width="330" Height="18" Property="WinMNGUIAddToPath" CheckBoxValue="1" Text="Add WinMNG to the system PATH" />
         <Control Id="ServiceOption" Type="CheckBox" X="20" Y="232" Width="330" Height="18" Property="WinMNGUIInstallService" CheckBoxValue="1" Text="Run automatically as a Windows service" />
         <Control Id="ServiceInfo" Type="Text" X="20" Y="254" Width="330" Height="34" Text="Administrator permission is required. Service data is stored in [DATADIR] and kept after uninstall." />
-        <Control Id="BottomLine" Type="Line" X="0" Y="322" Width="370" Height="0" />
-        <Control Id="Install" Type="PushButton" X="215" Y="334" Width="65" Height="18" Default="yes" ElevationShield="yes" Text="Install">
+        <Control Id="BottomLine" Type="Line" X="0" Y="292" Width="370" Height="0" />
+        <Control Id="Install" Type="PushButton" X="215" Y="304" Width="65" Height="18" Default="yes" ElevationShield="yes" Text="Install">
           <Publish Event="SetTargetPath" Value="INSTALLFOLDER" Order="1" />
           <Publish Property="ADDTOPATH" Value="1" Condition="WinMNGUIAddToPath" Order="2" />
           <Publish Property="ADDTOPATH" Value="0" Condition="NOT WinMNGUIAddToPath" Order="3" />
           <Publish Property="INSTALLSERVICE" Value="1" Condition="WinMNGUIInstallService" Order="4" />
           <Publish Property="INSTALLSERVICE" Value="0" Condition="NOT WinMNGUIInstallService" Order="5" />
-          <!-- The radio group already writes add/remove into WINMNG_RELAY_MODE.
-               Only clear it when no relay is typed so a saved relay is kept. -->
-          <Publish Property="WINMNG_RELAY_MODE" Value="none" Condition="NOT WINMNG_RELAY" Order="6" />
-          <Publish Event="EndDialog" Value="Return" Order="7" />
+          <!-- A typed relay is always added; no relay keeps the saved one.
+               A confirmation that does not match opens a modal and the
+               dialog stays open, since EndDialog is not published. -->
+          <Publish Property="WINMNG_RELAY_MODE" Value="add" Condition="WINMNG_RELAY" Order="6" />
+          <Publish Property="WINMNG_RELAY_MODE" Value="none" Condition="NOT WINMNG_RELAY" Order="7" />
+          <Publish Event="SpawnDialog" Value="PasswordMismatchDlg" Condition="WINMNG_PASSWORD AND WINMNG_PASSWORD_CONFIRM AND WINMNG_PASSWORD &lt;&gt; WINMNG_PASSWORD_CONFIRM" Order="8" />
+          <Publish Event="SpawnDialog" Value="PasswordConfirmEmptyDlg" Condition="WINMNG_PASSWORD AND NOT WINMNG_PASSWORD_CONFIRM" Order="8" />
+          <Publish Event="EndDialog" Value="Return" Condition="NOT WINMNG_PASSWORD OR WINMNG_PASSWORD = WINMNG_PASSWORD_CONFIRM" Order="9" />
         </Control>
-        <Control Id="Cancel" Type="PushButton" X="287" Y="334" Width="65" Height="18" Cancel="yes" Text="Cancel"><Publish Event="SpawnDialog" Value="CancelDlg" /></Control>
+        <Control Id="Cancel" Type="PushButton" X="287" Y="304" Width="65" Height="18" Cancel="yes" Text="Cancel"><Publish Event="SpawnDialog" Value="CancelDlg" /></Control>
+      </Dialog>
+      <!-- A small modal used when the password and its confirmation differ. -->
+      <Dialog Id="PasswordMismatchDlg" Width="260" Height="100" Title="WinMNG setup">
+        <Control Id="Message" Type="Text" X="15" Y="15" Width="230" Height="40" Text="The password and the confirmation do not match." />
+        <Control Id="Ok" Type="PushButton" X="180" Y="65" Width="65" Height="18" Default="yes" Text="OK"><Publish Event="EndDialog" Value="Return" /></Control>
+      </Dialog>
+      <Dialog Id="PasswordConfirmEmptyDlg" Width="260" Height="100" Title="WinMNG setup">
+        <Control Id="Message" Type="Text" X="15" Y="15" Width="230" Height="40" Text="Enter the password again in Confirm Password." />
+        <Control Id="Ok" Type="PushButton" X="180" Y="65" Width="65" Height="18" Default="yes" Text="OK"><Publish Event="EndDialog" Value="Return" /></Control>
       </Dialog>
       <Dialog Id="WinMNGMaintenanceDlg" Width="370" Height="180" Title="WinMNG setup">
         <Control Id="Title" Type="Text" X="20" Y="20" Width="330" Height="25" Text="{\WixUI_Font_Title}Maintain WinMNG" />
@@ -76,7 +82,7 @@
       </Dialog>
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
       <InstallUISequence>
-        <Show Dialog="WinMNGInstallDlg" After="RestoreRelayUrlUI" Condition="NOT Installed" />
+        <Show Dialog="WinMNGInstallDlg" After="SetWinMNGUIInstallService" Condition="NOT Installed" />
         <Show Dialog="WinMNGMaintenanceDlg" After="WinMNGInstallDlg" Condition="Installed AND NOT RESUME AND NOT Preselected" />
       </InstallUISequence>
     </UI>

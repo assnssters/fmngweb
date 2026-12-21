@@ -179,7 +179,8 @@ async function main() {
         assert.equal(await evaluate('WinMNGSettings.getTheme()'), 'dark', 'theme survives navigation');
         assert.equal(await evaluate('document.getElementById("password").autocomplete'), 'new-password');
         assert.equal(await evaluate('document.getElementById("confirm-password").required'), true);
-        assert.equal(await evaluate('document.getElementById("password").minLength'), 8);
+        assert.equal(await evaluate('document.getElementById("password").hasAttribute("minlength")'), false, 'no password length minimum');
+        assert.equal(await evaluate('document.getElementById("confirm-password").hasAttribute("minlength")'), false, 'no confirmation length minimum');
         await evaluate('WinMNGSettings.setTheme("light");true');
         await navigate('wrong-password');
         assert.match(await evaluate('document.getElementById("login-errors").textContent'), /Incorrect password/i);

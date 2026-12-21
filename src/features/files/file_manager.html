@@ -63,12 +63,13 @@ window.WinMNGSettings?.registerTranslations({
         "The name cannot be empty.": "Tên không được bỏ trống",
         "Save failed: ": "Lỗi khi lưu: ",
         "Saved.": "Lưu thành công!",
+        "No changes to save.": "Không có thay đổi nào để lưu.",
         "Current name:": "Tên hiện tại:",
         "New name:": "Tên mới:",
         "Confirm rename": "Xác nhận đổi tên",
         "Before:": "Trước:",
         "After:": "Sau:",
-        "Rename this file?": "Bác có chắc muốn đổi tên file này không?",
+        "Rename this file?": "Đổi tên tệp này?",
         "Rename failed": "Lỗi đổi tên",
         "Could not load properties: ": "Không lấy được thuộc tính: ",
         "General": "Thông tin chung",
@@ -945,12 +946,20 @@ window.WinMNGSettings?.registerTranslations({
         fileSelectionStatus();
     }
 
+    // Search results can come from subfolders, so each item carries its own
+    // path. Selection is still tracked by name; resolve it against the loaded
+    // items first and fall back to the current folder for plain listings.
+    function itemPath(name) {
+        const item = fileItems.find(entry => entry.name === name);
+        return item?.path || joinPath(currentPath, name);
+    }
+
     function getSelectedPaths() {
         const names = new Set(selectedFileNames);
         document.querySelectorAll('.file-chk:checked').forEach(chk => {
             names.add(chk.value);
         });
-        return Array.from(names, name => joinPath(currentPath, name));
+        return Array.from(names, itemPath);
     }
 
     function copySelected() {
@@ -1437,6 +1446,7 @@ window.WinMNGSettings?.registerTranslations({
             if (_currentEditorInfo !== info || filePageStopped) return;
             editor.setValue(d.content, -1);
             info.loaded = true;
+            info.savedContent = d.content;
             saveBtn.disabled = mode !== 'edit';
             if (mode === 'edit') editor.setReadOnly(false);
         }).catch(err => {
@@ -1468,6 +1478,11 @@ window.WinMNGSettings?.registerTranslations({
         const content = _aceEditor.getValue();
 
         if (!newName) return showFileMessage(fileText('The name cannot be empty.'));
+        // Saving unchanged content would rewrite the file for nothing; a new
+        // name still needs the write so the file is renamed.
+        if (content === info.savedContent && newName === info.originalName) {
+            return showFileMessage(fileText('No changes to save.'));
+        }
         info.saving = true;
         const saveBtn = document.getElementById('editor-save-btn');
         saveBtn.disabled = true;
@@ -1482,6 +1497,7 @@ window.WinMNGSettings?.registerTranslations({
             // Cập nhật info nếu đổi tên
             _currentEditorInfo.path = d.path; 
             _currentEditorInfo.originalName = newName;
+            _currentEditorInfo.savedContent = content;
             
             // Xử lý auto syntax highlight lại nếu đổi đuôi
             const modeObj = editorMode(newName);
@@ -1518,7 +1534,7 @@ window.WinMNGSettings?.registerTranslations({
                             <span style="color:#888;" data-i18n="After:">After:</span>
                             <span style="font-weight:600;color:#28a745;word-break:break-all;">${escapeHtml(newName)}</span>
                         </div>
-                        <p style="margin:0;font-size:12px;color:#888;">Rename this file?</p>
+                        <p style="margin:0;font-size:12px;color:#888;" data-i18n="Rename this file?">Rename this file?</p>
                     </div>`,
                     () => {
                         closeConfirmModal();

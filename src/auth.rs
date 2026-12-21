@@ -28,7 +28,7 @@ pub fn setup_password_interactive(root: &Path) -> Result<bool, Box<dyn std::erro
     }
     let mut first = String::new();
     let mut confirm = String::new();
-    eprint!("Create WinMNG password (at least 8 characters): ");
+    eprint!("Create WinMNG password: ");
     io::stderr().flush()?;
     io::stdin().read_line(&mut first)?;
     eprint!("Confirm password: ");
@@ -249,12 +249,14 @@ pub async fn login(
     }
     let configured_hash = s.auth.hash.lock().unwrap().clone();
     let Some(hash) = configured_hash else {
-        if form.password.chars().count() < 8 {
+        // No length minimum: any non-empty password is accepted, and the
+        // upper bound only keeps the hash input bounded.
+        if form.password.is_empty() {
             return crate::render(
                 &s,
                 "login.html",
                 minijinja::context! {
-                    messages=>vec!["Use a password with at least 8 characters."],
+                    messages=>vec!["Enter a password."],
                     setup_required=>true,
                 },
             )
@@ -445,8 +447,10 @@ pub fn verify(hash: &str, password: &str) -> bool {
     bool::from(crate::hex(&output).as_bytes().ct_eq(expected.as_bytes()))
 }
 pub fn save_password(root: &Path, password: &str) -> Result<(), Box<dyn std::error::Error>> {
-    if password.chars().count() < 3 || password.len() > 4096 {
-        return Err("Password must contain 3–4096 characters".into());
+    // No minimum length (an empty password is allowed): the CLI may be used to
+    // clear the password. The bound only limits the hash input size.
+    if password.len() > 4096 {
+        return Err("Password must be at most 4096 bytes".into());
     }
     let salt = crate::random_id()[..16].to_string();
     let mut output = [0u8; 64];
@@ -477,10 +481,10 @@ pub fn save_password(root: &Path, password: &str) -> Result<(), Box<dyn std::err
 /// Hash a first-run password and atomically install it without replacing an
 /// existing password. The returned value is the hash, never the plaintext.
 fn save_password_once(root: &Path, password: &str) -> std::io::Result<String> {
-    if password.chars().count() < 8 || password.len() > 4096 {
+    if password.is_empty() || password.len() > 4096 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "Password must contain 8–4096 characters",
+            "Password must be 1–4096 bytes",
         ));
     }
     let salt = crate::random_id()[..16].to_string();
@@ -621,6 +625,46 @@ mod tests {
                 .kind(),
             std::io::ErrorKind::AlreadyExists
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn password_length_has_no_low_minimum() {
+        // save_password_once refuses to replace an existing password, so each
+        // first-run check gets its own temporary data directory.
+        let setup = |password: &str| {
+            let root = std::env::temp_dir().join(format!("winmng-auth-{}", crate::random_id()));
+            std::fs::create_dir_all(&root).unwrap();
+            let result = save_password_once(&root, password);
+            let hash = std::fs::read_to_string(root.join("pass.hash")).ok();
+            std::fs::remove_dir_all(root).unwrap();
+            (result, hash)
+        };
+        // A 1-character first-run password is accepted (only the size bound applies).
+        let (hash, stored) = setup("a");
+        assert_eq!(stored.as_deref(), Some(hash.unwrap().as_str()));
+        assert!(verify(&stored.unwrap(), "a"));
+        // A 300-character first-run password round-trips too.
+        let long = "p".repeat(300);
+        let (hash, stored) = setup(&long);
+        assert!(verify(&hash.unwrap(), &long));
+        assert!(stored.is_some());
+        // Exactly 4096 bytes is the largest accepted password.
+        assert!(setup(&"m".repeat(4096)).0.is_ok());
+        assert!(setup(&"m".repeat(4097)).0.is_err());
+        // An empty first-run password is not a password.
+        assert!(setup("").0.is_err());
+        // The CLI update path accepts short and empty passwords and keeps the
+        // 4096-byte upper bound.
+        let root = std::env::temp_dir().join(format!("winmng-auth-{}", crate::random_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        save_password(&root, "").unwrap();
+        assert!(verify(
+            &std::fs::read_to_string(root.join("pass.hash")).unwrap(),
+            ""
+        ));
+        save_password(&root, "ab").unwrap();
+        assert!(save_password(&root, &"x".repeat(4096)).is_ok());
+        assert!(save_password(&root, &"x".repeat(4097)).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

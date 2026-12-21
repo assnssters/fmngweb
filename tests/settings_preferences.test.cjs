@@ -43,6 +43,7 @@ function environment(initial = {}) {
     }
 
     const label = element('settings-language-label', { 'data-i18n': 'settings.language' }, 'Language');
+    element('settings-language-notice').hidden = true;
     element('settings-language');
     element('settings-theme');
     element('settings-terminal-font-size');
@@ -104,6 +105,17 @@ test('language choice switches the settings page between English and Vietnamese 
     reloaded.element('settings-language').value = 'en';
     reloaded.element('settings-language').dispatch('change');
     assert.equal(reloaded.label.textContent, 'Language');
+});
+
+test('switching language reveals a reload hint that reset hides again', () => {
+    const page = environment();
+    const notice = page.element('settings-language-notice');
+    assert.equal(notice.hidden, true, 'no hint before the user changes anything');
+    page.element('settings-language').value = 'vi';
+    page.element('settings-language').dispatch('change');
+    assert.equal(notice.hidden, false, 'page scripts only rebuild registered text on load');
+    page.element('settings-reset').dispatch('click');
+    assert.equal(notice.hidden, true);
 });
 
 test('theme choice toggles light and dark classes and persists independently of other preferences', () => {

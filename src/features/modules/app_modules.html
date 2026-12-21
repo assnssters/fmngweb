@@ -3,33 +3,36 @@
 {% block content %}
 <script>
 window.WinMNGSettings?.registerTranslations({vi:{
-  'Module Store':'Kho module','Browse modules':'Khám phá module','Repository':'Kho nguồn',
+  'Module Store':'Kho module','Browse modules':'Xem module','Repository':'Kho nguồn',
   'Add tabs':'Thêm tab','Open tab →':'Mở tab →',
-  'Install a module to add its own tab beside Terminal and Remote Desktop.':'Tải và cài module để thêm tab riêng như Terminal và Remote Desktop.',
-  'Remove repository':'Bỏ kho nguồn','Fetch repository':'Tải danh sách',
+  'Install a module to add its own tab beside Terminal and Remote Desktop.':'Cài module để thêm tab riêng bên cạnh Terminal và Remote Desktop.',
+  'Remove repository':'Gỡ kho nguồn','Fetch repository':'Tải kho nguồn',
   'Search modules or paste a repository URL':'Tìm module hoặc dán URL kho nguồn',
-  'No repositories yet. Paste a repository URL to browse modules.':'Chưa có kho nguồn. Dán URL kho nguồn để xem module.',
+  'No repositories yet. Paste a repository URL to browse modules.':'Chưa có kho nguồn nào. Dán URL kho nguồn để xem module.',
   'No matching store modules':'Không có module phù hợp trong kho','Version':'Phiên bản',
   'Update':'Cập nhật','Uninstall':'Gỡ cài đặt','Uninstalled successfully':'Đã gỡ module',
-  'Uninstall this module and its files?':'Gỡ module và các tệp của module này?',
-  'Remove this repository from this browser? Installed modules are kept.':'Bỏ kho nguồn khỏi trình duyệt này? Module đã cài vẫn được giữ.',
-  'Only HTTP or HTTPS repository URLs without embedded credentials are supported.':'Chỉ hỗ trợ URL HTTP hoặc HTTPS không chứa thông tin đăng nhập.',
-  'Could not load repository: ':'Không tải được kho nguồn: ','Operation failed: ':'Thao tác lỗi: ',
-  'Choose a repository to browse.':'Chọn kho nguồn để xem.','Installed version: ':'Phiên bản đã cài: ',
-  'Module installation runs code on this machine. Install from a trusted repository.':'Module có thể chạy mã trên máy này. Hãy cài từ kho nguồn đáng tin cậy.',
-  'Installed':'Đã cài','Install package':'Cài gói',
-  'Choose JSON / ZIP':'Chọn JSON / ZIP','No file selected':'Chưa chọn file','Loading…':'Đang tải…',
-  'No modules installed':'Chưa có module','No matching modules':'Không có module phù hợp',
-  'Open →':'Mở →','Refresh':'Tải lại','Search modules':'Tìm module','All modules':'Tất cả module',
+  'Uninstall this module and its files?':'Gỡ module này cùng toàn bộ tệp của nó?',
+  'Remove this repository from this browser? Installed modules are kept.':'Xoá kho nguồn khỏi trình duyệt này? Các module đã cài vẫn được giữ nguyên.',
+  'Only HTTP or HTTPS repository URLs without embedded credentials are supported.':'Chỉ hỗ trợ URL HTTP hoặc HTTPS, không kèm thông tin đăng nhập.',
+  'Could not load repository: ':'Không tải được kho nguồn: ','Operation failed: ':'Thao tác thất bại: ',
+  'Choose a repository to browse.':'Chọn kho nguồn để xem module.','Installed version: ':'Phiên bản đã cài: ',
+  'Module installation runs code on this machine. Install from a trusted repository.':'Cài module là chạy mã trên máy này. Chỉ cài từ kho nguồn bạn tin tưởng.',
+  'Repository loaded':'Đã tải kho nguồn',
+  'Installed':'Đã cài','Install package':'Cài từ gói',
+  'Choose JSON / ZIP':'Chọn tệp JSON / ZIP','No file selected':'Chưa chọn tệp','Loading…':'Đang tải…',
+  'No modules installed':'Chưa cài module nào','No matching modules':'Không có module phù hợp',
+  'Open →':'Mở →','Refresh':'Tải lại','Search modules':'Tìm module','All modules':'Tất cả',
   'Running':'Đang chạy','Stopped':'Đã dừng','Install':'Cài đặt','Upload':'Tải lên',
-  'Choose a JSON or ZIP file first.':'Hãy chọn file JSON hoặc ZIP trước.',
+  'Choose a JSON or ZIP file first.':'Hãy chọn tệp JSON hoặc ZIP trước.',
   'Package must be JSON or ZIP and no larger than 128 MiB.':'Gói phải là JSON hoặc ZIP và không quá 128 MiB.',
   'Uploading…':'Đang tải lên…','Installing…':'Đang cài đặt…','Installed successfully':'Cài đặt thành công',
-  'Could not load modules: ':'Không tải được module: ','Import failed: ':'Cài đặt lỗi: ',
-  'Upload failed. Check your connection and try again.':'Tải lên lỗi. Kiểm tra kết nối rồi thử lại.',
-  'The request timed out. Refresh to check the result before retrying.':'Yêu cầu quá hạn. Tải lại để kiểm tra kết quả trước khi thử lại.',
-  'Install a manifest JSON or a ZIP containing manifest.json and its files.':'Cài manifest JSON hoặc ZIP chứa manifest.json và các file đi kèm.',
-  'To update an installed module, open it and use the Update ZIP tab.':'Để cập nhật module đã cài, mở module rồi chọn tab Cập nhật ZIP.'
+  'Could not load modules: ':'Không tải được module: ','Import failed: ':'Cài đặt thất bại: ',
+  'Modules could not be loaded. Use Refresh to try again.':'Không tải được danh sách module. Nhấn Tải lại để thử lại.',
+  'Upload failed. Check your connection and try again.':'Tải lên thất bại. Kiểm tra kết nối rồi thử lại.',
+  'Upload cancelled':'Đã huỷ tải lên',
+  'The request timed out. Refresh to check the result before retrying.':'Yêu cầu đã hết thời gian chờ. Hãy tải lại để kiểm tra kết quả trước khi thử lại.',
+  'Install a manifest JSON or a ZIP containing manifest.json and its files.':'Cài manifest JSON hoặc gói ZIP chứa manifest.json và các tệp đi kèm.',
+  'To update an installed module, open it and use the Update ZIP tab.':'Để cập nhật module đã cài, mở module rồi dùng tab Cập nhật ZIP.'
 }});
 </script>
 <style>
@@ -86,7 +89,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
   const $ = id => document.getElementById(id);
   const file = $('module-file'), name = $('module-file-name'), list = $('modules-list');
   const tabs = ['store', 'installed', 'install'];
-  let items = [], loading = false, importing = false, stopped = false, listController = null, listGeneration = 0, upload = null;
+  let items = [], loaded = false, failed = false, loading = false, importing = false, stopped = false, listController = null, listGeneration = 0, upload = null;
   function showTab(selected) {
     for (const tab of tabs) {
       const active = tab === selected, button = $(`modules-tab-${tab}`);
@@ -170,7 +173,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
       const data = await storeAPI('/api/modules/store/catalog',{url:url.href},30000,controller);
       if (stopped || generation !== catalogGeneration) return;
       catalog = data; if (remember) rememberRepository(String(data.source || url.href)); else renderRepositories(String(data.source || url.href));
-      renderStore(); storeNotice(String(data.name || 'Repository loaded'));
+      renderStore(); storeNotice(String(data.name || text('Repository loaded')));
     } catch (error) { if (!stopped && generation === catalogGeneration) storeNotice(text('Could not load repository: ') + error.message,true); }
     finally { if (generation === catalogGeneration) { catalogController = null; $('module-store-list').setAttribute('aria-busy','false'); } }
   }
@@ -212,7 +215,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
       const open = document.createElement('span'); open.className = 'module-muted'; open.textContent = text('Open tab →');
       card.append(info, open); fragment.append(card);
     }
-    if (!visible.length) { const empty = document.createElement('div'); empty.className = 'module-muted'; empty.textContent = text(items.length ? 'No matching modules' : 'No modules installed'); fragment.append(empty); }
+    if (!visible.length) { const empty = document.createElement('div'); empty.className = 'module-muted'; empty.textContent = text(items.length ? 'No matching modules' : loaded ? 'No modules installed' : failed ? '' : 'Loading…'); fragment.append(empty); }
     list.replaceChildren(fragment); $('module-count').textContent = `${visible.length} / ${items.length}`;
   }
   async function refresh(force = false) {
@@ -226,10 +229,15 @@ window.WinMNGSettings?.registerTranslations({vi:{
       const data = await response.json().catch(() => ({}));
       if (!response.ok || data.error) throw new Error(data.error || `HTTP ${response.status}`);
       if (stopped || generation !== listGeneration) return;
-      items = Array.isArray(data.modules) ? data.modules : []; $('module-list-error').hidden = true; render();
+      items = Array.isArray(data.modules) ? data.modules : []; loaded = true; failed = false; $('module-list-error').hidden = true; render();
     } catch (error) {
       if (stopped || generation !== listGeneration) return;
-      const status = $('module-list-error'); status.textContent = text('Could not load modules: ') + (error.name === 'AbortError' ? text('The request timed out. Refresh to check the result before retrying.') : error.message); status.dataset.error = 'true'; status.hidden = false;
+      // Keep the previous list usable; a first load shows one concise message
+      // instead of raw HTTP text repeated in both the list and the error line.
+      const status = $('module-list-error');
+      failed = !loaded;
+      status.textContent = loaded ? text('Could not load modules: ') + (error.name === 'AbortError' ? text('The request timed out. Refresh to check the result before retrying.') : error.message) : text('Modules could not be loaded. Use Refresh to try again.');
+      status.dataset.error = 'true'; status.hidden = false; if (!loaded) render();
     } finally { clearTimeout(timer); if (generation === listGeneration) { loading = false; listController = null; $('module-refresh').disabled = false; list.setAttribute('aria-busy','false'); } }
   }
   function uploadPackage(form) {
@@ -243,7 +251,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
       xhr.onload = () => { let data; try { data = JSON.parse(xhr.responseText); } catch (_) { data = {}; } if (xhr.status < 200 || xhr.status >= 300 || data.error) reject(new Error(data.error || `HTTP ${xhr.status}`)); else resolve(data); };
       xhr.onerror = () => reject(new Error(text('Upload failed. Check your connection and try again.')));
       xhr.ontimeout = () => reject(new Error(text('The request timed out. Refresh to check the result before retrying.')));
-      xhr.onabort = () => reject(new Error('Upload cancelled'));
+      xhr.onabort = () => reject(new Error(text('Upload cancelled')));
       xhr.send(form);
     });
   }

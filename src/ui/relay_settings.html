@@ -2,36 +2,39 @@
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>Settings · WinMNG Relay</title><link rel="stylesheet" href="/static/vendor/fontawesome.min.css"><link rel="stylesheet" href="/static/style.css"><script src="/static/settings.js"></script>
 <style>
     :root { font-synthesis: none; }
+    html.dark-theme { color-scheme: dark; }
     body { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
-    .relay-main { box-sizing: border-box; width: 100%; max-width: 820px; margin: 0 auto; padding: 24px 20px 48px; flex: 1; }
-    .navbar.relay-navbar { width: 100%; max-width: none; margin: 0; border-radius: 0; box-sizing: border-box; justify-content: space-between; flex-wrap: wrap; row-gap: 6px; }
+    .relay-main { box-sizing: border-box; width: 100%; max-width: 820px; margin: 0 auto; padding: 20px 20px 40px; flex: 1; }
+    .navbar.relay-navbar { width: 100%; max-width: none; margin: 0; border-radius: 0; box-sizing: border-box; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
     .relay-nav { display: flex; align-items: center; gap: 4px; }
-    .relay-nav a { display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 5px; color: var(--text-color); text-decoration: none; font-size: 14px; font-weight: 500; }
+    .relay-nav a { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border-radius: 5px; color: var(--nav-icon); text-decoration: none; font-size: 14px; font-weight: 500; }
     .relay-nav a:hover { background: var(--nav-hover-bg); color: var(--nav-icon-hover); }
     .relay-nav a[aria-current="page"] { background: var(--nav-hover-bg); color: var(--primary); }
-    .relay-heading { margin: 4px 0 4px; font-size: clamp(24px, 4vw, 32px); letter-spacing: -.7px; }
-    .relay-sub { margin: 0 0 20px; opacity: .72; font-size: 14px; line-height: 1.6; }
-    .relay-card { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 20px; margin-bottom: 16px; }
+    .relay-heading { margin: 0 0 4px; font-size: clamp(23px, 4vw, 30px); letter-spacing: -.6px; }
+    .relay-sub { margin: 0 0 18px; opacity: .72; font-size: 14px; line-height: 1.6; }
+    .relay-card { background: var(--card-bg); border: 1px solid var(--card-border); border-radius: 6px; padding: 18px; margin-bottom: 14px; }
     .relay-card h2 { margin: 0 0 4px; font-size: 17px; display: flex; align-items: center; gap: 8px; }
-    .relay-card p.hint { margin: 0 0 14px; opacity: .72; font-size: 13px; line-height: 1.55; }
-    .relay-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 0; }
+    .relay-card p.hint { margin: 0 0 12px; opacity: .72; font-size: 13px; line-height: 1.55; }
+    .relay-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 9px 0; }
     .relay-row + .relay-row { border-top: 1px solid var(--card-border); }
     .relay-row label { font-size: 14px; }
     .relay-row select { background: var(--bg-color); color: var(--text-color); border: 1px solid var(--card-border); border-radius: 5px; padding: 8px; font: inherit; min-width: 150px; }
+    .relay-row select:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
     .relay-admin-card { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
     .relay-admin-card .grow { flex: 1 1 14rem; min-width: 0; }
-    .btn-relay { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 16px; border: 0; border-radius: 5px; background: var(--primary); color: #fff; font-family: inherit; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; }
+    .relay-admin-card .hint { margin: 4px 0 0; }
+    .btn-relay { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 8px 16px; border: 0; border-radius: 5px; background: var(--primary); color: #fff; font-family: inherit; font-size: 14px; font-weight: 600; text-decoration: none; cursor: pointer; }
     .btn-relay:hover { background: var(--primary-hover); color: #fff; }
     .btn-relay.secondary { background: transparent; color: var(--text-color); border: 1px solid var(--card-border); }
     .btn-relay.secondary:hover { background: var(--nav-hover-bg); }
-    .relay-footer { text-align: center; font-size: 12px; opacity: .6; margin-top: 24px; }
+    .relay-footer { text-align: center; font-size: 12px; opacity: .6; margin-top: 20px; }
     @media (max-width: 760px) {
         .navbar.relay-navbar { padding: 10px 12px; }
         .relay-nav { flex-wrap: wrap; min-width: 0; }
-        .relay-nav a { padding: 8px 10px; font-size: 13px; }
-        .relay-main { padding: 16px 12px 32px; }
+        .relay-nav a { padding: 7px 10px; font-size: 13px; }
+        .relay-main { padding: 14px 12px 28px; }
         .relay-row { flex-wrap: wrap; }
-        .relay-row select { width: 100%; }
+        .relay-row select { width: 100%; font-size: 16px; }
         .btn-relay { justify-content: center; width: 100%; }
     }
 </style></head><body class="index-body">
@@ -59,10 +62,10 @@
         </div>
     </section>
     <section class="relay-card relay-admin-card" aria-labelledby="admin-title">
-        <div class="grow"><h2 id="admin-title"><i class="fas fa-shield-halved" aria-hidden="true"></i><span data-i18n="relay.adminTitle">Relay administration</span></h2><p class="hint" style="margin:4px 0 0" data-i18n="relay.adminHint">List and remove machines, and change HTTP / HTTPS. Requires the admin password.</p></div>
+        <div class="grow"><h2 id="admin-title"><i class="fas fa-shield-halved" aria-hidden="true"></i><span data-i18n="relay.adminTitle">Relay administration</span></h2><p class="hint" data-i18n="relay.adminHint">List and remove machines, and change HTTP / HTTPS. Requires the admin password.</p></div>
         <a class="btn-relay" href="/admin"><i class="fas fa-lock" aria-hidden="true"></i><span data-i18n="relay.openAdmin">Open admin</span></a>
     </section>
     <footer class="relay-footer">WinMNG Relay</footer>
 </main>
-<script>(function(){'use strict';const settings=window.WinMNGSettings;settings?.registerTranslations({en:{'relay.navHome':'Home','relay.navSettings':'Settings','relay.settingsTitle':'Settings','relay.settingsSub':'Preferences for this browser. They apply immediately and nothing is sent to the relay.','relay.userConfig':'Your configuration','relay.userConfigHint':'Choose the language of the relay interface.','relay.language':'Language','relay.appearance':'Appearance','relay.light':'Light','relay.dark':'Dark','relay.adminTitle':'Relay administration','relay.adminHint':'List and remove machines, and change HTTP / HTTPS. Requires the admin password.','relay.openAdmin':'Open admin'},vi:{'relay.navHome':'Trang chính','relay.navSettings':'Cài đặt','relay.settingsTitle':'Cài đặt','relay.settingsSub':'Tùy chọn cho trình duyệt này, áp dụng ngay và không gửi gì tới relay.','relay.userConfig':'Cấu hình của bạn','relay.userConfigHint':'Chọn ngôn ngữ cho giao diện relay.','relay.language':'Ngôn ngữ','relay.appearance':'Giao diện','relay.light':'Sáng','relay.dark':'Tối','relay.adminTitle':'Quản trị relay','relay.adminHint':'Xem và xoá máy, đổi HTTP / HTTPS. Cần mật khẩu quản trị.','relay.openAdmin':'Mở quản trị'}});if(!settings)return;const language=document.getElementById('relay-language'),theme=document.getElementById('relay-theme');language.value=settings.get().language;theme.value=settings.getTheme();language.addEventListener('change',()=>{settings.set({language:language.value});settings.translate();document.title=(document.title.split(' · ')[0])+' · WinMNG Relay';});theme.addEventListener('change',()=>settings.setTheme(theme.value));settings.subscribe(value=>{language.value=value.language;});window.addEventListener('winmng:theme',()=>{theme.value=settings.getTheme();});settings.translate();})();</script>
+<script>(function(){'use strict';const settings=window.WinMNGSettings;settings?.registerTranslations({en:{'relay.navHome':'Machines','relay.navSettings':'Settings','relay.settingsTitle':'Settings','relay.settingsSub':'Preferences for this browser. They apply immediately and nothing is sent to the relay.','relay.userConfig':'Your configuration','relay.userConfigHint':'Choose the language of the relay interface.','relay.language':'Language','relay.appearance':'Appearance','relay.light':'Light','relay.dark':'Dark','relay.adminTitle':'Relay administration','relay.adminHint':'List and remove machines, and change HTTP / HTTPS. Requires the admin password.','relay.openAdmin':'Open admin'},vi:{'relay.navHome':'Máy','relay.navSettings':'Cài đặt','relay.settingsTitle':'Cài đặt','relay.settingsSub':'Tùy chọn lưu trong trình duyệt này, áp dụng ngay và không gửi gì tới relay.','relay.userConfig':'Cấu hình của bạn','relay.userConfigHint':'Chọn ngôn ngữ cho giao diện relay.','relay.language':'Ngôn ngữ','relay.appearance':'Giao diện','relay.light':'Sáng','relay.dark':'Tối','relay.adminTitle':'Quản trị relay','relay.adminHint':'Xem và xoá máy, đổi HTTP / HTTPS. Cần mật khẩu quản trị.','relay.openAdmin':'Mở quản trị'}});if(!settings)return;const language=document.getElementById('relay-language'),theme=document.getElementById('relay-theme');language.value=settings.get().language;theme.value=settings.getTheme();language.addEventListener('change',()=>{settings.set({language:language.value});settings.translate();document.title=(document.title.split(' · ')[0])+' · WinMNG Relay';});theme.addEventListener('change',()=>settings.setTheme(theme.value));settings.subscribe(value=>{language.value=value.language;});window.addEventListener('winmng:theme',()=>{theme.value=settings.getTheme();});settings.translate();})();</script>
 </body></html>

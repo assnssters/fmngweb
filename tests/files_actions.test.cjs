@@ -160,6 +160,22 @@ require('./source_paths.cjs').withSourceTemplates(['file_manager.html'], () => {
         }
     });
 
+    test('saving an unchanged editor buffer skips the write request', () => {
+        const { context } = page();
+        const requests = [];
+        context.fetch = (url, options) => { requests.push({ url, options }); return Promise.resolve({}); };
+        context.document.getElementById('editor-filename').value = 'a.txt';
+        const notices = [];
+        context.showFileMessage = message => notices.push(message);
+        vm.runInContext(`
+            _aceEditor = { getValue: () => 'same text', session: { setMode() {} } };
+            _currentEditorInfo = { path: '/tmp/a.txt', originalName: 'a.txt', mode: 'edit', loaded: true, savedContent: 'same text' };
+        `, context);
+        context.saveFileEditor();
+        assert.equal(requests.length, 0, 'unchanged content must not be rewritten');
+        assert.match(notices.at(-1), /No changes to save/);
+    });
+
     test('action buttons are wired to the native full path', () => {
         const { context, ids } = page();
         captureActions(context);

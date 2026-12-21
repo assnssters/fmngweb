@@ -129,6 +129,21 @@ test('directory rows and selected files use native joined paths', () => {
     ]);
 });
 
+test('search results from subfolders resolve to their real paths when selected', () => {
+    const { context } = page();
+    vm.runInContext("currentPath='/home/user';", context);
+    const items = [
+        { name: 'top.txt', path: '/home/user/top.txt', is_dir: false },
+        { name: 'deep.txt', path: '/home/user/a/b/deep.txt', is_dir: false },
+    ];
+    vm.runInContext(`fileItems = ${JSON.stringify(items)};`, context);
+    context.document.querySelectorAll = () => [{ value: 'deep.txt' }];
+    assert.deepEqual(Array.from(context.getSelectedPaths()), ['/home/user/a/b/deep.txt']);
+    // Names outside the loaded items still fall back to the current folder.
+    context.document.querySelectorAll = () => [{ value: 'unknown.txt' }];
+    assert.deepEqual(Array.from(context.getSelectedPaths()), ['/home/user/unknown.txt']);
+});
+
 test('file action modal escapes markup and passes native paths through closures', () => {
     const { context, ids } = page();
     const name = 'Tiếng Việt \\ : \' " <img onerror=alert(1)>.txt';

@@ -165,6 +165,17 @@ test('module list filters status and hostile Unicode labels using text nodes',as
     assert.equal(env.nodes.get('modules-tab-installed').focused,true);
 });
 
+test('module list shows one loading message, then an empty state, and keeps the last list on a refresh error',async()=>{
+    const first=deferred(),second=deferred();let calls=0;
+    const env=environment('app_modules.html',()=>++calls===1?first.promise:second.promise);
+    await Promise.resolve();
+    first.resolve(response({modules:[]}));await tick();
+    assert.equal(env.nodes.get('modules-list').textContent,'No modules installed');
+    const refreshing=env.nodes.get('module-refresh').emit('click');second.resolve(response({error:'offline'},503));await refreshing;
+    assert.equal(env.nodes.get('modules-list').textContent,'No modules installed','a failed refresh keeps the previous list');
+    assert.equal(env.nodes.get('module-list-error').textContent,'Could not load modules: offline');
+    assert.equal(env.nodes.get('module-list-error').hidden,false);
+});
 test('package installation suppresses double submit, reports progress and releases controls on error',async()=>{
     const env=environment('app_modules.html',async()=>response({modules:[]}));await tick();
     env.nodes.get('module-file').files=[{name:'gói.zip',size:2048}];

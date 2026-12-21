@@ -39,6 +39,8 @@ Initialize-Data $data
 function Invoke-Msi([string[]]$Arguments, [string]$Label, [int]$ExpectedExitCode = 0) {
     $log = Join-Path $temporary ($Label + '.log')
     Write-Output ('msiexec ' + ($Arguments -join ' '))
+    # /l*v logs the property values, but the password is Hidden so its value
+    # never appears in the log; the confirmation is never passed to msiexec.
     $process = Start-Process -FilePath msiexec.exe -ArgumentList ($Arguments + @('/qn', '/norestart', '/L*v', ('"' + $log + '"'))) -PassThru -Wait
     $allowed = if ($ExpectedExitCode) { @($ExpectedExitCode) } else { @(0, 3010) }
     if ($process.ExitCode -notin $allowed) {
@@ -144,10 +146,33 @@ function Assert-RepairKeepsRoots([string]$Folder, [int]$PathChoice, [int]$Servic
     if ($choices.InstallFolder.TrimEnd('\') -ine $Folder.TrimEnd('\') -or $choices.DataFolder.TrimEnd('\') -ine $data.TrimEnd('\')) { throw 'Repair changed saved installation/data roots.' }
     if ($choices.Path -cne [string]$PathChoice -or $choices.Service -cne [string]$ServiceChoice) { throw 'Repair changed saved choices.' }
 }
+function Assert-ServiceStopped {
+    if (Get-Service WinMNG -ErrorAction SilentlyContinue) { throw 'Uninstall left service registered.' }
+}
+function Assert-ServiceRunning {
+    $service = Get-Service WinMNG -ErrorAction SilentlyContinue
+    if (-not $service) { throw 'Expected the WinMNG service after the update.' }
+    $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(30))
+    Wait-Http
+}
+function Assert-RelayAdded([string]$Folder, [string]$Relay) {
+    if (-not (Test-Path -LiteralPath (Join-Path $data 'config.json'))) { throw 'Relay install did not keep the data configuration.' }
+    $config = Get-Content -LiteralPath (Join-Path $data 'config.json') -Raw
+    if ($config -notmatch [regex]::Escape($Relay.Split(':')[0])) { throw "Relay was not persisted: $Relay" }
+    $keys = @('HKLM:\Software\WinMNG\x64', 'HKLM:\Software\WinMNG\arm64') | Where-Object { Test-Path -LiteralPath $_ }
+    $choices = Get-ItemProperty -LiteralPath @($keys)[0]
+    if ($choices.RelayMode -ne 'add' -or $choices.RelayUrl -notmatch [regex]::Escape($Relay.Split(':')[0])) { throw 'Relay choice was not persisted for uninstall.' }
+    # The service must still be running after an update/repair replaced files.
+    Assert-ServiceRunning
+}
+function Assert-RelayRemoved([string]$Relay) {
+    $config = Get-Content -LiteralPath (Join-Path $data 'config.json') -Raw
+    if ($config -match [regex]::Escape($Relay.Split(':')[0])) { throw "Uninstall left the installer-added relay: $Relay" }
+}
 function Remove-Installed([string]$Folder, [string]$Label) {
     Invoke-Msi @('/x', ('"' + $activeMsi + '"')) $Label
     $script:installed = $false
-    if (Get-Service WinMNG -ErrorAction SilentlyContinue) { throw 'Uninstall left service registered.' }
+    Assert-ServiceStopped
     if (Test-Path -LiteralPath (Join-Path $Folder 'winmng.exe')) { throw 'Uninstall left installed binary.' }
     Assert-Path $Folder $false
     Assert-Preserved
@@ -162,6 +187,49 @@ try {
     Assert-Service $install $data
     Assert-Path $install $true
     Assert-RepairKeepsRoots $install 1 1 'defaults'
+    # A password and a relay are applied by the deferred actions. The relay is
+    # a loopback relay started for the test so a bare address needs no
+    # probing; the password has no length limit.
+    $relayPort = 0
+    $relayProcess = $null
+    try {
+        $relayListener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+        $relayListener.Start()
+        $relayPort = $relayListener.LocalEndpoint.Port
+        $relayListener.Stop()
+        $relayProcess = Start-Process -FilePath (Join-Path $install 'winmng.exe') -ArgumentList @('--relay', '--host', '127.0.0.1', '--port', $relayPort, '--root', ('"' + $data + '"')) -PassThru
+        $relayDeadline = [DateTime]::UtcNow.AddSeconds(20)
+        do {
+            try { $probe = Invoke-WebRequest -Uri "http://127.0.0.1:$relayPort/" -TimeoutSec 1; if ($probe.StatusCode -eq 200) { break } } catch { }
+            Start-Sleep -Milliseconds 250
+        } while ([DateTime]::UtcNow -lt $relayDeadline)
+    } catch { $relayProcess = $null }
+    $relay = "127.0.0.1:$relayPort"
+    $longPassword = 'Pässwörd-' + ('x' * 400)
+    try {
+        if ($relayProcess) {
+            Invoke-Msi @('/i', ('"' + $Msi + '"'), 'REINSTALL=ALL', 'REINSTALLMODE=amus', ('WINMNG_PASSWORD="' + $longPassword + '"'), ('WINMNG_RELAY="' + $relay + '"'), 'WINMNG_RELAY_MODE=add') 'update-password-relay'
+            Assert-ServiceRunning
+            Assert-RelayAdded $install $relay
+        } else {
+            # Still exercise the password action (no relay needed for that).
+            Invoke-Msi @('/i', ('"' + $Msi + '"'), 'REINSTALL=ALL', 'REINSTALLMODE=amus', ('WINMNG_PASSWORD="' + $longPassword + '"')) 'update-password'
+            Assert-ServiceRunning
+        }
+        Invoke-Msi @('/fa', ('"' + $Msi + '"')) 'repair-after-password'
+        Assert-ServiceRunning
+        Invoke-Msi @('/x', ('"' + $Msi + '"')) 'uninstall-password'
+        $installed = $false
+        Assert-ServiceStopped
+        if ($relayProcess) { Assert-RelayRemoved $relay }
+        Assert-Preserved
+    } finally {
+        if ($relayProcess -and -not $relayProcess.HasExited) { Stop-Process -Id $relayProcess.Id -Force }
+        $relayProcess = $null
+    }
+    Invoke-Msi @('/i', ('"' + $Msi + '"'), ('INSTALLFOLDER="' + $install + '"'), ('DATADIR="' + $data + '"')) 'reinstall-after-password'
+    $installed = $true
+    Assert-Service $install $data
     Stop-Service WinMNG
     (Get-Service WinMNG).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
     Start-Service WinMNG
@@ -174,8 +242,7 @@ try {
         Invoke-Msi @('/fa', ('"' + $activeMsi + '"')) 'repair-upgrade'
         Assert-Service $install $data
     }
-    Remove-Installed $install 'uninstall-service'
-
+    if ($relayProcess) { Stop-Process -Id $relayProcess.Id -Force; $relayProcess = $null }
     # All independent combinations; repair and upgrade must restore explicit 0.
     foreach ($choice in @(@(0, 0), @(1, 0), @(0, 1))) {
         $pathChoice = $choice[0]
@@ -237,6 +304,7 @@ try {
     }
     throw
 } finally {
+    if ($relayProcess -and -not $relayProcess.HasExited) { Stop-Process -Id $relayProcess.Id -Force }
     if ($installed) {
         try { Invoke-Msi @('/x', ('"' + $activeMsi + '"')) 'cleanup' }
         catch {

@@ -1,5 +1,42 @@
 # Nhật ký cập nhật
 
+## Chạy ngầm, mật khẩu không giới hạn, MSI gọn hơn và làm mượt giao diện — 2026-12-21
+
+- `-b`/`--background` (`src/main.rs`): chạy lại chính binary với marker
+  `WINMNG_BACKGROUND_CHILD`, tách phiên (Unix `setsid`, Windows
+  `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`), stdin = null, stdout/stderr
+  ghi vào `<root>/winmng.log`. Lệnh trả prompt ngay, không in gì, và process
+  sống tiếp khi đóng terminal (kiểm chứng: `ppid=1`, session riêng, không tty,
+  `/login` → 200 sau khi shell khởi chạy đã thoát).
+- Mật khẩu không còn giới hạn tối thiểu (`src/auth.rs`, `src/ui/login.html`,
+  `src/ui/public.js`): thiết lập lần đầu chỉ từ chối mật khẩu rỗng; `--setpass`
+  và `--reg-pass-once-file` nhận cả mật khẩu rỗng (xoá mật khẩu) và ngắn; chỉ
+  giữ giới hạn trên 4096 byte cho đầu vào hash. Trang đăng nhập bỏ `minlength`
+  và câu "ít nhất 8 ký tự".
+- MSI Windows (`installer/windows/*.wxs`, smoke scripts): sửa lỗi "A program
+  run as part of the setup did not finish as expected" — các action deferred
+  không còn dùng `FileRef="ServiceExe"` (component có điều kiện) mà là action
+  kiểu 34; service do `ServiceControl` quản lý (`Stop="both"` trước khi thay
+  file, `Start="install"`, `Stop/Remove="uninstall"`); bỏ action start service
+  và add/remove relay thủ công; thêm relay không làm hỏng cài đặt. Trang cài
+  đặt có nhãn `Password` và ô `Confirm Password` ngay dưới (không giới hạn độ
+  dài, không lưu/log xác nhận, lệch nhau thì hiện modal và giữ dialog); bỏ hai
+  lựa chọn add/remove relay, chỉ thêm relay.
+- Giao diện: câu tiếng Việt tự nhiên hơn ở `public.js`, dashboard, monitor,
+  shell, relay và modules/settings (giữ nguyên chuỗi tiếng Anh và key); relay
+  sửa dark mode (badge/tag/notice dùng biến CSS, `color-scheme`), focus ring,
+  khoảng cách gọn và lỗi hiển thị thẻ `<span>` trong `relay.setupIpOnly`.
+- File manager (`src/features/files/file_manager.html`): chọn nhiều tệp từ
+  kết quả tìm kiếm dùng đúng `path` của từng mục; lưu khi nội dung không đổi
+  không ghi lại tệp.
+- Modules/settings: danh sách module phân biệt đang tải / rỗng / lỗi; gợi ý
+  tải lại trang sau khi đổi ngôn ngữ.
+- Kiểm chứng cục bộ: `cargo fmt --check`, `cargo clippy -D warnings`,
+  `cargo test` 224 đạt, `node --test tests/*.test.cjs` 311 đạt (2 skip),
+  binary debug chạy tại `http://127.0.0.1:8795` (`/login` 200, `/` 303) với
+  dữ liệu tạm. MSI thật vẫn chỉ kiểm chứng được trên Windows CI
+  (`Build installers`), chưa chạy lại sau thay đổi này.
+
 ## Sửa smoke MSI Windows cho tới khi CI xanh — 2026-12-21
 
 - `installer/windows_ui_smoke.ps1`: MSI vẽ `PathEdit` dưới lớp `RichEdit20W`

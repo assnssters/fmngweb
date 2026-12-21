@@ -350,9 +350,24 @@ struct Options {
     allow_remote_input: bool,
     help: bool,
     version: bool,
+    /// Detach and start the server in the background.
+    background: bool,
     /// Run the server with this executable's folder first on PATH.
     add_path: bool,
 }
+
+/// Set in the detached child so it does not detach a second time.
+const BACKGROUND_MARKER: &str = "WINMNG_BACKGROUND_CHILD";
+
+/// True in the detached child started by `detach`.
+fn is_background_child() -> bool {
+    std::env::var_os(BACKGROUND_MARKER).is_some()
+}
+
+/// Set when this process only launched a detached server.
+static BACKGROUND_LAUNCHED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 fn options() -> Result<Options, String> {
     options_from(std::env::args().skip(1))
 }
@@ -365,6 +380,7 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
             "--help" | "-h" => opts.help = true,
             "--version" | "-V" => opts.version = true,
             "--add-path" => opts.add_path = true,
+            "--background" | "-b" => opts.background = true,
             "--relay" => opts.relay = true,
             "--outbound-only" => opts.outbound_only = true,
             "--protocol" => {
@@ -553,6 +569,59 @@ fn data_root(explicit: Option<PathBuf>) -> Result<PathBuf, Box<dyn std::error::E
     let root = home_dir()?.join(".winmng");
     std::fs::create_dir_all(&root)?;
     Ok(std::fs::canonicalize(root)?)
+}
+
+/// Start this executable again as a detached server process and return.
+///
+/// The child repeats the same command line with a marker environment variable,
+/// so it runs the server instead of detaching a second time. Its output goes to
+/// the data directory log because the launching terminal may close at once.
+fn detach(root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    let executable = std::env::current_exe()?;
+    let mut log_options = std::fs::OpenOptions::new();
+    log_options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        log_options.mode(0o600);
+    }
+    let log = log_options.open(root.join("winmng.log"))?;
+    let mut command = std::process::Command::new(executable);
+    command
+        .args(std::env::args_os().skip(1))
+        .env(BACKGROUND_MARKER, "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(log.try_clone()?))
+        .stderr(std::process::Stdio::from(log));
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // setsid detaches from the controlling terminal, so closing the
+        // launching shell neither stops the child nor sends it SIGHUP.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::signal(libc::SIGHUP, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // No console is created for the child; it keeps running when the
+        // launching terminal closes. CREATE_NO_WINDOW is ignored together
+        // with DETACHED_PROCESS.
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    // The launcher must not wait: the child is reparented by the OS when this
+    // process exits.
+    drop(command.spawn()?);
+    Ok(())
 }
 
 /// Relay list for the relay CLI commands, where an invalid entry is an error
@@ -810,7 +879,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if opts.help {
         println!(
             "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]
-winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]\nwinmng --add-relay IP[:PORT] | --list-relay | --remove-relay IP [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\nwinmng --agent-session ID --agent-token TOKEN --agent-port PORT (internal session agent)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.\n--add-relay, --list-relay and --remove-relay manage relay.servers in config.json: a bare IP probes port 8766, then 80, then 443; a machine can connect to at most 50 relays.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
+winmng [-b|--background] [--host ADDR] [--port N] [--root PATH] [--server URL]
+winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]\nwinmng --add-relay IP[:PORT] | --list-relay | --remove-relay IP [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\nwinmng --agent-session ID --agent-token TOKEN --agent-port PORT (internal session agent)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.
+-b, --background starts the server detached from this terminal: the command returns immediately, prints nothing, and logs to <root>/winmng.log.\n--add-relay, --list-relay and --remove-relay manage relay.servers in config.json: a bare IP probes port 8766, then 80, then 443; a machine can connect to at most 50 relays.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
         );
         return Ok(());
     }
@@ -926,9 +997,16 @@ winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]
         return Ok(());
     }
     if let Some(file) = opts.password_file {
+        // Only the first line is the password; a trailing newline is not part
+        // of it. The file is left in place for the caller to remove.
         let contents = std::fs::read_to_string(&file)?;
         auth::save_password(&root, contents.lines().next().unwrap_or(""))?;
         println!("Password updated.");
+        return Ok(());
+    }
+    if opts.background && !is_background_child() {
+        detach(&root)?;
+        BACKGROUND_LAUNCHED.store(true, std::sync::atomic::Ordering::Relaxed);
         return Ok(());
     }
     let server_url = opts
@@ -1114,7 +1192,10 @@ fn main() {
         logging::error(e.to_string());
         std::process::exit(1);
     }
-    logging::clear();
+    // A background launcher exits at once; the detached child owns the log.
+    if !BACKGROUND_LAUNCHED.load(std::sync::atomic::Ordering::Relaxed) {
+        logging::clear();
+    }
 }
 
 fn start() -> Result<(), Box<dyn std::error::Error>> {
@@ -1165,6 +1246,18 @@ mod cli_tests {
         assert!(parse(&["-V"]).unwrap().version);
         assert!(parse(&["--add-path"]).unwrap().add_path);
         assert!(!parse(&[]).unwrap().version);
+    }
+
+    #[test]
+    fn background_flag_parses_short_and_long() {
+        assert!(parse(&["-b"]).unwrap().background);
+        assert!(parse(&["--background"]).unwrap().background);
+        assert!(
+            parse(&["-b", "--root", "/tmp/x", "--port", "8791"])
+                .unwrap()
+                .background
+        );
+        assert!(!parse(&[]).unwrap().background);
     }
 
     #[test]

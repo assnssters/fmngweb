@@ -32,7 +32,9 @@ test('MSI uses native service and PATH tables, explicit protected persistent ser
   assert.match(source, /<Launch Condition="Privileged"/);
   assert.match(source, /<ServiceInstall[\s\S]*?Name="WinMNG"[\s\S]*?Start="auto" Account="LocalSystem"/);
   assert.match(source, /Arguments="--windows-service --root &quot;\[DATADIR\]\.&quot;"/);
-  assert.match(source, /<ServiceControl[^>]*Start="install" Stop="both" Remove="uninstall" Wait="yes"/);
+  assert.match(source, /<ServiceControl[^>]*Name="WinMNG"[^>]*Stop="both"/);
+  assert.match(source, /<ServiceControl[^>]*Name="WinMNG"[^>]*Start="install"/);
+  assert.match(source, /<ServiceControl[^>]*Name="WinMNG"[^>]*Stop="uninstall"[^>]*Remove="uninstall"/);
   assert.match(source, /<Environment[^>]*Name="PATH"[^>]*Part="last" System="yes"/);
   assert.match(source, /Sddl="D:P\(A;OICI;FA;;;SY\)\(A;OICI;FA;;;BA\)"/);
   const dataComponent = source.match(/<Component Id="PrivateServiceData"[^>]*>[\s\S]*?<\/Component>/)?.[0];
@@ -171,12 +173,26 @@ test('authored MSI checkboxes display and submit default, restored and changed c
     const absent = expression.match(/^NOT (\w+)$/);
     if (absent) return !properties[absent[1]];
     if (/^\w+$/.test(expression)) return !!properties[expression];
+    const comparison = expression.match(/^(\w+) <> "(\w*)"$/);
+    if (comparison) return (properties[comparison[1]] || '') !== comparison[2];
+    // Property-to-property comparison, e.g. "A <> B".
+    const leftRight = expression.match(/^(\w+) <> (\w+)$/);
+    if (leftRight) return (properties[leftRight[1]] || '') !== (properties[leftRight[2]] || '');
+    // Equality is checked after the bare-property form: "A = A" is a
+    // self-comparison used by the password confirmation.
+    const equal = expression.match(/^(\w+) = (\w+)$/);
+    if (equal) return !!properties[equal[1]] && properties[equal[1]] === properties[equal[2]];
     const conjunction = expression.match(/^(\w+) AND (NOT )?(\w+)$/);
     if (conjunction) {
       const left = !!properties[conjunction[1]];
       const right = !!properties[conjunction[3]];
       return left && (conjunction[2] ? !right : right);
     }
+    // Composite expressions from the install button: OR, and chains with a
+    // final comparison such as "A AND B AND A <> B".
+    if (expression.includes(' OR ')) return expression.split(' OR ').some(part => condition(part.trim(), properties));
+    const parts = expression.split(' AND ');
+    if (parts.length > 2) return parts.every(part => condition(part, properties));
     throw new Error('Unsupported authored MSI condition: ' + expression);
   };
   const options = [['ADDTOPATH', 'PathOption'], ['INSTALLSERVICE', 'ServiceOption']];
@@ -217,9 +233,35 @@ test('authored MSI checkboxes display and submit default, restored and changed c
         if (event.Event === 'EndDialog') returned = true;
       }
       assert.ok(returned);
+      // A typed relay is always added, never removed.
+      if (properties.WINMNG_RELAY) assert.equal(properties.WINMNG_RELAY_MODE, 'add');
       assert.equal(properties.ADDTOPATH, togglePath ? (initialPath === '1' ? '0' : '1') : initialPath);
       assert.equal(properties.INSTALLSERVICE, toggleService ? (initialService === '1' ? '0' : '1') : initialService);
     }
+  }
+  // The password and its confirmation: both must match (or be empty) before
+  // the dialog closes, and no length is rejected.
+  const submit = (password, confirm) => {
+    const properties = { WINMNG_PASSWORD: password, WINMNG_PASSWORD_CONFIRM: confirm };
+    const spawned = [];
+    let returned = false;
+    for (const event of [...authored.Events].sort((left, right) => Number(left.Order) - Number(right.Order))) {
+      if (!condition(event.Condition, properties)) continue;
+      if (event.Event === 'SpawnDialog') spawned.push(event.Value);
+      if (event.Event === 'EndDialog') returned = true;
+    }
+    return { returned, spawned };
+  };
+  for (const [password, confirm] of [['secret', 'secret'], ['x'.repeat(300), 'x'.repeat(300)], ['', ''], ['short', 'short']]) {
+    assert.deepEqual(submit(password, confirm), { returned: true, spawned: [] }, 'matching password closes the dialog');
+  }
+  for (const [password, confirm, dialog] of [
+    ['secret', 'other', 'PasswordMismatchDlg'],
+    ['secret', '', 'PasswordConfirmEmptyDlg'],
+  ]) {
+    const result = submit(password, confirm);
+    assert.equal(result.returned, false, 'a mismatching confirmation keeps the dialog open');
+    assert.deepEqual(result.spawned, [dialog], 'a mismatching confirmation opens the expected modal');
   }
 });
 
@@ -229,11 +271,14 @@ test('UI exposes password, relay mode, version display and a maintenance dialog'
   // Password="yes"; both mask the value and bind it to WINMNG_PASSWORD.
   assert.match(ui, /<Control[^>]*Type="PasswordEdit"[^>]*Property="WINMNG_PASSWORD"|<Control[^>]*Type="Edit"[^>]*Property="WINMNG_PASSWORD"[^>]*Password="yes"/);
   assert.match(ui, /<Control[^>]*Type="Edit"[^>]*Property="WINMNG_RELAY"/);
-  assert.match(ui, /<Control[^>]*Type="RadioButtonGroup"[^>]*Property="WINMNG_RELAY_MODE"/);
-  for (const mode of ['add', 'remove']) {
-    assert.match(ui, new RegExp('<RadioButton Value="' + mode + '"'));
-  }
+  // The relay field only adds a relay: there is no add/remove choice.
+  assert.doesNotMatch(ui, /RadioButtonGroup|Remove relay/);
+  assert.match(ui, /Property="WINMNG_RELAY_MODE" Value="add"/);
   assert.match(ui, /Property="WINMNG_RELAY_MODE" Value="none"/);
+  // The password has a label and a confirmation field, without a length hint.
+  assert.match(ui, /<Control[^>]*Id="PasswordLabel"[^>]*Text="Password"/);
+  assert.match(ui, /<Control[^>]*Id="ConfirmPassword"[^>]*Property="WINMNG_PASSWORD_CONFIRM"/);
+  assert.doesNotMatch(ui, /at least 8/);
   assert.match(ui, /\$\(var\.Version\)/, 'UI shows the package version');
   assert.match(ui, /\[ProductVersion\]/, 'maintenance dialog shows the installed version');
   const maintenance = ui.match(/<Dialog Id="WinMNGMaintenanceDlg"[\s\S]*?<\/Dialog>/)?.[0];
@@ -256,7 +301,12 @@ test('MSI runs the installed executable for password and relay changes without s
     assert.match(source, new RegExp('<RegistryValue Name="' + name + '"[^>]*Value="\\['), name + ' is persisted');
   }
   assert.match(source, /<RegistryValue Name="RelayUrl"[^>]*Value="\[WINMNG_RELAY\]"/);
-  assert.match(source, /<RegistryValue Name="RelayMode"[^>]*Value="\[WINMNG_RELAY_MODE\]"/);
+  // The saved mode is the mode actually used (add for a typed relay, kept from
+  // a previous install otherwise), not the raw UI property.
+  assert.match(source, /<RegistryValue Name="RelayMode"[^>]*Value="\[SAVEDRELAYMODE\]"/);
+  assert.match(source, /<SetProperty Id="SAVEDRELAYMODE"[^>]*Value="add"[^>]*Condition="NEWRELAY"/);
+  assert.match(source, /<SetProperty Id="NEWRELAY"[^>]*Condition="[^"]*WINMNG_RELAY &lt;&gt; PREVIOUSRELAYURL"/, 'an unchanged relay is not re-added');
+  assert.match(source, /<SetProperty Id="SAVEDRELAYMODE"[^>]*Value="\[PREVIOUSRELAYMODE\]"[^>]*Condition="NOT NEWRELAY AND PREVIOUSRELAYMODE"/);
   assert.match(source, /Key="Software\\WinMNG\\\$\(var\.Architecture\)"/);
 
   const actions = [...source.matchAll(/<CustomAction\b[^>]*\/?>/g)].map(match => match[0]);
@@ -265,37 +315,82 @@ test('MSI runs the installed executable for password and relay changes without s
     assert.ok(action, id + ' custom action exists');
     return action;
   };
-  for (const id of ['SetPassword', 'AddRelay', 'RemoveRelay', 'RemoveRelayOnUninstall']) {
+  for (const id of ['SetPassword', 'AddRelay', 'RemoveRelayOnUninstall']) {
     const action = byId(id);
     assert.match(action, /ExeCommand=/, id + ' runs the installed executable');
     assert.match(action, /Execute="deferred"/, id + ' is deferred');
     assert.match(action, /Impersonate="no"/, id + ' runs without impersonation');
-    assert.match(action, /FileRef="ServiceExe"|Directory="INSTALLFOLDER"|BinaryRef|<FileRef/, id + ' targets the installed winmng.exe');
+    // A type 34 action is tied to the INSTALLFOLDER directory, not to the
+    // ServiceExe file component, which is absent when INSTALLSERVICE is 0.
+    assert.match(action, /Directory="INSTALLFOLDER"/, id + ' targets the installed winmng.exe');
+    assert.doesNotMatch(action, /FileRef=/, id + ' must not depend on a conditional file component');
   }
   assert.match(byId('SetPassword'), /--setpass/);
+  assert.match(byId('SetPassword'), /HideTarget="yes"/);
+  assert.match(byId('SetPassword'), /Return="check"/);
   assert.match(byId('AddRelay'), /--add-relay/);
-  assert.match(byId('RemoveRelay'), /--remove-relay/);
+  assert.match(byId('AddRelay'), /Return="ignore"/, 'an unreachable relay must not abort the install');
   assert.match(byId('RemoveRelayOnUninstall'), /--remove-relay/);
-  // Password is at least 8 characters, matching the service setup. Accept any
-  // authored guard (a condition or an error custom action) that names the
-  // property and the minimum length.
-  const passwordGuards = [...`${source}\n${read('UI.wxs')}`.matchAll(/<[^>]*WINMNG_PASSWORD[^>]*>/g)]
-    .map(match => match[0])
-    .filter(element => /Error=|WINMNG_PASSWORD &lt;/.test(element));
-  assert.ok(passwordGuards.length, 'password length guard is authored');
-  // MSI compares strings, so "shorter than 8 characters" is authored either as
-  // an explicit 8 or as the sort key "7 chars~" (greater than any 7-char value).
-  for (const guard of passwordGuards) {
-    assert.match(guard, /WINMNG_PASSWORD &lt; &quot;(7 chars~|8)&quot;|\b8\b/, 'password guard enforces the 8 character minimum');
-  }
-  // Guard in both UI and execute sequences so a quiet install is covered too.
-  assert.match(source, /<InstallUISequence>[\s\S]*?RejectShortPassword[\s\S]*?<\/InstallUISequence>/);
-  assert.match(source, /<InstallExecuteSequence>[\s\S]*?RejectShortPassword[\s\S]*?<\/InstallExecuteSequence>/);
+  assert.match(byId('RemoveRelayOnUninstall'), /Return="ignore"/);
+  // There is no password length minimum (matching winmng), so no guard rejects
+  // a short password.
+  assert.doesNotMatch(source, /RejectShortPassword/);
+  assert.doesNotMatch(`${source}\n${read('UI.wxs')}`, /WINMNG_PASSWORD &lt;(?!&gt;)/);
+  // The confirmation is never persisted or stored anywhere: it is only a UI
+  // property compared by the Install button.
+  assert.match(source, /<Property Id="WINMNG_PASSWORD_CONFIRM"[^>]*Hidden="yes"/);
+  assert.doesNotMatch(source.replace(/<Property Id="WINMNG_PASSWORD_CONFIRM"[^>]*\/>/, ''), /WINMNG_PASSWORD_CONFIRM/);
   // The uninstall relay removal runs only for a full uninstall.
   const execute = source.match(/<InstallExecuteSequence>[\s\S]*?<\/InstallExecuteSequence>/)?.[0] || '';
+  // The password is only applied when nonempty (empty keeps the current one).
+  const passwordRuns = [...execute.matchAll(/<Custom Action="Set(?:SetPasswordData|Password)"[^>]*>/g)].map(match => match[0]);
+  assert.equal(passwordRuns.length, 2);
+  for (const run of passwordRuns) assert.match(run, /Condition="WINMNG_PASSWORD AND/);
   assert.match(execute, /<Custom Action="RemoveRelayOnUninstall"[^>]*Condition="REMOVE ~= &quot;ALL&quot;|REMOVE="ALL"/);
   assert.doesNotMatch(source, /<CustomAction[^>]*(Script=|DllEntry=|ScriptSink)/);
   assert.doesNotMatch(source, /<RemoveFile\b|<RemoveFolder\b/);
+});
+
+test('service and deferred actions are sequenced without depending on optional actions', () => {
+  const source = read('Product.wxs');
+  const execute = source.match(/<InstallExecuteSequence>[\s\S]*?<\/InstallExecuteSequence>/)?.[0] || '';
+  // Every "After" anchor of a scheduled action must exist in this sequence,
+  // otherwise Windows Installer fails with an "installer error" (1603).
+  const scheduled = [...execute.matchAll(/<Custom\b[^>]*Action="([^"]+)"[^>]*>/g)];
+  const names = new Set([...source.matchAll(/<CustomAction\b[^>]*Id="([^"]+)"/g)].map(match => match[1]));
+  // SetProperty actions are sequence entries too (they get Id/Action names).
+  for (const match of source.matchAll(/<SetProperty\b[^>]*>/g)) {
+    for (const name of match[0].matchAll(/(?:Id|Action)="([^"]+)"/g)) names.add(name[1]);
+  }
+  // Standard actions used as anchors in this product.
+  const standard = new Set(['InstallFiles', 'InstallValidate', 'InstallInitialize', 'InstallServices', 'StartServices']);
+  const inSequence = new Set(scheduled.map(match => match[1]));
+  const setProperties = [...source.matchAll(/<SetProperty\b[^>]*>/g)].map(match => match[0]);
+  const setPropertyNames = new Set();
+  for (const element of setProperties) {
+    for (const name of element.matchAll(/(?:Id|Action)="([^"]+)"/g)) setPropertyNames.add(name[1]);
+  }
+  for (const [, action] of scheduled) {
+    const element = execute.match(new RegExp('<Custom[^>]*Action="' + action + '"[^>]*>'))[0];
+    const after = element.match(/After="([^"]+)"/)?.[1];
+    if (!after) continue;
+    assert.ok(names.has(after) || standard.has(after), action + ' follows an action that exists (' + after + ')');
+    // An anchor that is itself a custom action must be scheduled here.
+    if (names.has(after)) assert.ok(inSequence.has(after) || setPropertyNames.has(after), action + ' anchor ' + after + ' is scheduled');
+  }
+  // The password/relay actions run after the files they execute are installed.
+  for (const action of ['SetSetPasswordData', 'SetPassword', 'SetAddRelayData', 'AddRelay']) {
+    assert.match(execute, new RegExp('<Custom Action="' + action + '"[^>]*After="'), action + ' has a sequence anchor');
+  }
+  assert.match(execute, /<Custom Action="SetSetPasswordData"[^>]*After="InstallFiles"/);
+  // The uninstall relay removal runs before RemoveFiles (while the exe exists).
+  assert.match(execute, /<Custom Action="SetRemoveRelayOnUninstallData"[^>]*After="InstallValidate"/);
+  // No action starts the service by custom action any more; ServiceControl
+  // stops/starts it and no sequence entry references a missing action.
+  assert.doesNotMatch(source, /Id="StartWinMNG"/);
+  assert.doesNotMatch(source, /Action="StartWinMNG"/);
+  assert.doesNotMatch(source, /Id="RemoveRelay"/);
+  assert.doesNotMatch(source, /Action="RemoveRelay"/);
 });
 
 test('MSI builder is pinned, checks PE architecture and publishes only MSI', () => {

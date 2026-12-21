@@ -327,6 +327,7 @@ test('editor ignores late file reads, blocks duplicate saves and uses bundled sy
     h.requests[0].resolve({ content: 'old document' });
     await old;
     assert.equal(editor.value, 'new document');
+    editor.value = 'new document, edited';
     const saved = h.context.saveFileEditor();
     h.context.saveFileEditor();
     assert.equal(h.requests.length, 3, 'duplicate click does not start a second write');

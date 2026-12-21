@@ -4,27 +4,29 @@
 {% block content %}
 <script>
 window.WinMNGSettings?.registerTranslations({vi:{
-  'Loading…':'Đang tải…','This module has no HTML interface.':'Module không có giao diện HTML.',
-  'Save configuration':'Lưu cấu hình','Delete module':'Xóa module','(empty)':'(trống)',
-  'Save file':'Lưu file','Error: ':'Lỗi: ','Delete this module?':'Xóa module này?',
+  'Loading…':'Đang tải…','This module has no HTML interface.':'Module này không có giao diện HTML.',
+  'Save configuration':'Lưu cấu hình','Delete module':'Xoá module','(empty)':'(trống)',
+  'Save file':'Lưu tệp','Error: ':'Lỗi: ','Delete this module?':'Xoá module này?',
   'Refresh':'Tải lại','Module interface':'Giao diện module',
-  'The module interface is unavailable. Configuration is still available. Update the module in Module Store or upload its complete ZIP to restore the interface.':'Không tải được giao diện module. Bạn vẫn có thể chỉnh cấu hình. Cập nhật module trong Kho module hoặc tải lên ZIP đầy đủ để khôi phục giao diện.',
+  'Parent folder':'Thư mục cha',
+  'The module interface is unavailable. Configuration is still available. Update the module in Module Store or upload its complete ZIP to restore the interface.':'Không tải được giao diện module. Bạn vẫn có thể chỉnh cấu hình. Hãy cập nhật module trong Kho module hoặc tải lên gói ZIP đầy đủ để khôi phục giao diện.',
   'Interface':'Giao diện','Configuration':'Cấu hình','Output':'Đầu ra','Files':'Tệp','Upload':'Tải lên','Update ZIP':'Cập nhật ZIP',
-  'Running':'Đang chạy','Stopped':'Đã dừng','Previous':'Trước','Next':'Sau','Filter files':'Lọc tên tệp',
-  'Choose ZIP':'Chọn ZIP','No file selected':'Chưa chọn file','Choose a ZIP file first.':'Hãy chọn file ZIP trước.',
-  'Browse':'Duyệt','File picker is unavailable.':'Không thể mở hộp chọn tệp.',
+  'Running':'Đang chạy','Stopped':'Đã dừng','Previous':'Trang trước','Next':'Trang sau','Filter files':'Lọc tên tệp',
+  'Choose ZIP':'Chọn tệp ZIP','No file selected':'Chưa chọn tệp','Choose a ZIP file first.':'Hãy chọn tệp ZIP trước.',
+  'Browse':'Chọn…','File picker is unavailable.':'Không mở được hộp chọn tệp.',
   'ZIP packages must be no larger than 128 MiB.':'Gói ZIP không được quá 128 MiB.',
-  'Uploading…':'Đang tải lên…','Updating…':'Đang cập nhật…','Update complete':'Cập nhật hoàn tất',
-  'Update failed: ':'Cập nhật lỗi: ','Configuration saved':'Đã lưu cấu hình','Saving…':'Đang lưu…',
-  'File saved':'Đã lưu tệp','Action completed. See the Output tab.':'Đã thực hiện. Xem tab Đầu ra.',
-  'An operation is already in progress.':'Một thao tác đang được thực hiện.',
-  'Module is running or an installation is busy. Finish that operation, then retry.':'Module đang chạy hoặc có gói đang cài. Hãy kết thúc thao tác đó rồi thử lại.',
-  'The request timed out. Refresh to check the result before retrying.':'Yêu cầu quá hạn. Tải lại để kiểm tra kết quả trước khi thử lại.',
-  'Upload failed. Check your connection and try again.':'Tải lên lỗi. Kiểm tra kết nối rồi thử lại.',
-  'Auto refresh':'Tự tải lại','No matching files':'Không có tệp phù hợp',
-  'The ZIP must contain a manifest with the same module ID.':'ZIP phải chứa manifest có cùng ID module.',
-  'Existing configuration, data/ and files outside the package are kept. Other package files replace files with the same path.':'Cấu hình hiện có, data/ và các tệp ngoài gói được giữ lại. Các tệp khác trong gói thay thế tệp có cùng đường dẫn.',
-  'Use this module’s own actions to stop it before updating.':'Dùng hành động của module để dừng module trước khi cập nhật.'
+  'Uploading…':'Đang tải lên…','Updating…':'Đang cập nhật…','Update complete':'Đã cập nhật xong',
+  'Update failed: ':'Cập nhật thất bại: ','Configuration saved':'Đã lưu cấu hình','Saving…':'Đang lưu…',
+  'File saved':'Đã lưu tệp','Action completed. See the Output tab.':'Đã thực hiện xong. Xem kết quả ở tab Đầu ra.',
+  'An operation is already in progress.':'Đang có thao tác khác chạy. Hãy chờ thao tác đó xong.',
+  'Module is running or an installation is busy. Finish that operation, then retry.':'Module đang chạy hoặc đang cài gói. Hãy kết thúc thao tác đó rồi thử lại.',
+  'The request timed out. Refresh to check the result before retrying.':'Yêu cầu đã hết thời gian chờ. Hãy tải lại để kiểm tra kết quả trước khi thử lại.',
+  'Upload failed. Check your connection and try again.':'Tải lên thất bại. Kiểm tra kết nối rồi thử lại.',
+  'Upload cancelled':'Đã huỷ tải lên',
+  'Auto refresh':'Tự động tải lại','No matching files':'Không có tệp phù hợp',
+  'The ZIP must contain a manifest with the same module ID.':'Gói ZIP phải chứa manifest có cùng ID module.',
+  'Existing configuration, data/ and files outside the package are kept. Other package files replace files with the same path.':'Cấu hình hiện có, thư mục data/ và các tệp nằm ngoài gói được giữ nguyên. Các tệp khác trong gói sẽ thay thế tệp có cùng đường dẫn.',
+  'Use this module’s own actions to stop it before updating.':'Hãy dùng chính các hành động của module để dừng nó trước khi cập nhật.'
 }});
 </script>
 <div class="module-detail">
@@ -388,7 +390,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
       xhr.onload = () => { let data; try { data = JSON.parse(xhr.responseText); } catch (_) { data = {}; } if (xhr.status < 200 || xhr.status >= 300 || data.error) { const error = new Error(data.error || `HTTP ${xhr.status}`); error.status = xhr.status; reject(error); } else resolve(data); };
       xhr.onerror = () => reject(new Error(text('Upload failed. Check your connection and try again.')));
       xhr.ontimeout = () => reject(new Error(text('The request timed out. Refresh to check the result before retrying.')));
-      xhr.onabort = () => reject(new Error('Upload cancelled')); xhr.send(form);
+      xhr.onabort = () => reject(new Error(text('Upload cancelled'))); xhr.send(form);
     });
   }
   $('module-update-pick').addEventListener('click',() => $('module-update-file').click());

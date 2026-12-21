@@ -5,6 +5,7 @@
 <div class="settings-page">
     <h1 data-i18n="nav.settings">Settings</h1>
     <p class="settings-description" data-i18n="settings.description">Preferences are saved in this browser and apply immediately.</p>
+    <p class="settings-description" id="settings-language-notice" hidden><span data-i18n="settings.languageHint">Changing the language also translates the menu, the Module Store and module pages.</span> <a href="" id="settings-language-reload" data-i18n="settings.reload">Reload</a></p>
     <section class="settings-card" aria-labelledby="settings-interface-title">
         <h2 id="settings-interface-title" data-i18n="settings.interface">Interface</h2>
         <div class="settings-row">
@@ -53,13 +54,23 @@ Hello, terminal!</div>
 <script>
 (() => {
     const preferences = window.WinMNGSettings;
+    preferences?.registerTranslations({vi:{
+        'settings.languageHint':'Đổi ngôn ngữ cũng dịch menu, Kho module và các trang module.',
+        'settings.reload':'Tải lại trang'
+    }});
     const language = document.getElementById('settings-language');
     const theme = document.getElementById('settings-theme');
     const font = document.getElementById('settings-terminal-font-size');
     const fontValue = document.getElementById('settings-terminal-font-value');
     const preview = document.getElementById('settings-terminal-preview');
     const status = document.getElementById('settings-save-status');
+    const languageNotice = document.getElementById('settings-language-notice');
+    let shownLanguage = null;
     function render(settings) {
+        // Labels update live, but text registered by each page script is only
+        // rebuilt on load, so point that out after switching language.
+        if (shownLanguage !== null && shownLanguage !== settings.language && languageNotice) languageNotice.hidden = false;
+        shownLanguage = settings.language;
         language.value = settings.language;
         theme.value = preferences.getTheme();
         if (font) font.value = settings.terminalFontSize;
@@ -72,7 +83,7 @@ Hello, terminal!</div>
     language.addEventListener('change', () => { preferences.set({ language: language.value }); saved(); });
     theme.addEventListener('change', () => { preferences.setTheme(theme.value); saved(); });
     font?.addEventListener('input', () => { preferences.set({ terminalFontSize: font.value }); saved(); });
-    document.getElementById('settings-reset').addEventListener('click', () => { preferences.reset(); render(preferences.get()); saved(); });
+    document.getElementById('settings-reset').addEventListener('click', () => { preferences.reset(); if (languageNotice) languageNotice.hidden = true; render(preferences.get()); saved(); });
     preferences.subscribe(render);
     window.addEventListener('winmng:theme', () => { theme.value = preferences.getTheme(); });
     render(preferences.get());

@@ -238,14 +238,14 @@
 
 <script>
     window.WinMNGSettings?.registerTranslations({ vi: {
-        performance: 'Hiệu năng', processes: 'Tiến trình và dịch vụ', overallUtilization: 'Tổng mức sử dụng',
+        performance: 'Hiệu năng', processes: 'Tiến trình và dịch vụ', overallUtilization: 'Mức sử dụng tổng',
         logicalProcessors: 'Bộ xử lý logic', utilization: 'Mức sử dụng', speed: 'Tốc độ', cores: 'Nhân CPU', uptime: 'Thời gian hoạt động',
-        memory: 'Bộ nhớ (RAM)', inUse: 'Đang dùng', available: 'Khả dụng', disks: 'Ổ đĩa',
+        memory: 'Bộ nhớ (RAM)', inUse: 'Đang dùng', available: 'Còn trống', disks: 'Ổ đĩa',
         readSpeed: 'Tốc độ đọc', writeSpeed: 'Tốc độ ghi', network: 'Mạng', refresh: 'Làm mới',
         name: 'Tên', status: 'Trạng thái', user: 'Người dùng', priority: 'Ưu tiên', actions: 'Thao tác',
-        previousCores: 'Trước', nextCores: 'Tiếp', unavailable: 'Không khả dụng',
+        previousCores: 'Trước', nextCores: 'Tiếp', unavailable: 'Không có dữ liệu',
         metricsRetry: 'Mất kết nối. Đang thử lại…', processLoading: 'Đang tải tiến trình…',
-        processEmpty: 'Không tìm thấy tiến trình.', processRetry: 'Không tải được tiến trình. Đang thử lại…'
+        processEmpty: 'Không có tiến trình nào.', processRetry: 'Không tải được tiến trình. Đang thử lại…'
     } });
     function dashboardText(key, fallback) {
         return window.WinMNGSettings?.t(key, fallback) || fallback;

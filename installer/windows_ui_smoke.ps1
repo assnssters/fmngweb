@@ -121,7 +121,70 @@ try {
         $match = [regex]::Match($Content, '(?m)^Property\(S\): ' + [regex]::Escape($Property) + ' = ([^\r\n]*)\r?$')
         if (-not $match.Success -or $match.Groups[1].Value.TrimEnd('\') -ine $Expected.TrimEnd('\')) { throw "$Label submitted the wrong $Property folder." }
     }
-    function Invoke-UiCase([string]$Label, [string]$PathChoice, [string]$ServiceChoice, [bool]$TogglePath, [bool]$ToggleService, [bool]$Restored, [string]$SelectedFolder = '', [bool]$UseBrowse = $false) {
+    function Find-PasswordEdits {
+        # The path edit is a PathEdit (RichEdit20W or Edit); the password and
+        # confirmation are masked Edits (ES_PASSWORD). Return both masked ones
+        # ordered by control id, and the unmasked path edit.
+        $masked = @()
+        $plain = @()
+        foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
+            foreach ($control in [WinMNGInstallerUI]::Children($window)) {
+                if (-not [WinMNGInstallerUI]::Visible($control)) { continue }
+                $class = [WinMNGInstallerUI]::ClassName($control)
+                if ($class -notin @('Edit', 'RichEdit20W')) { continue }
+                $style = [WinMNGInstallerUI]::Style($control)
+                $entry = [pscustomobject]@{ Control = $control; Id = [WinMNGInstallerUI]::Id($control); Text = [WinMNGInstallerUI]::RawText($control) }
+                if (($style -band 0x20) -ne 0) { $masked += $entry } else { $plain += $entry }
+            }
+        }
+        return [pscustomobject]@{ Masked = @($masked | Sort-Object Id); Plain = @($plain | Sort-Object Id) }
+    }
+    function Type-Password([string]$Password, [string]$Confirm) {
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        do {
+            $edits = Find-PasswordEdits
+            if ($edits.Masked.Count -eq 2) { break }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if ($edits.Masked.Count -ne 2) { throw "Expected a password and a confirmation field, found $($edits.Masked.Count) masked edits." }
+        [WinMNGInstallerUI]::SetText($edits.Masked[0].Control, $Password)
+        [WinMNGInstallerUI]::SetText($edits.Masked[1].Control, $Confirm)
+    }
+    function Type-Relay([string]$Relay) {
+        # The path edit and the relay edit are the two unmasked edits; the path
+        # holds the install folder, so the other one (empty) is the relay.
+        # Controls appear while the dialog opens: retry until the deadline.
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        do {
+            $edits = Find-PasswordEdits
+            $candidates = @($edits.Plain | Where-Object { $_.Text.TrimEnd('\') -ine $installFolder.TrimEnd('\') })
+            if ($candidates.Count -eq 1) { break }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if ($candidates.Count -ne 1) {
+            $dump = ($edits.Plain | ForEach-Object { "id=$($_.Id) text='$($_.Text)'" }) -join '; '
+            throw "Expected exactly one relay edit. Plain edits: $dump"
+        }
+        [WinMNGInstallerUI]::SetText($candidates[0].Control, $Relay)
+    }
+    function Find-VisibleText([string]$Text) {
+        foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
+            foreach ($control in [WinMNGInstallerUI]::Children($window)) {
+                if ([WinMNGInstallerUI]::Visible($control) -and [WinMNGInstallerUI]::Text($control) -eq $Text) { return $control }
+            }
+        }
+        return [IntPtr]::Zero
+    }
+    function Wait-VisibleText([string]$Text, [int]$Seconds = 10) {
+        $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
+        do {
+            $control = Find-VisibleText $Text
+            if ($control -ne [IntPtr]::Zero) { return $control }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw "Installer dialog did not show '$Text'."
+    }
+    function Invoke-UiCase([string]$Label, [string]$PathChoice, [string]$ServiceChoice, [bool]$TogglePath, [bool]$ToggleService, [bool]$Restored, [string]$SelectedFolder = '', [bool]$UseBrowse = $false, [string]$Password = '', [string]$Confirm = '', [string]$Relay = '', [string]$Mismatch = '') {
         if ($Restored) {
             $registry.SetValue('Path', $PathChoice)
             $registry.SetValue('Service', $ServiceChoice)
@@ -143,7 +206,11 @@ try {
                     if ($text) { $controls[$text] = $control }
                 }
             }
-            if ($controls.ContainsKey('Add WinMNG to the system PATH') -and $controls.ContainsKey('Run automatically as a Windows service') -and $controls.ContainsKey('Install')) { break }
+            if ($controls.ContainsKey('Add WinMNG to the system PATH') -and $controls.ContainsKey('Run automatically as a Windows service') -and $controls.ContainsKey('Install')) {
+                # Wait for the edit controls too: they appear with the dialog.
+                $edits = Find-PasswordEdits
+                if ($edits.Masked.Count -eq 2 -and $edits.Plain.Count -ge 1) { break }
+            }
             Start-Sleep -Milliseconds 100
         } while ([DateTime]::UtcNow -lt $deadline)
         if (-not $controls.ContainsKey('Install')) { throw "$Label did not show the authored install dialog. Visible text: $($controls.Keys -join '; ')" }
@@ -229,7 +296,21 @@ try {
             [WinMNGInstallerUI]::Focus($controls['Install'])
             $expectedInstallFolder = $SelectedFolder
         }
+        if ($Password) { Type-Password $Password $Confirm }
+        if ($Relay) { Type-Relay $Relay }
         [WinMNGInstallerUI]::Click($controls['Install'])
+        if ($Mismatch) {
+            # A mismatching confirmation must open a modal and keep the dialog
+            # open. Dismiss the modal, correct the confirmation, then install.
+            $ok = Wait-VisibleText $Mismatch
+            [WinMNGInstallerUI]::Click($ok)
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            while (-not $process.HasExited -and (Find-VisibleText 'Install') -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            if ($process.HasExited) { throw "$Label exited after the mismatch modal: $($process.ExitCode)" }
+            if ((Find-VisibleText 'Install') -eq [IntPtr]::Zero) { throw "$Label did not keep the dialog open after the mismatch modal." }
+            Type-Password $Password $Password
+            [WinMNGInstallerUI]::Click($controls['Install'])
+        }
         $deadline = [DateTime]::UtcNow.AddSeconds(40)
         do {
             if ($process.HasExited) { break }
@@ -248,6 +329,17 @@ try {
             if ($content -notmatch ('(?m)^Property\(S\): ' + $entry[0] + ' = ' + $entry[1] + '\s*$')) { throw "$Label submitted the wrong $($entry[0]) value." }
         }
         Assert-SubmittedFolder $content 'INSTALLFOLDER' $expectedInstallFolder $Label
+        if ($Password) {
+            # The password never appears in the log, but the action that consumes
+            # it must be scheduled with the typed value.
+            if ($content -notmatch 'SetSetPasswordData') { throw "$Label did not schedule the password action." }
+            if ($content -match [regex]::Escape($Password)) { throw "$Label exposed the password in the MSI log." }
+        }
+        if ($Relay) {
+            if ($content -notmatch 'SetAddRelayData') { throw "$Label did not schedule the relay action." }
+            if ($content -notmatch ('(?m)^Property\(S\): WINMNG_RELAY = ' + [regex]::Escape($Relay) + '\s*$')) { throw "$Label submitted the wrong relay." }
+            if ($content -notmatch ('(?m)^Property\(S\): NEWRELAY = 1\s*$')) { throw "$Label did not mark the relay for adding." }
+        }
         Assert-SubmittedFolder $content 'DATADIR' $dataFolder $Label
         # AppSearch ran in UI and will be skipped in execute. Its secure public
         # results must survive elevation independently of the editable targets.
@@ -268,6 +360,13 @@ try {
     }
     Invoke-UiCase 'defaults' '1' '1' $false $false $false
     Invoke-UiCase 'unicode-path-edit' '1' '1' $false $false $false (Join-Path $temporary 'Ứng dụng đã chọn & sửa')
+    Invoke-UiCase 'password' '0' '0' $false $false $false '' $false 'Smoke-Password-123' 'Smoke-Password-123'
+    Invoke-UiCase 'password-long' '0' '0' $false $false $false '' $false ('X' * 300) ('X' * 300)
+    # A confirmation that differs (or is empty) opens a modal and keeps the
+    # dialog open; the corrected password installs afterwards.
+    Invoke-UiCase 'password-mismatch' '0' '0' $false $false $false '' $false 'Smoke-Password-123' 'Smoke-Password-456' '' 'The password and the confirmation do not match.'
+    Invoke-UiCase 'password-confirm-empty' '0' '0' $false $false $false '' $false 'Smoke-Password-123' '' '' 'Enter the password again in Confirm Password.'
+    Invoke-UiCase 'relay' '1' '1' $false $false $false '' $false '' '' '127.0.0.1:8766'
     Invoke-UiCase 'unicode-folder-chooser' '1' '1' $false $false $false (Join-Path $temporary 'Thư mục đã duyệt & chọn') $true
     foreach ($pathChoice in @('0', '1')) {
         foreach ($serviceChoice in @('0', '1')) {
@@ -280,7 +379,7 @@ try {
         }
     }
     $successful = $true
-    Write-Output 'Native MSI UI defaults, Unicode path edit/folder chooser, 16 independent checkbox combinations and four restored choices passed.'
+    Write-Output 'Native MSI UI defaults, Unicode path edit/folder chooser, password/confirmation (including a long one and a mismatch modal), relay, 16 independent checkbox combinations and four restored choices passed.'
 } finally {
     if ($process) {
         if (-not $process.HasExited) {

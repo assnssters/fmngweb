@@ -27,11 +27,13 @@
     <?else?>
     <Property Id="WINMNG_RELAY" Secure="yes" />
     <?endif?>
-    <?ifdef RelayMode ?>
-    <Property Id="WINMNG_RELAY_MODE" Secure="yes" Value="$(var.RelayMode)" />
-    <?else?>
+    <!-- The confirmation is only compared in the dialog; it is never used
+         outside the UI and never stored. -->
+    <Property Id="WINMNG_PASSWORD_CONFIRM" Secure="yes" Hidden="yes" />
+    <!-- The dialog only adds a relay; it publishes mode "add" for a typed
+         relay and "none" otherwise. RelayUrl and RelayMode are persisted beside
+         the other choices below so uninstall removes what was added. -->
     <Property Id="WINMNG_RELAY_MODE" Secure="yes" Value="none" />
-    <?endif?>
     <!-- AppSearch skips execute after running in UI. Secure its results so the
          elevated server retains maintenance guards and architecture checks. -->
     <Property Id="PREVIOUSINSTALLFOLDER" Secure="yes"><RegistrySearch Id="FindInstallFolder" Root="HKLM" Key="Software\WinMNG\$(var.Architecture)" Name="InstallFolder" Type="raw" Bitness="always64" /></Property>
@@ -55,62 +57,85 @@
          an explicit PREVIOUSPATH=0 must not fall through to the default 1. -->
     <SetProperty Id="ADDTOPATH" Action="DefaultPathChoice" Value="1" After="RestorePathChoice" Sequence="first" Condition="NOT ADDTOPATH AND NOT PREVIOUSPATH" />
     <SetProperty Id="ADDTOPATH" Action="DefaultPathChoiceZero" Value="0" After="DefaultPathChoice" Sequence="first" Condition="NOT ADDTOPATH AND PREVIOUSPATH" />
-    <!-- Relay choice is restored like the PATH/service choices. RelayMode feeds
-         the install dialog radio group; RelayUrl feeds the relay edit box
-         (UI.wxs restores it in the UI sequence). Sequence 'both' so a quiet or
-         maintenance install has the values for persistence and uninstall. -->
-    <SetProperty Id="RelayMode" Action="RestoreRelayMode" Value="[PREVIOUSRELAYMODE]" After="DefaultPathChoiceZero" Sequence="both" Condition="NOT RelayMode AND PREVIOUSRELAYMODE" />
-    <SetProperty Id="RelayUrl" Action="RestoreRelayUrl" Value="[PREVIOUSRELAYURL]" After="RestoreRelayMode" Sequence="both" Condition="NOT RelayUrl AND PREVIOUSRELAYURL" />
-    <SetProperty Id="RelayMode" Action="DefaultRelayMode" Value="none" After="RestoreRelayUrl" Sequence="both" Condition="NOT RelayMode" />
+    <!-- Relay URL is restored into the edit field (WINMNG_RELAY) like the
+         PATH/service choices, in both sequences so a quiet or maintenance
+         install also keeps the value for persistence and uninstall. The dialog
+         only adds a relay; there is no saved "remove" mode to restore. -->
+    <SetProperty Id="WINMNG_RELAY" Action="RestoreRelayUrl" Value="[PREVIOUSRELAYURL]" After="DefaultPathChoiceZero" Sequence="both" Condition="NOT WINMNG_RELAY AND PREVIOUSRELAYURL" />
+    <!-- A relay is added only when one was typed (the dialog publishes mode
+         "add") and it differs from the relay already configured: a repair
+         with an unchanged relay must not probe or re-add it. -->
+    <SetProperty Id="NEWRELAY" Action="MarkNewRelay" Value="1" After="RestoreRelayUrl" Sequence="execute" Condition="WINMNG_RELAY AND WINMNG_RELAY_MODE = &quot;add&quot; AND WINMNG_RELAY &lt;&gt; PREVIOUSRELAYURL" />
+    <!-- Persist the mode actually used. A typed relay is added ("add"), so
+         uninstall removes it. With no new relay the earlier mode is kept, so a
+         relay added by a previous install is still removed on uninstall. -->
+    <SetProperty Id="SAVEDRELAYMODE" Action="SaveRelayModeAdd" Value="add" After="MarkNewRelay" Sequence="execute" Condition="NEWRELAY" />
+    <SetProperty Id="SAVEDRELAYMODE" Action="SaveRelayModeKeep" Value="[PREVIOUSRELAYMODE]" After="SaveRelayModeAdd" Sequence="execute" Condition="NOT NEWRELAY AND PREVIOUSRELAYMODE" />
+    <SetProperty Id="SAVEDRELAYMODE" Action="SaveRelayModeDefault" Value="none" After="SaveRelayModeKeep" Sequence="execute" Condition="NOT SAVEDRELAYMODE" />
     <!-- Uninstall: remove the relay the installer added, using the persisted URL.
          Runs before RemoveFiles (After InstallValidate) because the executable
          is deleted later in the sequence. A major upgrade's RemoveExistingProducts
          runs at InstallInitialize with UPGRADINGPRODUCTCODE set: the new product
          keeps RelayUrl, so the removal is skipped and the relay survives. -->
-    <SetProperty Id="REMOVEWINMNGRELAY" Action="RemovePersistedRelay" Value="[PREVIOUSRELAYURL]" Before="InstallValidate" Sequence="execute" Condition="NOT UPGRADINGPRODUCTCODE AND PREVIOUSRELAYURL AND PREVIOUSRELAYMODE = &quot;add&quot;" />
+    <SetProperty Id="REMOVEWINMNGRELAY" Action="RemovePersistedRelay" Value="[PREVIOUSRELAYURL]" Before="InstallValidate" Sequence="execute" Condition="REMOVE ~= &quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE AND PREVIOUSRELAYURL AND PREVIOUSRELAYMODE = &quot;add&quot;" />
+    <!-- Maintenance (repair, or "update" from Add/remove programs) reinstalls
+         files under a running WinMNG service. ServiceControl (see the
+         component below) stops it before the files are replaced and starts it
+         again afterwards, so an update leaves WinMNG running. Uninstall stops
+         it before removal. No custom action starts the service: a custom
+         action running when no service exists was what failed the whole
+         install with "a program run as part of the setup did not finish". -->
     <!-- Installed conditional components are not reselected during repair.
          Reject new choices before costing rather than persisting values that
          disagree with the actual service/PATH components. Major upgrades are
          fresh products and can choose different options. -->
     <CustomAction Id="RejectMaintenanceChoiceChange" Error="Repair keeps the installed PATH and service choices. To change them, upgrade WinMNG or uninstall and reinstall it. Your data is preserved." />
-    <!-- The service account can be a short password, but a web admin password
-         must have 8 characters. Reject a short typed password before any
-         costing or file changes; an empty value means "keep the current one". -->
-    <CustomAction Id="RejectShortPassword" Error="The administrator password must contain at least 8 characters." />
     <!-- Deferred, no impersonation: these run as LocalSystem from the installed
          executable, after InstallFiles and before InstallServices/StartServices
          so the service starts with the new password and relay. Each action's
          CustomActionData is written by the matching type 51 action below; the
          password target is hidden so its value never reaches the log. -->
+    <!-- Type 34 custom actions run the installed executable with INSTALLFOLDER
+         as the working directory. They do not reference the ServiceExe File
+         element: that component is absent when INSTALLSERVICE is 0, and a
+         deferred action referencing a missing file fails the install. Empty
+         values are guarded in the sequence conditions below. -->
     <!-- Windows Installer cannot write a secret file without a script
          action, which this product intentionally does not ship, so the
          password is passed on the command line of the deferred action. It is
          hidden from the MSI log (HideTarget) and the action only runs during
          an elevated install; the process-command-line exposure lasts for the
          few milliseconds the setpass command runs. -->
-    <CustomAction Id="SetPassword" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" ExeCommand="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --setpass &quot;[WINMNG_PASSWORD]&quot;" />
-    <CustomAction Id="AddRelay" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --add-relay &quot;[WINMNG_RELAY]&quot;" />
-    <CustomAction Id="RemoveRelay" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --remove-relay &quot;[WINMNG_RELAY]&quot;" />
-    <CustomAction Id="RemoveRelayOnUninstall" FileRef="ServiceExe" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --remove-relay &quot;[REMOVEWINMNGRELAY]&quot;" />
+    <CustomAction Id="SetPassword" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" ExeCommand="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --setpass &quot;[WINMNG_PASSWORD]&quot;" />
+    <!-- A relay add is a convenience: an unreachable relay must not abort an
+         otherwise valid install, so this action cannot fail the setup. -->
+    <CustomAction Id="AddRelay" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --add-relay &quot;[WINMNG_RELAY]&quot;" />
+    <!-- Removal runs before RemoveFiles, while the executable exists, and is
+         also non-fatal: a relay the installer never added must not block an
+         uninstall. -->
+    <CustomAction Id="RemoveRelayOnUninstall" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --remove-relay &quot;[REMOVEWINMNGRELAY]&quot;" />
     <!-- Type 51 actions copy the public properties into each deferred action's
          CustomActionData just before it runs. -->
     <CustomAction Id="SetSetPasswordData" Property="SetPassword" Value="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --setpass &quot;[WINMNG_PASSWORD]&quot;" Execute="immediate" />
     <CustomAction Id="SetAddRelayData" Property="AddRelay" Value="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --add-relay &quot;[WINMNG_RELAY]&quot;" Execute="immediate" />
-    <CustomAction Id="SetRemoveRelayData" Property="RemoveRelay" Value="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --remove-relay &quot;[WINMNG_RELAY]&quot;" Execute="immediate" />
     <CustomAction Id="SetRemoveRelayOnUninstallData" Property="RemoveRelayOnUninstall" Value="&quot;[INSTALLFOLDER]winmng.exe&quot; --root &quot;[DATADIR].&quot; --remove-relay &quot;[REMOVEWINMNGRELAY]&quot;" Execute="immediate" />
     <InstallUISequence>
       <Custom Action="RejectMaintenanceChoiceChange" After="DefaultPathChoiceZero" Condition="Installed AND NOT (REMOVE ~= &quot;ALL&quot;) AND (ADDTOPATH &lt;&gt; PREVIOUSPATH OR INSTALLSERVICE &lt;&gt; PREVIOUSSERVICE)" />
-      <Custom Action="RejectShortPassword" After="RejectMaintenanceChoiceChange" Condition="WINMNG_PASSWORD AND WINMNG_PASSWORD &lt; &quot;7 chars~&quot;" />
     </InstallUISequence>
     <InstallExecuteSequence>
       <Custom Action="RejectMaintenanceChoiceChange" After="DefaultPathChoiceZero" Condition="Installed AND NOT (REMOVE ~= &quot;ALL&quot;) AND (ADDTOPATH &lt;&gt; PREVIOUSPATH OR INSTALLSERVICE &lt;&gt; PREVIOUSSERVICE)" />
-      <Custom Action="RejectShortPassword" After="RejectMaintenanceChoiceChange" Condition="WINMNG_PASSWORD AND WINMNG_PASSWORD &lt; &quot;7 chars~&quot;" />
+      <!-- Password and relay actions are deferred and run after InstallFiles:
+           the executable they run is the newly installed one. The extra
+           INSTALLED check keeps them out of uninstall; the relay condition
+           also excludes a relay that is already configured. -->
       <Custom Action="SetSetPasswordData" After="InstallFiles" Condition="WINMNG_PASSWORD AND (NOT Installed OR REINSTALL)" />
       <Custom Action="SetPassword" After="SetSetPasswordData" Condition="WINMNG_PASSWORD AND (NOT Installed OR REINSTALL)" />
-      <Custom Action="SetAddRelayData" After="SetPassword" Condition="WINMNG_RELAY AND WINMNG_RELAY_MODE = &quot;add&quot;" />
-      <Custom Action="AddRelay" After="SetAddRelayData" Condition="WINMNG_RELAY AND WINMNG_RELAY_MODE = &quot;add&quot;" />
-      <Custom Action="SetRemoveRelayData" After="AddRelay" Condition="WINMNG_RELAY AND WINMNG_RELAY_MODE = &quot;remove&quot;" />
-      <Custom Action="RemoveRelay" After="SetRemoveRelayData" Condition="WINMNG_RELAY AND WINMNG_RELAY_MODE = &quot;remove&quot;" />
+      <Custom Action="SetAddRelayData" After="SetPassword" Condition="NEWRELAY" />
+      <Custom Action="AddRelay" After="SetAddRelayData" Condition="NEWRELAY" />
+      <!-- Uninstall: remove the relay the MSI added using the persisted URL.
+           Runs before RemoveFiles because the executable is deleted later.
+           A major upgrade removes the old product with UPGRADINGPRODUCTCODE
+           set; its relay is kept for the new product. -->
       <Custom Action="SetRemoveRelayOnUninstallData" After="InstallValidate" Condition="REMOVE ~= &quot;ALL&quot; AND REMOVEWINMNGRELAY" />
       <Custom Action="RemoveRelayOnUninstall" After="SetRemoveRelayOnUninstallData" Condition="REMOVE ~= &quot;ALL&quot; AND REMOVEWINMNGRELAY" />
     </InstallExecuteSequence>
@@ -119,19 +144,28 @@
 
     <!-- Mutually exclusive file components give ServiceInstall the real executable
          as keypath; no wrapper process or shell custom action is installed.
-         ServiceControl stops a running service before files are replaced and
-         starts it after the deferred password/relay actions above. When
-         INSTALLSERVICE is not 1 there is no service, and a console winmng.exe
-         started by the user is not stopped: Windows Installer cannot identify
-         that process, and killing processes from a custom action would be
-         unsafe. Stop the console WinMNG manually before installing in that case. -->
+         ServiceControl is the supported way to manage the service:
+         * Stop="both" stops it before files are replaced on install and
+           repair/update, and before it is removed on uninstall.
+         * Start="install" starts it on a first install only.
+         * Remove="uninstall" deletes it on uninstall, after it was stopped.
+         They are separate rows so each action is explicit. Each row belongs to
+         the service component: no action is scheduled "after" an action that
+         may be absent from the sequence.
+         When INSTALLSERVICE is not 1 there is no service, and a console
+         winmng.exe started by the user is not stopped: Windows Installer
+         cannot identify that process, and killing processes from a custom
+         action would be unsafe. Stop the console WinMNG manually before
+         installing in that case. -->
     <Component Id="ServiceBinary" Directory="INSTALLFOLDER" Guid="$(var.ServiceGuid)" Condition="INSTALLSERVICE = &quot;1&quot;">
       <File Id="ServiceExe" Source="$(var.Binary)" Name="winmng.exe" KeyPath="yes" />
       <ServiceInstall Id="InstallWinMNGService" Name="WinMNG" DisplayName="WinMNG Remote Manager"
         Description="WinMNG web manager. Data is retained when uninstalled." Type="ownProcess"
         Start="auto" Account="LocalSystem" ErrorControl="normal" Vital="yes"
         Arguments="--windows-service --root &quot;[DATADIR].&quot;" />
-      <ServiceControl Id="ControlWinMNGService" Name="WinMNG" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      <ServiceControl Id="StopWinMNGOnInstall" Name="WinMNG" Stop="both" Wait="yes" />
+      <ServiceControl Id="StartWinMNGOnInstall" Name="WinMNG" Start="install" Wait="yes" />
+      <ServiceControl Id="RemoveWinMNGOnUninstall" Name="WinMNG" Stop="uninstall" Remove="uninstall" Wait="yes" />
     </Component>
     <Component Id="ConsoleBinary" Directory="INSTALLFOLDER" Guid="$(var.ConsoleGuid)" Condition="INSTALLSERVICE &lt;&gt; &quot;1&quot;">
       <File Id="ConsoleExe" Source="$(var.Binary)" Name="winmng.exe" KeyPath="yes" />
@@ -149,7 +183,7 @@
         <!-- Persist the relay choice for maintenance and the uninstaller. The
              password is deliberately not stored here. -->
         <RegistryValue Name="RelayUrl" Type="string" Value="[WINMNG_RELAY]" />
-        <RegistryValue Name="RelayMode" Type="string" Value="[WINMNG_RELAY_MODE]" />
+        <RegistryValue Name="RelayMode" Type="string" Value="[SAVEDRELAYMODE]" />
       </RegistryKey>
     </Component>
     <!-- Track the ACL with a removable registry keypath, not the data folder.

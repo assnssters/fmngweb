@@ -9,6 +9,7 @@ param(
     # the package; prefer passing it on the msiexec command line.
     [string]$Password,
     [string]$Relay,
+    # Kept for existing build callers; the setup dialog only adds a relay.
     [ValidateSet('add', 'remove', 'none')][string]$RelayMode
 )
 
@@ -81,7 +82,8 @@ try {
             $arguments += @('-d', "Password=$Password")
         }
         if ($Relay) { $arguments += @('-d', "Relay=$Relay") }
-        if ($RelayMode) { $arguments += @('-d', "RelayMode=$RelayMode") }
+        # -d RelayMode is no longer used: the dialog only adds a relay and
+        # WINMNG_RELAY_MODE is a runtime property.
         & $wix @arguments
         if ($LASTEXITCODE -ne 0) { throw 'WiX MSI compilation or validation failed.' }
     } finally { Pop-Location }

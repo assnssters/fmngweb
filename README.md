@@ -27,6 +27,15 @@ Mở `http://localhost:8765` hoặc `http://IP-may:8765`. Mặc định manager 
 `0.0.0.0:8765`; dùng `--host 127.0.0.1` nếu chỉ truy cập từ máy hiện tại.
 Xem các cờ bằng `winmng --help` (Linux: `./winmng --help`).
 
+Thêm `-b` (hoặc `--background`) để chạy nền: lệnh trả về ngay, không in gì ra
+terminal, và tiến trình vẫn chạy sau khi đóng terminal. Mọi thông báo đi vào
+`<root>/winmng.log`. Các cờ khác (`--root`, `--host`, `--port`, `--server`, TLS…)
+dùng như khi chạy trực tiếp:
+
+```sh
+./winmng -b --root /path/to/data --host 127.0.0.1 --port 8765
+```
+
 Khi chưa có mật khẩu, chạy tương tác sẽ hỏi tạo mật khẩu; chạy nền có form
 thiết lập tại `/login`. Có thể đọc mật khẩu từ dòng đầu của file bằng
 `--reg-pass-once-file PATH`; lệnh này không tự xóa file. Các lệnh đặt mật khẩu
