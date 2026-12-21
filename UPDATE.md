@@ -12,6 +12,14 @@
     `winmng-linux-x64-musl-static`, `winmng-linux-arm64-musl-static`,
     `winmng-windows-x64-crt-static.exe`, `winmng-windows-arm64-crt-static.exe`.
 
+## Kiểm tra bảo mật WebSocket và remote desktop — 2026-12-21
+
+- Kiểm tra tất cả route WebSocket và HTTP proxy trên manager chính (cổng 8765) và relay (cổng 8766): `src/auth.rs`, `src/relay.rs`, `src/main.rs`, `src/features/shell/backend.rs`, `src/features/files/backend.rs`, `src/features/monitor/backend.rs`, `src/features/dashboard/backend.rs`.
+- Kết quả: trên manager chính, TẤT CẢ route WebSocket (`/ws/shell`, `/ws/rdp`, `/ws/rdp/input`, `/ws/metrics`) đều yêu cầu authentication cookie `winmng_session` qua middleware `auth::guard` (`src/main.rs` router dòng 307-318, `src/auth.rs` `guard` dòng 175-206). Integration test (`src/main.rs` 1830-1868) xác nhận GET các route `/ws/*` trả về `401 UNAUTHORIZED` trước khi đăng nhập; không tìm thấy lỗi unauthenticated access trên manager chính.
+- Qua relay, các route proxy HTTP `/winmng/{id}/web/*` (`src/relay.rs` `proxy_http` dòng 1107, route đăng ký 570-572) và WebSocket tunnel `/winmng/{id}/wsp/ws/*` (`browser_upgrade` dòng 1276, route đăng ký 573, cho phép shell/metrics/rdp/rdp/input/modules/qemu) **KHÔNG yêu cầu auth session manager** — chỉ kiểm tra `same_origin` và client online. `same_origin` ở cả `src/auth.rs` (dòng 163-174) và `src/relay.rs` (dòng 539-547) trả về `true` khi thiếu header `Origin`, nên client non-browser có thể bypass. Attacker biết `client_id` của máy online trên relay có thể kết nối trực tiếp đến PTY shell hoặc điều khiển desktop từ xa mà không cần đăng nhập manager. Đây là thiết kế relay (proxy đến agent, khác state manager; relay không chứa `AuthState` manager), nên không sửa code relay trong lượt này để tránh phá vỡ tính năng. Khuyến nghị: tighten `same_origin` (không chấp nhận missing `Origin`) hoặc bổ sung session vào relay nếu muốn auth cho các route này.
+- `proxy_socket` (`src/features/monitor/backend.rs` dòng 947) không phải route trực tiếp từ client; được gọi từ `rdp`/`rdp_input` của manager (đã qua `auth::guard`) và xác thực đến agent qua token ngẫu nhiên (`X-Winmng-Agent-Token`), không rò rỉ session.
+- Không thay đổi code, không commit, không build release (chỉ kiểm tra code và báo cáo findings).
+
 ## Gửi terminal qua relay dưới dạng khung nhị phân WMB1 thay vì JSON ws_data — 2026-12-21
 
 - `src/relay.rs` (`forward_websocket`): khi `binary_ws` bật và nhận `ClientMessage::Text(t)` từ local shell WS (đầu ra terminal), gửi khung nhị phân WMB1 (`encode_binary_frame(key, t.as_bytes())`: magic "WMB1" + 1 byte độ dài id + id + payload) thay vì bọc trong JSON `{"type":"ws_data","kind":"text","text":...}`. Loại bỏ overhead JSON/base64 (~100+ bytes), giữ kích thước gói gần bằng dữ liệu thực, giảm lag trên mạng yếu (400-500 ms RTT). Khi `binary_ws` tắt giữ nguyên JSON ws_data (tương thích client cũ). Áp dụng cho đầu ra terminal (local shell → relay → trình duyệt).

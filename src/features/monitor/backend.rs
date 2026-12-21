@@ -36,8 +36,8 @@ const MAX_JPEG_BYTES: usize = 24 * 1024 * 1024;
 // Keep the format message before each rectangle for older viewers.
 const JPEG_FORMAT: &str = r#"{"type":"desktop_format","codec":"jpeg","encoder":"builtin","preset":"auto"}"#;
 const MAX_TEXT_BYTES: usize = 4096;
-const FRAME_STALL_TIMEOUT: Duration = Duration::from_secs(30);
-const FRAME_ACK_WINDOW: usize = 2;
+const FRAME_STALL_TIMEOUT: Duration = Duration::from_secs(5);
+const FRAME_ACK_WINDOW: usize = 8;
 const MAX_CAPTURES: usize = 4;
 const CAPTURE_BUSY: &str = "All four desktop capture slots are in use";
 static STOPPING: AtomicBool = AtomicBool::new(false);
@@ -977,7 +977,7 @@ async fn proxy_socket(
     let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(max_message_size))
         .max_frame_size(Some(max_message_size))
-        .write_buffer_size(32 * 1024)
+        .write_buffer_size(128 * 1024)
         .max_write_buffer_size(128 * 1024);
     let (mut upstream, _) = match tokio::time::timeout(
         Duration::from_secs(5),
@@ -3286,7 +3286,7 @@ mod tests {
         c.update(&json!({"resolution":"1280x720", "frame_ack":true, "frame_window":999,"fps":100}));
         let mut agent = CaptureConfig::default();
         agent.update(&c.json());
-        assert_eq!(agent.frame_window, 2);
+        assert_eq!(agent.frame_window, 8);
         assert_eq!(agent.fps, 100);
         assert_eq!(capture_scale(1920, 1080, 0.7, agent.resolution), 2. / 3.);
         assert_eq!(capture_scale(1200, 1600, 0.7, agent.resolution), 0.45);

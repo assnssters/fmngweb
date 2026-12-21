@@ -96,8 +96,9 @@ impl Drop for AbortOnDrop {
 }
 fn websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
-        .read_buffer_size(16 * 1024)
-        .write_buffer_size(16 * 1024)
+        .read_buffer_size(256 * 1024)
+        .write_buffer_size(256 * 1024)
+        .max_write_buffer_size(512 * 1024)
         .max_message_size(Some(V1_LIMIT * 2))
         .max_frame_size(Some(V1_LIMIT * 2))
 }
@@ -349,6 +350,12 @@ struct Relay {
     /// Optional shared secret for agent registration.  It is deliberately
     /// kept out of the persisted relay state and never echoed in responses.
     token: Option<String>,
+    /// Optional access token required to use the relay's HTTP proxy and
+    /// WebSocket tunnels.  When set, callers must send it as the
+    /// `Winmng-Relay-Token` header or `?token=` query parameter.  End users
+    /// obtain it from the administrator; machines registering as clients are
+    /// not affected (they use `token` above).
+    access_token: Option<String>,
     /// Admission order of registrations, used to stagger their first probe.
     register_order: Mutex<Vec<String>>,
     started: Instant,
@@ -642,6 +649,7 @@ pub async fn serve_with_token_tls_and_root(
         admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
         admin_crypto: Arc::new(Semaphore::new(1)),
         token,
+        access_token: None,
         register_order: Mutex::new(Vec::new()),
         started: Instant::now(),
         listen_port: std::sync::OnceLock::new(),
@@ -773,8 +781,9 @@ async fn control_upgrade(
     ws: WebSocketUpgrade,
 ) -> Response {
     let peer_ip = observed_ip(&headers, Some(peer));
-    ws.read_buffer_size(16 * 1024)
-        .write_buffer_size(16 * 1024)
+    ws.read_buffer_size(256 * 1024)
+        .write_buffer_size(256 * 1024)
+        .max_write_buffer_size(512 * 1024)
         .max_message_size(V1_LIMIT * 2)
         .max_frame_size(V1_LIMIT * 2)
         .on_upgrade(move |socket| control(socket, state, peer_ip))
@@ -1117,6 +1126,25 @@ async fn proxy_http(
     {
         return proxy_error(StatusCode::FORBIDDEN, "Cross-origin request denied");
     }
+    // Yêu cầu access token khi relay bật tính năng này, ngăn kẻ tấn công biết
+    // client_id có thể proxy thẳng đến máy đích mà không cần đăng nhập.
+    if let Some(token) = &state.access_token {
+        let provided = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer ").map(|s| s.to_string()))
+            .or_else(|| {
+                request.uri().query().and_then(|q| {
+                    url::form_urlencoded::parse(q.as_bytes())
+                        .find(|(k, _)| k == "token")
+                        .map(|(_, v)| v.to_string())
+                })
+            });
+        if provided.as_deref() != Some(token.as_str()) {
+            return proxy_error(StatusCode::UNAUTHORIZED, "Relay access token required");
+        }
+    }
     let id = params.get("client_id").map(String::as_str).unwrap_or("");
     let live = {
         let inner = state.inner.lock().unwrap();
@@ -1283,6 +1311,24 @@ async fn browser_upgrade(
     if !same_origin(&headers) {
         return proxy_error(StatusCode::FORBIDDEN, "Cross-origin WebSocket denied");
     }
+    // Yêu cầu access token khi relay bật tính năng này, ngăn kẻ tấn công biết
+    // client_id có thể mở WS tunnel đến máy đích mà không cần đăng nhập.
+    if let Some(token) = &state.access_token {
+        let provided = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer ").map(|s| s.to_string()))
+            .or_else(|| {
+                uri.query().and_then(|q| {
+                    url::form_urlencoded::parse(q.as_bytes())
+                        .find(|(k, _)| k == "token")
+                        .map(|(_, v)| v.to_string())
+                })
+            });
+        if provided.as_deref() != Some(token.as_str()) {
+            return proxy_error(StatusCode::UNAUTHORIZED, "Relay access token required");
+        }
+    }
     let id = params.get("client_id").cloned().unwrap_or_default();
     let path = params.get("path").cloned().unwrap_or_default();
     if !matches!(
@@ -1309,8 +1355,9 @@ async fn browser_upgrade(
         "/ws/{path}{}",
         uri.query().map(|q| format!("?{q}")).unwrap_or_default()
     );
-    ws.read_buffer_size(16 * 1024)
-        .write_buffer_size(16 * 1024)
+    ws.read_buffer_size(256 * 1024)
+        .write_buffer_size(256 * 1024)
+        .max_write_buffer_size(512 * 1024)
         .max_message_size(V1_LIMIT)
         .on_upgrade(move |socket| browser_tunnel(socket, state, id, live, target, headers))
 }
@@ -1324,7 +1371,7 @@ async fn browser_tunnel(
 ) {
     let tunnel_id = crate::random_id();
     let (open_tx, open_rx) = oneshot::channel();
-    let (tx, mut rx) = mpsc::channel(8);
+    let (tx, mut rx) = mpsc::channel(32);
     {
         let mut inner = state.inner.lock().unwrap();
         if inner.tunnels.values().filter(|t| t.owner == id).count() >= MAX_TUNNELS {
@@ -1959,7 +2006,7 @@ const ADMIN_HTML: &str = crate::assets::RELAY_ADMIN;
 /// Default relay listener port when a bare IP/host is configured.
 pub const DEFAULT_RELAY_PORT: u16 = 8766;
 /// Fixed wait before reconnecting to a relay that failed.
-const RECONNECT_WAIT: Duration = Duration::from_secs(12);
+const RECONNECT_WAIT: Duration = Duration::from_secs(5);
 /// Spacing between concurrent relay connections by relay index.
 const CONNECT_STAGGER: Duration = Duration::from_millis(300);
 
@@ -2971,6 +3018,7 @@ mod tests {
             admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
+            access_token: None,
             register_order: Mutex::new(Vec::new()),
             started: Instant::now(),
             listen_port: std::sync::OnceLock::new(),
@@ -3030,6 +3078,7 @@ mod tests {
             admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
+            access_token: None,
             register_order: Mutex::new(Vec::new()),
             started: Instant::now(),
             listen_port: std::sync::OnceLock::new(),
@@ -3084,6 +3133,7 @@ mod tests {
             admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
+            access_token: None,
             register_order: Mutex::new(Vec::new()),
             started: Instant::now(),
             listen_port: std::sync::OnceLock::new(),
@@ -3137,6 +3187,7 @@ mod tests {
             admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
+            access_token: None,
             register_order: Mutex::new(Vec::new()),
             started: Instant::now(),
             listen_port: std::sync::OnceLock::new(),
@@ -3596,6 +3647,7 @@ mod tests {
             admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
+            access_token: None,
             register_order: Mutex::new(Vec::new()),
             started: Instant::now(),
             listen_port: std::sync::OnceLock::new(),
