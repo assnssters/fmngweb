@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
+    fs,
     io::{self, Read},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path as FsPath, PathBuf},
@@ -566,6 +567,7 @@ fn state_router(state: Shared) -> Router {
             "/api/admin/settings",
             get(admin_settings).put(save_admin_settings),
         )
+        .route("/api/admin/log", get(admin_log))
         .route(
             "/api/admin/login",
             axum::routing::post(admin_login).layer(DefaultBodyLimit::max(8 * 1024)),
@@ -1825,6 +1827,31 @@ async fn admin_settings(State(state): State<Shared>, headers: HeaderMap, peer: P
     let root = state.admin_root.clone();
     match tokio::task::spawn_blocking(move || crate::config::load(&root)).await {
         Ok(Ok(config)) => axum::Json(json!({"http":config.http,"address":address})).into_response(),
+        Ok(Err(error)) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    }
+}
+
+/// Trả về nội dung winmng.log (dành cho trang admin xem log).
+async fn admin_log(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+) -> Response {
+    if !admin_authorized(&state, &headers) {
+        return unauthorized();
+    }
+    let root = state.admin_root.clone();
+    let log_path = root.join("winmng.log");
+    match tokio::task::spawn_blocking(move || fs::read_to_string(&log_path)).await {
+        Ok(Ok(contents)) => (
+            StatusCode::OK,
+            [("content-type", "text/plain; charset=utf-8")],
+            contents,
+        )
+            .into_response(),
+        Ok(Err(error)) if error.kind() == io::ErrorKind::NotFound => {
+            (StatusCode::NOT_FOUND, "No log file yet").into_response()
+        }
         Ok(Err(error)) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
