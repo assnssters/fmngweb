@@ -1,5 +1,17 @@
 # Nhật ký cập nhật
 
+## Phát hành v2.0.4 — 2026-12-21
+
+- Giảm lag terminal và remote desktop qua relay trên mạng yếu (400-500 ms RTT):
+  - `src/relay.rs`: khi `binary_ws` bật, đầu ra terminal (text thuần từ local shell WS) được gửi dưới dạng khung nhị phân WMB1 (magic "WMB1" + độ dài id + id + payload) thay vì bọc trong JSON `ws_data` (~100+ byte overhead JSON/base64). Kích thước gói gần bằng dữ liệu thực. Khi `binary_ws` tắt giữ nguyên JSON (tương thích client cũ).
+  - `src/features/shell/shell.html`: trình duyệt nhận diện khung WMB1, tách payload làm đầu ra terminal; gửi đầu vào terminal dưới dạng khung WMB1 khi kết nối qua relay (`/wsp/` hoặc `/winmng/`), giữ `ws.send(text)` khi kết nối trực tiếp.
+- Build và phát hành đầy đủ 8 file trên release `v2.0.4`:
+  - Installer CI tự build: `winmng-2.0.4-linux-x64.sh`, `winmng-2.0.4-linux-arm64.sh`,
+    `winmng-2.0.4-windows-x64.msi`, `winmng-2.0.4-windows-arm64.msi`.
+  - Binary tĩnh từ artifact CI `Build static binaries` (tag v2.0.4):
+    `winmng-linux-x64-musl-static`, `winmng-linux-arm64-musl-static`,
+    `winmng-windows-x64-crt-static.exe`, `winmng-windows-arm64-crt-static.exe`.
+
 ## Gửi terminal qua relay dưới dạng khung nhị phân WMB1 thay vì JSON ws_data — 2026-12-21
 
 - `src/relay.rs` (`forward_websocket`): khi `binary_ws` bật và nhận `ClientMessage::Text(t)` từ local shell WS (đầu ra terminal), gửi khung nhị phân WMB1 (`encode_binary_frame(key, t.as_bytes())`: magic "WMB1" + 1 byte độ dài id + id + payload) thay vì bọc trong JSON `{"type":"ws_data","kind":"text","text":...}`. Loại bỏ overhead JSON/base64 (~100+ bytes), giữ kích thước gói gần bằng dữ liệu thực, giảm lag trên mạng yếu (400-500 ms RTT). Khi `binary_ws` tắt giữ nguyên JSON ws_data (tương thích client cũ). Áp dụng cho đầu ra terminal (local shell → relay → trình duyệt).
