@@ -15,7 +15,10 @@
     phục nhanh khi frame kẹt); `FRAME_ACK_WINDOW` 2 → 8 (nhiều frame in flight,
     FPS desktop cao hơn); `proxy_socket write_buffer_size` 32 KiB → 128 KiB.
   - `src/relay.rs`: `RECONNECT_WAIT` 12s → 5s (kết nối lại nhanh hơn sau mất
-    mạng). Thêm helper `query_param`/`percent_decode`, không thêm dependency.
+    mạng). `websocket_config()`, `control_upgrade`, `browser_upgrade`: WebSocket
+    read/write buffer 16 KiB → 256 KiB, thêm `max_write_buffer_size` 512 KiB
+    (cho nhiều dữ liệu in flight trên RTT cao). `browser_tunnel` mpsc channel
+    8 → 32. Thêm dependency `url` để parse query parameter access token.
 - Kiểm chứng: `cargo build --locked`, 225 test Rust, `cargo fmt`, clippy
   `-D warnings` đều pass.
 

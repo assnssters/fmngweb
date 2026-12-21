@@ -2178,6 +2178,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "turbojpeg",
+ "url",
  "windows-sys 0.59.0",
  "x11rb",
  "zip",
