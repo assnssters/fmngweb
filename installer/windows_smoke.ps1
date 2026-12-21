@@ -260,6 +260,10 @@ try {
         Assert-Path $install $true
         Invoke-Msi @('/fa', ('"' + $activeMsi + '"')) 'repair-upgrade'
         Assert-Service $install $data
+        # The upgrade product stays installed and is newer than $Msi, so the
+        # older package below would be rejected ("A newer WinMNG is already
+        # installed"). Remove it first; the data root is kept.
+        Remove-Installed $install 'uninstall-after-upgrade'
     }
     if ($relayProcess) { Stop-Process -Id $relayProcess.Id -Force; $relayProcess = $null }
     # All independent combinations; repair and upgrade must restore explicit 0.
