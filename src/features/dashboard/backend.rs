@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
+    fs,
     io::Read,
+    net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
@@ -205,6 +207,129 @@ impl ProcessSnapshot {
     }
 }
 
+/// Thông tin hệ thống cơ bản (ít đổi): OS, version, virtualization, IP, hostname.
+/// Đọc trực tiếp từ file hệ thống (Linux) để không phụ thuộc API sysinfo thay đổi liên tục.
+fn system_info(_root: &Path) -> Value {
+    let build_version = env!("CARGO_PKG_VERSION");
+
+    // OS name/version từ /etc/os-release.
+    let (os_name, os_version) = read_os_release();
+
+    // Kernel version từ /proc/sys/kernel/osrelease.
+    let kernel_version = fs::read_to_string("/proc/sys/kernel/osrelease")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+
+    // Hostname từ /etc/hostname.
+    let hostname = fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default();
+
+    // Phát hiện ảo hóa (Linux): DMI + hypervisor vendor ID trong /proc/cpuinfo.
+    let mut virtualization = Vec::new();
+    if let Ok(content) = fs::read_to_string("/sys/class/dmi/id/sys_vendor") {
+        let v = content.trim();
+        if !v.is_empty() && v != "To Be Filled By O.E.M." {
+            virtualization.push(format!("vendor:{v}"));
+        }
+    }
+    if let Ok(content) = fs::read_to_string("/sys/class/dmi/id/product_name") {
+        let v = content.trim();
+        if !v.is_empty() && v != "To Be Filled By O.E.M." {
+            virtualization.push(format!("product:{v}"));
+        }
+    }
+    if let Ok(content) = fs::read_to_string("/proc/cpuinfo") {
+        for line in content.lines() {
+            if line.starts_with("hypervisor vendor id") {
+                if let Some(val) = line.split_once(':') {
+                    let v = val.1.trim();
+                    if !v.is_empty() {
+                        virtualization.push(format!("hypervisor:{v}"));
+                    }
+                }
+            }
+        }
+    }
+    let virtualization = if virtualization.is_empty() {
+        json!(null)
+    } else {
+        json!(virtualization)
+    };
+
+    // Danh sách IP qua sysinfo Networks (đã import, ổn định).
+    let mut all_ips = Vec::new();
+    let mut private_ips = Vec::new();
+    let networks = sysinfo::Networks::new();
+    for net in networks.list() {
+        for addr in net.1.ip_networks() {
+            let ip = addr.addr;
+            match ip {
+                IpAddr::V4(v4) => {
+                    if v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() {
+                        continue;
+                    }
+                    let s = v4.to_string();
+                    all_ips.push(s.clone());
+                    if v4.is_private() {
+                        private_ips.push(s);
+                    }
+                }
+                IpAddr::V6(v6) => {
+                    let segs = v6.segments();
+                    if segs[0] & 0xffc0 == 0xfe80
+                        || segs == [0, 0, 0, 0, 0, 0, 0, 1]
+                        || segs == [0, 0, 0, 0, 0, 0, 0, 0]
+                    {
+                        continue;
+                    }
+                    let s = v6.to_string();
+                    all_ips.push(s.clone());
+                    if segs[0] & 0xfd00 == 0xfd00 {
+                        private_ips.push(s);
+                    }
+                }
+            }
+        }
+    }
+    all_ips.dedup();
+    private_ips.dedup();
+
+    json!({
+        "os": os_name,
+        "os_version": os_version,
+        "kernel_version": kernel_version,
+        "hostname": hostname,
+        "build_version": build_version,
+        "virtualization": virtualization,
+        "ips": all_ips,
+        "private_ips": private_ips,
+    })
+}
+
+/// Đọc /etc/os-release, trả về (NAME, VERSION).
+fn read_os_release() -> (String, String) {
+    let content = match fs::read_to_string("/etc/os-release") {
+        Ok(c) => c,
+        Err(_) => return (String::new(), String::new()),
+    };
+    let mut name = String::new();
+    let mut version = String::new();
+    for line in content.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            let v = v.trim_matches('"').trim();
+            match k {
+                "NAME" => name = v.to_owned(),
+                "VERSION" => version = v.to_owned(),
+                _ => {}
+            }
+        }
+    }
+    (name, version)
+}
+
 impl SystemState {
     pub fn new(root: &Path) -> Self {
         let mut metrics_system = System::new();
@@ -243,12 +368,16 @@ impl SystemState {
             }
         }
         let state = self.clone();
+        let root = self.root.clone();
         tokio::task::spawn_blocking(move || {
             // Retain the permit even if the requesting client disconnects. A native
             // probe cannot be cancelled, so a cancelled request must not queue more.
             let _guard = guard;
             let mut probe = state.probe.lock().unwrap_or_else(|e| e.into_inner());
-            let value = probe.sample_metrics(&state.root);
+            let mut value = probe.sample_metrics(&state.root);
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("system".to_owned(), system_info(&root));
+            }
             probe.metrics_cache = Some((Instant::now(), value.clone()));
             value
         })
