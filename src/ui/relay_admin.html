@@ -127,6 +127,7 @@
             <button type="button" role="tab" id="tab-setup" aria-controls="pane-setup" aria-selected="true"><i class="fas fa-wand-magic-sparkles" aria-hidden="true"></i><span data-i18n="relay.tabSetup">Setup</span></button>
             <button type="button" role="tab" id="tab-machines" aria-controls="pane-machines" aria-selected="false"><i class="fas fa-server" aria-hidden="true"></i><span data-i18n="relay.tabMachines">Machines</span></button>
             <button type="button" role="tab" id="tab-transport" aria-controls="pane-transport" aria-selected="false"><i class="fas fa-network-wired" aria-hidden="true"></i><span data-i18n="relay.tabTransport">HTTP / HTTPS</span></button>
+        <button type="button" role="tab" id="tab-log" aria-controls="pane-log" aria-selected="false"><i class="fas fa-file-lines" aria-hidden="true"></i><span data-i18n="relay.tabLog">Log</span></button>
         </div>
 
         <section class="relay-card" id="pane-setup" role="tabpanel" aria-labelledby="tab-setup">
@@ -179,6 +180,19 @@
                 <div class="actions"><button id="save" class="btn-relay" type="submit" disabled><i class="fas fa-floppy-disk" aria-hidden="true"></i><span data-i18n="relay.save">Save settings</span></button><button id="logout" class="btn-relay secondary" type="button"><i class="fas fa-right-from-bracket" aria-hidden="true"></i><span data-i18n="relay.signOut">Sign out</span></button></div>
             </form>
             <p id="settings-notice" class="notice" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="relay-card" id="pane-log" role="tabpanel" aria-labelledby="tab-log">
+            <h2><i class="fas fa-file-lines" aria-hidden="true"></i><span data-i18n="relay.tabLog">Log</span></h2>
+            <p class="hint" data-i18n="relay.logHint">Noi dung winmng.log cua relay (cap nhat tu dong).</p>
+            <div class="actions" style="margin-bottom:10px;">
+                <button id="refresh-log" class="btn-relay secondary btn-small" type="button"><i class="fas fa-rotate" aria-hidden="true"></i><span data-i18n="relay.refresh">Lam moi</span></button>
+                <button id="clear-log" class="btn-relay danger btn-small" type="button"><i class="fas fa-trash" aria-hidden="true"></i><span data-i18n="relay.clearLog">Xoa log</span></button>
+            </div>
+            <div class="admin-table-wrap" style="margin-top:8px;">
+                <pre id="log-content" style="margin:0;background:var(--bg-color);border:1px solid var(--card-border);border-radius:5px;padding:12px;font-family:ui-monospace,Consolas,monospace;font-size:12px;overflow:auto;max-height:400px;white-space:pre-wrap;word-break:break-word;"></pre>
+            </div>
+            <p id="log-notice" class="notice" role="status"></p>
         </section>
     </div>
 
