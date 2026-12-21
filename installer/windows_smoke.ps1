@@ -73,6 +73,17 @@ function Assert-Preserved([string]$Folder = $data) {
     if ([IO.File]::ReadAllText((Join-Path $Folder 'config.json')) -cne $config) { throw "MSI changed existing config: $Folder" }
     if ([IO.File]::ReadAllText((Join-Path $Folder 'keep.txt')) -cne $sentinel) { throw "MSI changed existing user data: $Folder" }
 }
+function Assert-SettingsKept([string]$Folder = $data) {
+    # Adding a relay rewrites config.json (the app normalizes it), so compare
+    # the user's settings rather than the exact bytes. Everything else in the
+    # data folder must stay untouched.
+    $document = Get-Content -LiteralPath (Join-Path $Folder 'config.json') -Raw | ConvertFrom-Json
+    $expected = $config | ConvertFrom-Json
+    foreach ($name in @('host', 'port', 'terminal_home')) {
+        if ([string]$document.$name -cne [string]$expected.$name) { throw "Changed user setting '$name' in config: $Folder" }
+    }
+    if ([IO.File]::ReadAllText((Join-Path $Folder 'keep.txt')) -cne $sentinel) { throw "MSI changed existing user data: $Folder" }
+}
 function Assert-Private([string]$Folder) {
     $acl = Get-Acl -LiteralPath $Folder
     if (-not $acl.AreAccessRulesProtected) { throw "Service data inherits public permissions: $Folder" }
@@ -228,7 +239,7 @@ try {
         $installed = $false
         Assert-ServiceStopped
         if ($relayProcess) { Assert-RelayRemoved $relay }
-        Assert-Preserved
+        Assert-SettingsKept
     } finally {
         if ($relayProcess -and -not $relayProcess.HasExited) { Stop-Process -Id $relayProcess.Id -Force }
         $relayProcess = $null
