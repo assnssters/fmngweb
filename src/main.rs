@@ -712,10 +712,18 @@ async fn probe_relay(client: &reqwest::Client, base: &str) -> Result<bool, Strin
 fn probe_client() -> Result<reqwest::Client, Box<dyn std::error::Error>> {
     Ok(reqwest::Client::builder()
         .no_proxy()
-        .timeout(std::time::Duration::from_secs(3))
-        .connect_timeout(std::time::Duration::from_secs(3))
+        .timeout(std::time::Duration::from_secs(10))
+        .connect_timeout(std::time::Duration::from_secs(10))
+        // Some edge/WAF (Render, etc.) blocks reqwest's default User-Agent, so
+        // use a browser-like User-Agent so the probe is not rejected before it
+        // can read the response.
+        .user_agent(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+        )
         // A self-hosted relay commonly uses its own CA; this is a short
-        // reachability probe, not a trusted session.
+        // reachability probe, not a trusted session. On Termux rustls uses
+        // webpki-roots (configured via Cargo.toml) instead of the system CA
+        // store like curl, so do not force system-native-certs.
         .danger_accept_invalid_certs(true)
         .build()?)
 }
@@ -734,16 +742,36 @@ async fn add_relay(root: &std::path::Path, target: &str) -> Result<(), Box<dyn s
             };
             let client = probe_client()?;
             let mut chosen = None;
+            // Prioritize the scheme the operator wrote (e.g. `https://…` probes
+            // port 443 first) so time is not wasted on closed ports over a weak
+            // Termux connection; then try the remaining default ports.
+            let mut attempts: Vec<(u16, &'static str)> = Vec::new();
+            if target.contains("://")
+                && let Some(scheme) = target
+                    .split_once("://")
+                    .map(|(s, _)| s.to_ascii_lowercase())
+            {
+                let (port, scheme_name) = match scheme.as_str() {
+                    "https" | "wss" => (443, "https"),
+                    _ => (80, "http"),
+                };
+                attempts.push((port, scheme_name));
+            }
             for (port, scheme) in [(8766u16, "http"), (80, "http"), (443, "https")] {
+                if !attempts.iter().any(|(p, s)| *p == port && *s == scheme) {
+                    attempts.push((port, scheme));
+                }
+            }
+            for (port, scheme) in attempts {
                 let base = format!("{scheme}://{host}:{port}");
                 println!("Probing {base} …");
                 match probe_relay(&client, &base).await {
                     Ok(true) => {
                         println!("  {base}: WinMNG relay found");
-                        // Store the URL that actually answered, in the same
-                        // normalized form used everywhere else (default ports
-                        // dropped): the probe URL has an explicit :80/:443
-                        // that would otherwise never match later.
+                        // Store the normalized URL of the endpoint that really
+                        // answered, in the same form used everywhere else
+                        // (default ports :80/:443 dropped) instead of the probe
+                        // URL with an explicit port.
                         let canonical = relay::normalize_relay(&base).unwrap_or(base);
                         chosen = Some(canonical);
                         break;

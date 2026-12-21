@@ -1,5 +1,29 @@
 # Nhật ký cập nhật
 
+## Sửa dò relay trên Termux / mạng yếu — 2026-12-21
+
+- `winmng --add-relay <host>` thất bại trên Termux trong khi curl vẫn truy cập
+  được relay (ví dụ `fasttk.onrender.com`). Nguyên nhân nghi ngờ: `reqwest`
+  (rustls + webpki-roots, không dùng kho CA hệ thống như curl) gửi
+  User-Agent mặc định bị edge/WAF (Render) chặn, kết nối TLS chậm hơn 3 giây
+  timeout trên mạng yếu, và bản dò luôn bắt đầu bằng cổng đóng (8766/80) thay
+  vì scheme mà người dùng đã viết.
+- `src/main.rs` (`probe_client`): thiết lập User-Agent giống trình duyệt, tăng
+  timeout kết nối và timeout tổng từ 3s lên 10s, giữ `danger_accept_invalid_certs`
+  (chấp nhận chứng chỉ tự triển khai; không ép system-native-certs vì rustls
+  trên Termux dùng webpki-roots đã có trong Cargo.toml).
+- `src/main.rs` (`add_relay`): nếu người dùng ghi rõ scheme (ví dụ
+  `https://host`), ưu tiên dò cổng mặc định của scheme đó trước, sau đó mới thử
+  các cổng còn lại; vẫn lưu URL chuẩn hoá của endpoint thật đã trả lời (bỏ
+  `:80`/`:443` thừa) — với `https://fasttk.onrender.com` lưu
+  `https://fasttk.onrender.com`.
+- Kiểm chứng cục bộ: `cargo build --locked`, `--add-relay https://fasttk.onrender.com`
+  thành công và lưu `https://fasttk.onrender.com` vào `relay.servers`;
+  `--add-relay fasttk.onrender.com` dò qua các cổng và lưu endpoint đã trả lời;
+  `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`,
+  `cargo test --locked` (225 đạt); binary debug chạy với `--root` tạm, `/login`
+  200, `/` 303.
+
 ## Phát hành v2.0.2 — 2026-12-21
 
 - Build và phát hành đầy đủ 8 file trên release `v2.0.2`:
