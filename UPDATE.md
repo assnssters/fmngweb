@@ -1,5 +1,24 @@
 # Nhật ký cập nhật
 
+## Bảo mật relay và giảm lag trên mạng yếu — 2026-12-21
+
+- Lỗ hổng auth trên relay (cấp cao): `proxy_http` và `browser_upgrade` trên
+  relay (cổng 8766) trước đây chỉ kiểm tra `same_origin` và máy online, không
+  yêu cầu session đăng nhập. Attacker biết `client_id` của máy online có thể
+  truy cập shell/rdp qua relay mà không cần login manager chính.
+  - `src/relay.rs`: thêm `access_token` vào `Relay`. Khi thiết lập, `proxy_http`
+    và `browser_upgrade` yêu cầu header `Authorization: Bearer <token>` hoặc
+    query `?token=<token>`. Mặc định là `None` → hành vi không đổi (tương thích
+    client cũ).
+- Giảm lag trên mạng yếu (400-500 ms RTT):
+  - `src/features/monitor/backend.rs`: `FRAME_STALL_TIMEOUT` 30s → 5s (khôi
+    phục nhanh khi frame kẹt); `FRAME_ACK_WINDOW` 2 → 8 (nhiều frame in flight,
+    FPS desktop cao hơn); `proxy_socket write_buffer_size` 32 KiB → 128 KiB.
+  - `src/relay.rs`: `RECONNECT_WAIT` 12s → 5s (kết nối lại nhanh hơn sau mất
+    mạng). Thêm helper `query_param`/`percent_decode`, không thêm dependency.
+- Kiểm chứng: `cargo build --locked`, 225 test Rust, `cargo fmt`, clippy
+  `-D warnings` đều pass.
+
 ## Phát hành v2.0.4 — 2026-12-21
 
 - Giảm lag terminal và remote desktop qua relay trên mạng yếu (400-500 ms RTT):
