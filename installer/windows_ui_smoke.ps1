@@ -150,6 +150,15 @@ try {
         }
         return [pscustomobject]@{ Masked = @($masked | Sort-Object Id); Plain = @($plain | Sort-Object Id) }
     }
+    function Submit-Property([string]$Content, [string]$Property) {
+        # A value typed into the dialog reaches the execute server only as a
+        # public property, and MsiHiddenProperties keeps it out of the log.
+        # The log's Property(S) dump still lists the property name (without its
+        # value) when it was transferred, which is what these checks assert.
+        $hidden = [regex]::Match($Content, '(?m)^Property\(S\): MsiHiddenProperties = ([^\r\n]*)\r?$')
+        $listed = [regex]::Match($Content, '(?m)^Property\(S\): ' + [regex]::Escape($Property) + ' = ')
+        return ($hidden.Success -and $hidden.Groups[1].Value -split ';' -contains $Property) -or $listed.Success
+    }
     function Type-Password([string]$Password, [string]$Confirm) {
         # The dialog creates its controls while opening, so a handle found in
         # one poll may be gone by the next: retry with fresh handles. A masked
@@ -350,9 +359,11 @@ try {
         }
         Assert-SubmittedFolder $content 'INSTALLFOLDER' $expectedInstallFolder $Label
         if ($Password) {
-            # The password never appears in the log, but the action that consumes
-            # it must be scheduled with the typed value.
-            if ($content -notmatch 'SetSetPasswordData') { throw "$Label did not schedule the password action." }
+            # The password never appears in the log (it is hidden), but it must
+            # have reached the execute server as a public property, and the
+            # action that consumes it must be scheduled.
+            if (-not (Submit-Property $content 'WINMNG_PASSWORD')) { throw "$Label did not transfer the password to the execute server." }
+            if ($content -match ('(?m)^Property\(S\): ' + [regex]::Escape('SetSetPasswordData') + ' = ')) { throw "$Label logged the password action data." }
             if ($content -match [regex]::Escape($Password)) { throw "$Label exposed the password in the MSI log." }
         }
         if ($Relay) {
