@@ -60,17 +60,20 @@ public static class WinMNGInstallerUI {
         UIntPtr result;
         if (SendMessageTimeout(GetParent(window), 0x28, (UIntPtr)(ulong)window.ToInt64(), (IntPtr)1, 2, 5000, out result) == IntPtr.Zero) throw new Exception("Cannot focus installer control.");
     }
-    public static void SetText(IntPtr window, string text) {
+    public static void SetText(IntPtr window, string text, bool verify = true) {
         Focus(window);
         // WM_SETTEXT (12) returns TRUE for some MSI controls without updating
         // their text, and a RichEdit path edit may normalize or truncate the
         // value. Verify with a short retry, then report what the control kept.
+        // A masked password edit may refuse to hand its text back, so callers
+        // that type a secret set verify=false and check the MSI log instead.
         for (var attempt = 0; attempt < 3; attempt++) {
             UIntPtr result;
             SendMessageTimeout(window, 12, UIntPtr.Zero, text, 2, 5000, out result);
             var kept = RawText(window);
             if (kept == text) return;
-            if (attempt == 2) throw new Exception("Edit did not retain text. wanted='" + text + "' kept='" + kept + "'");
+            if (!verify) return;
+            if (attempt == 2) throw new Exception("Edit did not retain text. wanted='" + text + "' kept='" + kept + "' class=" + ClassName(window) + " id=" + Id(window));
             System.Threading.Thread.Sleep(100);
         }
     }
@@ -148,15 +151,24 @@ try {
         return [pscustomobject]@{ Masked = @($masked | Sort-Object Id); Plain = @($plain | Sort-Object Id) }
     }
     function Type-Password([string]$Password, [string]$Confirm) {
-        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        # The dialog creates its controls while opening, so a handle found in
+        # one poll may be gone by the next: retry with fresh handles. A masked
+        # edit may not return its text, so the MSI log is the proof that the
+        # property was set (SetSetPasswordData only runs with a password).
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
         do {
             $edits = Find-PasswordEdits
-            if ($edits.Masked.Count -eq 2) { break }
+            if ($edits.Masked.Count -eq 2) {
+                try {
+                    [WinMNGInstallerUI]::SetText($edits.Masked[0].Control, $Password, $false)
+                    [WinMNGInstallerUI]::SetText($edits.Masked[1].Control, $Confirm, $false)
+                    return
+                } catch { }
+            }
             Start-Sleep -Milliseconds 100
         } while ([DateTime]::UtcNow -lt $deadline)
-        if ($edits.Masked.Count -ne 2) { throw "Expected a password and a confirmation field, found $($edits.Masked.Count) masked edits." }
-        [WinMNGInstallerUI]::SetText($edits.Masked[0].Control, $Password)
-        [WinMNGInstallerUI]::SetText($edits.Masked[1].Control, $Confirm)
+        $dump = ($edits.Masked | ForEach-Object { "id=$($_.Id) text='$($_.Text)'" }) -join '; '
+        throw "Could not type into the password fields. Masked edits: $dump"
     }
     function Type-Relay([string]$Relay) {
         # The path edit and the relay edit are the two unmasked edits; the path
