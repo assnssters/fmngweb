@@ -62,9 +62,17 @@ public static class WinMNGInstallerUI {
     }
     public static void SetText(IntPtr window, string text) {
         Focus(window);
-        UIntPtr result;
-        if (SendMessageTimeout(window, 12, UIntPtr.Zero, text, 2, 5000, out result) == IntPtr.Zero || result == UIntPtr.Zero) throw new Exception("Cannot edit installation folder.");
-        if (RawText(window) != text) throw new Exception("Installation folder edit did not retain Unicode text.");
+        // WM_SETTEXT (12) returns TRUE for some MSI controls without updating
+        // their text, and a RichEdit path edit may normalize or truncate the
+        // value. Verify with a short retry, then report what the control kept.
+        for (var attempt = 0; attempt < 3; attempt++) {
+            UIntPtr result;
+            SendMessageTimeout(window, 12, UIntPtr.Zero, text, 2, 5000, out result);
+            var kept = RawText(window);
+            if (kept == text) return;
+            if (attempt == 2) throw new Exception("Edit did not retain text. wanted='" + text + "' kept='" + kept + "'");
+            System.Threading.Thread.Sleep(100);
+        }
     }
     public static uint Checked(IntPtr window) {
         UIntPtr result;
