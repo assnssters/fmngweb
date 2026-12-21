@@ -1,5 +1,16 @@
 # Nhật ký cập nhật
 
+## Phát hành v2.0.2 — 2026-12-21
+
+- Build và phát hành đầy đủ 8 file trên release `v2.0.2`:
+  - Installer CI tự build: `winmng-2.0.2-linux-x64.sh`, `winmng-2.0.2-linux-arm64.sh`,
+    `winmng-2.0.2-windows-x64.msi`, `winmng-2.0.2-windows-arm64.msi`.
+  - Binary tĩnh từ artifact CI `Build static binaries` (tag v2.0.2):
+    `winmng-linux-x64-musl-static`, `winmng-linux-arm64-musl-static`,
+    `winmng-windows-x64-crt-static.exe`, `winmng-windows-arm64-crt-static.exe`.
+- Chỉ workflow `Native Rust client` thất bại trên tag; lỗi đã có từ trước (các
+  lần chạy trên `main` cũng đỏ), không ảnh hưởng artifacts trên release.
+
 ## Terminal mượt trên mạng chậm và kênh điều khiển remote desktop — 2026-12-21
 
 - Terminal (`src/features/shell/backend.rs`): cửa sổ output có xác nhận tăng
@@ -16,9 +27,7 @@
   `remote_browser_smoke` đạt ở 80 ms RTT. Nếu còn gặp, cần log console của
   trình duyệt hoặc ảnh quay màn hình lúc lỗi.
 
-## Chạy ngầm, mật khẩu không giới hạn, MSI gọn hơn và làm mượt giao diện — 2026-12-21
-
-- `-b`/`--background` (`src/main.rs`): chạy lại chính binary với marker
+## Chạy ngầm, mật khẩu không giới hạn, MSI gọn hơn và làm mượt giao diện — 2026-12-21- `-b`/`--background` (`src/main.rs`): chạy lại chính binary với marker
   `WINMNG_BACKGROUND_CHILD`, tách phiên (Unix `setsid`, Windows
   `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`), stdin = null, stdout/stderr
   ghi vào `<root>/winmng.log`. Lệnh trả prompt ngay, không in gì, và process
