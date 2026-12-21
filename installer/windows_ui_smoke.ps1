@@ -170,8 +170,12 @@ try {
             $edits = Find-PasswordEdits
             if ($edits.Masked.Count -eq 2) {
                 try {
+                    [WinMNGInstallerUI]::Focus($edits.Masked[0].Control)
                     [WinMNGInstallerUI]::SetTextNotify($edits.Masked[0].Control, $Password)
+                    [WinMNGInstallerUI]::Focus($edits.Masked[1].Control)
                     [WinMNGInstallerUI]::SetTextNotify($edits.Masked[1].Control, $Confirm)
+                    # The password property is committed when focus leaves the
+                    # edit; move to the install button like a user would.
                     return
                 } catch { }
             }
@@ -212,7 +216,9 @@ try {
             if ($control -ne [IntPtr]::Zero) { return $control }
             Start-Sleep -Milliseconds 100
         } while ([DateTime]::UtcNow -lt $deadline)
-        throw "Installer dialog did not show '$Text'."
+        $windows = @([WinMNGInstallerUI]::Windows($process.Id) | ForEach-Object { @([WinMNGInstallerUI]::Children($_)) })
+        $dump = ($windows | ForEach-Object { "$([WinMNGInstallerUI]::ClassName($_))/id=$([WinMNGInstallerUI]::Id($_))/visible=$([WinMNGInstallerUI]::Visible($_))/'$([WinMNGInstallerUI]::Text($_))'" }) -join '; '
+        throw "Installer dialog did not show '$Text'. Controls: $dump"
     }
     function Invoke-UiCase([string]$Label, [string]$PathChoice, [string]$ServiceChoice, [bool]$TogglePath, [bool]$ToggleService, [bool]$Restored, [string]$SelectedFolder = '', [bool]$UseBrowse = $false, [string]$Password = '', [string]$Confirm = '', [string]$Relay = '', [string]$Mismatch = '') {
         if ($Restored) {
