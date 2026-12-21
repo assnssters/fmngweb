@@ -105,6 +105,22 @@
     </div>
 
     <div class="taskmgr-grid">
+        <!-- System info block -->
+        <div class="chart-card" id="system-card">
+            <div class="chart-header">
+                <span class="chart-title" data-i18n="systemInfo">Thông tin hệ thống</span>
+                <span class="chart-value" id="system-hostname">—</span>
+            </div>
+            <div class="hardware-details" id="system-hwinfo">
+                <div class="detail-item"><span class="lbl" data-i18n="os">Hệ điều hành</span><span class="val" id="system-os">—</span></div>
+                <div class="detail-item"><span class="lbl" data-i18n="version">Phiên bản</span><span class="val" id="system-version">—</span></div>
+                <div class="detail-item"><span class="lbl" data-i18n="kernel">Kernel</span><span class="val" id="system-kernel">—</span></div>
+                <div class="detail-item"><span class="lbl" data-i18n="virtualization">Ảo hóa</span><span class="val" id="system-virt">—</span></div>
+                <div class="detail-item"><span class="lbl" data-i18n="ip">IP</span><span class="val" id="system-ip">—</span></div>
+                <div class="detail-item"><span class="lbl" data-i18n="privateip">IP nội bộ</span><span class="val" id="system-private-ip">—</span></div>
+            </div>
+        </div>
+
         <!-- CPU block -->
         <div class="chart-card">
             <div class="chart-header">
@@ -543,6 +559,20 @@
                     document.getElementById('gpus-container').innerHTML = gHtml || '<div style="color:#666;font-size:13px;text-align:center;padding:10px;">No GPU data</div>';
                 }
             }
+
+            // System info
+            const sys = data.system || {};
+            const show = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val == null || val === '' ? '—' : val; };
+            show('system-hostname', sys.hostname);
+            show('system-os', sys.os);
+            show('system-version', sys.build_version);
+            show('system-kernel', sys.kernel_version);
+            show('system-virt', Array.isArray(sys.virtualization) ? sys.virtualization.join(', ') : sys.virtualization);
+            const ips = Array.isArray(sys.ips) ? sys.ips : [];
+            show('system-ip', ips.length ? ips.join(', ') : '—');
+            const priv = Array.isArray(sys.private_ips) ? sys.private_ips : [];
+            show('system-private-ip', priv.length ? priv.join(', ') : '—');
+
             flushCharts();
     }
 
