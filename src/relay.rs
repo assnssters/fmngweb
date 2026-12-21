@@ -483,7 +483,8 @@ fn token_matches(expected: Option<&str>, received: &str) -> bool {
     expected.as_bytes().ct_eq(received.as_bytes()).into()
 }
 fn proxy_error(code: StatusCode, message: impl ToString) -> Response {
-    (code, message.to_string()).into_response()
+    let body = serde_json::json!({"error": message.to_string(), "code": code.as_u16()}).to_string();
+    (code, [("content-type", "application/json")], body).into_response()
 }
 fn channel_body(rx: ByteRx) -> Body {
     Body::from_stream(stream::unfold(rx, |mut rx| async move {
