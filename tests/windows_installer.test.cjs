@@ -387,12 +387,15 @@ test('service and deferred actions are sequenced without depending on optional a
   // and, like every deferred action, before InstallFinalize: a deferred action
   // outside InstallInitialize..InstallFinalize fails the whole install with
   // error 2762 ("Unable to schedule operation").
+  // WiX rejects After together with Before, so the removal chain is anchored
+  // by the last action and the data action is sequenced before it.
   const removeData = execute.match(/<Custom Action="SetRemoveRelayOnUninstallData"[^>]*>/)[0];
-  assert.match(removeData, /After="InstallValidate"/, 'relay removal data runs before RemoveFiles');
-  assert.match(removeData, /Before="InstallFinalize"/, 'relay removal data stays inside the deferred section');
+  assert.match(removeData, /Before="RemoveRelayOnUninstall"/, 'relay removal data precedes the removal');
   const removeRelay = execute.match(/<Custom Action="RemoveRelayOnUninstall"[^>]*>/)[0];
-  assert.match(removeRelay, /After="SetRemoveRelayOnUninstallData"/, 'relay removal follows its data action');
-  assert.match(removeRelay, /Before="InstallFinalize"/, 'relay removal stays inside the deferred section');
+  // RemoveFiles is anchored inside InstallInitialize..InstallFinalize and
+  // keeps the executable available; InstallFinalize alone would be too late.
+  assert.match(removeRelay, /Before="RemoveFiles"/, 'relay removal runs while the executable still exists');
+  assert.doesNotMatch(removeData + removeRelay, /After="InstallValidate"/, 'no deferred action is left unanchored after InstallValidate');
   // Every deferred custom action must be inside InstallInitialize..InstallFinalize.
   for (const match of scheduled) {
     const element = execute.match(new RegExp('<Custom[^>]*Action="' + match[1] + '"[^>]*>'))[0];
