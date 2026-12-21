@@ -1,5 +1,14 @@
 # Nhật ký cập nhật
 
+## Phát hành v2.0.5 — 2026-12-21
+
+- Build và phát hành đầy đủ 8 file trên release `v2.0.5`:
+  - Installer CI tự build: `winmng-2.0.5-linux-x64.sh`, `winmng-2.0.5-linux-arm64.sh`,
+    `winmng-2.0.5-windows-x64.msi`, `winmng-2.0.5-windows-arm64.msi`.
+  - Binary tĩnh từ artifact CI `Build static binaries` (tag v2.0.5):
+    `winmng-linux-x64-musl-static`, `winmng-linux-arm64-musl-static`,
+    `winmng-windows-x64-crt-static.exe`, `winmng-windows-arm64-crt-static.exe`.
+
 ## Bảo mật relay và giảm lag trên mạng yếu — 2026-12-21
 
 - Lỗ hổng auth trên relay (cấp cao): `proxy_http` và `browser_upgrade` trên
