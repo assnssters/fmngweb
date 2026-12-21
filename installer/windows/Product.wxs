@@ -136,8 +136,12 @@
            Runs before RemoveFiles because the executable is deleted later.
            A major upgrade removes the old product with UPGRADINGPRODUCTCODE
            set; its relay is kept for the new product. -->
-      <Custom Action="SetRemoveRelayOnUninstallData" After="InstallValidate" Condition="REMOVE ~= &quot;ALL&quot; AND REMOVEWINMNGRELAY" />
-      <Custom Action="RemoveRelayOnUninstall" After="SetRemoveRelayOnUninstallData" Condition="REMOVE ~= &quot;ALL&quot; AND REMOVEWINMNGRELAY" />
+      <!-- Deferred actions must sit between InstallInitialize and
+           InstallFinalize. After InstallValidate keeps the executable until
+           RemoveFiles; without a fixed anchor WiX would place these after
+           InstallFinalize and msiexec would fail the uninstall with 2762. -->
+      <Custom Action="SetRemoveRelayOnUninstallData" After="InstallValidate" Before="InstallFinalize" Condition="REMOVE ~= &quot;ALL&quot; AND REMOVEWINMNGRELAY" />
+      <Custom Action="RemoveRelayOnUninstall" After="SetRemoveRelayOnUninstallData" Before="InstallFinalize" Condition="REMOVE ~= &quot;ALL&quot; AND REMOVEWINMNGRELAY" />
     </InstallExecuteSequence>
     <StandardDirectory Id="ProgramFiles64Folder"><Directory Id="INSTALLFOLDER" Name="WinMNG" /></StandardDirectory>
     <StandardDirectory Id="CommonAppDataFolder"><Directory Id="DATADIR" Name="WinMNG" /></StandardDirectory>

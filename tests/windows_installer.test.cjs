@@ -383,8 +383,24 @@ test('service and deferred actions are sequenced without depending on optional a
     assert.match(execute, new RegExp('<Custom Action="' + action + '"[^>]*After="'), action + ' has a sequence anchor');
   }
   assert.match(execute, /<Custom Action="SetSetPasswordData"[^>]*After="InstallFiles"/);
-  // The uninstall relay removal runs before RemoveFiles (while the exe exists).
-  assert.match(execute, /<Custom Action="SetRemoveRelayOnUninstallData"[^>]*After="InstallValidate"/);
+  // The uninstall relay removal runs before RemoveFiles (while the exe exists)
+  // and, like every deferred action, before InstallFinalize: a deferred action
+  // outside InstallInitialize..InstallFinalize fails the whole install with
+  // error 2762 ("Unable to schedule operation").
+  const removeData = execute.match(/<Custom Action="SetRemoveRelayOnUninstallData"[^>]*>/)[0];
+  assert.match(removeData, /After="InstallValidate"/, 'relay removal data runs before RemoveFiles');
+  assert.match(removeData, /Before="InstallFinalize"/, 'relay removal data stays inside the deferred section');
+  const removeRelay = execute.match(/<Custom Action="RemoveRelayOnUninstall"[^>]*>/)[0];
+  assert.match(removeRelay, /After="SetRemoveRelayOnUninstallData"/, 'relay removal follows its data action');
+  assert.match(removeRelay, /Before="InstallFinalize"/, 'relay removal stays inside the deferred section');
+  // Every deferred custom action must be inside InstallInitialize..InstallFinalize.
+  for (const match of scheduled) {
+    const element = execute.match(new RegExp('<Custom[^>]*Action="' + match[1] + '"[^>]*>'))[0];
+    const after = element.match(/After="([^"]+)"/)?.[1];
+    const before = element.match(/Before="([^"]+)"/)?.[1];
+    if (['WinMNGUITestAbort'].includes(match[1])) continue;
+    assert.ok(before || (after && after !== 'InstallFinalize'), match[1] + ' is anchored inside the execute sequence');
+  }
   // No action starts the service by custom action any more; ServiceControl
   // stops/starts it and no sequence entry references a missing action.
   assert.doesNotMatch(source, /Id="StartWinMNG"/);
