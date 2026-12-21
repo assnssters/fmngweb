@@ -41,7 +41,12 @@ const SCROLLBACK_BYTES: usize = 80_000;
 const MAX_SESSIONS: usize = 32;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const INPUT_QUEUE_SIZE: usize = 16;
-const OUTPUT_WINDOW_BYTES: usize = 64 * 1024;
+// The acknowledged window bounds memory per viewer, not smoothness. A small
+// window turns the round-trip time into the transfer rate (a 64 KiB window at
+// 400 ms RTT is about 160 KiB/s), so a slow phone link replays and stalls
+// constantly. 512 KiB keeps several frames in flight while still bounding a
+// stalled renderer to one replay.
+const OUTPUT_WINDOW_BYTES: usize = 512 * 1024;
 const OUTPUT_QUEUE_WINDOW: usize = 16;
 const OUTPUT_ACK_HELLO: &[u8] = b"WMS1";
 const MAX_SHELL_CONNECTIONS: usize = 128;
@@ -574,7 +579,9 @@ impl ShellState {
         #[cfg(unix)]
         let pid = child.process_id();
         drop(pty.slave);
-        let (updates, _) = broadcast::channel(32);
+        // Enough slots that a viewer at one window of unacknowledged output
+        // still reads live messages instead of lagging into a full replay.
+        let (updates, _) = broadcast::channel(64);
         let (input_tx, mut input_rx) = mpsc::channel(INPUT_QUEUE_SIZE);
         let (exited, _) = watch::channel(false);
         let (control_changed, _) = watch::channel(0);

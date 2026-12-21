@@ -1222,7 +1222,11 @@ window.WinMNGSettings?.registerTranslations({
             if (stopped || !isCurrent()) return;
             const socket = new WebSocket(buildWsUrl('/ws/rdp/input'));
             connection = socket;
-            readyTimer = setTimeout(() => socket.close(1000, 'Desktop input connection timed out'), 12000);
+            // A slow link can need more than the old 12 s to finish the
+            // handshake. Closing the socket retries through onclose (which
+            // keeps keyboard and pointer on the queued socket path) instead
+            // of leaving input on one HTTP round trip per action.
+            readyTimer = setTimeout(() => socket.close(1000, 'Desktop input connection timed out'), 30000);
             socket.onopen = () => {
                 if (stopped || !isCurrent()) { socket.close(); return; }
                 socket.send(JSON.stringify({ ...config, source: config.source || undefined }));

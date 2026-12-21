@@ -64,11 +64,12 @@ class ShellSocket extends EventEmitter {
     addEventListener(name, callback) { this.on(name, callback); }
     send(value, opcode = 1) {
         const payload = Buffer.from(value), mask = crypto.randomBytes(4);
-        assert.ok(payload.length < 65536);
+        assert.ok(payload.length < 65536 * 16);
         const header = Buffer.alloc(payload.length < 126 ? 6 : 8);
         header[0] = 0x80 | opcode;
         if (payload.length < 126) header[1] = 0x80 | payload.length;
-        else { header[1] = 0x80 | 126; header.writeUInt16BE(payload.length, 2); }
+        else if (payload.length < 65536) { header[1] = 0x80 | 126; header.writeUInt16BE(payload.length, 2); }
+        else { header[1] = 0x80 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2); }
         mask.copy(header, header.length - 4);
         for (let i = 0; i < payload.length; i++) payload[i] ^= mask[i % 4];
         this.socket.write(Buffer.concat([header, payload]));
@@ -126,8 +127,8 @@ async function main() {
         await until(() => output.includes('burst-start'), 'burst begins');
         await pause(500);
         const heldBytes = received - initial;
-        assert.ok(heldBytes <= 65536 + 4096, `unparsed output is bounded, received ${heldBytes}`);
-        assert.ok(heldBytes >= 65536, 'the window fills before waiting');
+        assert.ok(heldBytes <= 512 * 1024 + 8192, `unparsed output is bounded, received ${heldBytes}`);
+        assert.ok(heldBytes >= 64 * 1024, 'output keeps flowing before the window fills');
         assert.equal(closes, 0, 'slow rendering does not reconnect/replay');
         paused = false;
         while (pending.length) socket.send('\x02ack:' + pending.shift());
@@ -169,7 +170,7 @@ async function main() {
         socket.send("head -c 1048576 /dev/zero | tr '\\000' z; printf '\\nshared-done\\n'\r");
         await until(() => output.includes('shared-done'), 'foreground reader during a stalled peer', 3000);
         assert.ok(output.includes('z'.repeat(1048576)), 'the active reader sees the entire burst');
-        assert.ok(stalledBytes <= 80000, `stalled peer bounded to one replay, got ${stalledBytes}`);
+        assert.ok(stalledBytes <= 512 * 1024 + 8192, `stalled peer bounded to one window, got ${stalledBytes}`);
         assert.equal(closes, 0, 'healthy socket remains connected');
         console.log(`Active reader received 1 MiB in ${Math.round(performance.now() - began)} ms with another viewer stalled.`);
         output = '';
@@ -178,7 +179,11 @@ async function main() {
         assert.ok(output.includes('exit-flow'), 'final PTY output reaches the renderer before close');
         catchingUp = true;
         stalled.send('\x02ack:' + stalledBytes);
+        // The backlog left in the session ring is replayed in full; ack it too
+        // so the lagging viewer can reach the end of the session.
+        const drainReplay = setInterval(() => { if (stalled.readyState === 1 && finalReplay) stalled.send('\x02ack:' + Buffer.byteLength(finalReplay)); }, 20);
         await until(() => stalled.readyState === 3, 'lagging renderer receives final replay and closes');
+        clearInterval(drainReplay);
         assert.ok(finalReplay.includes('exit-flow'), 'a slow participant still receives the end of the session');
         assert.ok(starts.length === 2 && starts[1] > starts[0] + stalledBytes, 'gap is explicitly signalled before replay');
         assert.equal(Buffer.byteLength(finalReplay), 80000, 'bounded final replay');

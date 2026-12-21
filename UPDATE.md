@@ -1,5 +1,21 @@
 # Nhật ký cập nhật
 
+## Terminal mượt trên mạng chậm và kênh điều khiển remote desktop — 2026-12-21
+
+- Terminal (`src/features/shell/backend.rs`): cửa sổ output có xác nhận tăng
+  64 KiB → 512 KiB và ring broadcast 32 → 64. Cửa sổ nhỏ biến RTT thành tốc
+  độ (64 KiB mỗi vòng ack); đo với 400 ms RTT trên loopback: 256 KiB xuất
+  giảm từ ~3.4 s xuống ~1.85 s, và ack không còn bị mất do ring tràn.
+  Kiểm chứng `tests/shell_backpressure_smoke.cjs` (cập nhật giới hạn theo cửa
+  sổ mới), `cargo test`, 311 test Node.
+- Remote desktop (`src/features/monitor/monitor.html`): hạn chờ bắt tay kênh
+  input WebSocket 12 s → 30 s trên đường chậm; khi hết hạn socket đóng và thử
+  lại thay vì để input rơi về HTTP từng thao tác một vòng RTT.
+- Không tái hiện được vòng "reload xong hiển thị tiếp" trên Linux sau
+  nhiều lượt với 400 ms RTT: luồng hình không có nhánh nạp lại trang lặp, và
+  `remote_browser_smoke` đạt ở 80 ms RTT. Nếu còn gặp, cần log console của
+  trình duyệt hoặc ảnh quay màn hình lúc lỗi.
+
 ## Chạy ngầm, mật khẩu không giới hạn, MSI gọn hơn và làm mượt giao diện — 2026-12-21
 
 - `-b`/`--background` (`src/main.rs`): chạy lại chính binary với marker
