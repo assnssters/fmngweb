@@ -24,6 +24,18 @@
   `cargo test --locked` (225 đạt); binary debug chạy với `--root` tạm, `/login`
   200, `/` 303.
 
+## Phát hành v2.0.3 — 2026-12-21
+
+- Sửa lỗi cài đặt và kết nối trên Termux:
+  - Installer Linux (`installer/linux/install.sh.in`): xoá giới hạn "mật khẩu ít nhất 8 ký tự", đổi prompt thành `Admin password (empty to skip):`. Backend Rust đã không enforce độ dài tối thiểu.
+  - `src/main.rs`: `--add-relay` ưu tiên scheme người dùng ghi (ví dụ `https://` → cổng 443 trước), `User-Agent` giống trình duyệt, timeout tăng 3s → 10s để tránh bị WRF/WAF chặn và lỗi mạng yếu. `curl` OK nhưng `--add-relay` thất bại đã được khắc phục (kể cả relay `fasttk.onrender.com`).
+- Build và phát hành đầy đủ 8 file trên release `v2.0.3`:
+  - Installer CI tự build: `winmng-2.0.3-linux-x64.sh`, `winmng-2.0.3-linux-arm64.sh`,
+    `winmng-2.0.3-windows-x64.msi`, `winmng-2.0.3-windows-arm64.msi`.
+  - Binary tĩnh từ artifact CI `Build static binaries` (tag v2.0.3):
+    `winmng-linux-x64-musl-static`, `winmng-linux-arm64-musl-static`,
+    `winmng-windows-x64-crt-static.exe`, `winmng-windows-arm64-crt-static.exe`.
+
 ## Phát hành v2.0.2 — 2026-12-21
 
 - Build và phát hành đầy đủ 8 file trên release `v2.0.2`:
