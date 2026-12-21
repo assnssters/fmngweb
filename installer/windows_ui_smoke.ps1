@@ -77,6 +77,16 @@ public static class WinMNGInstallerUI {
             System.Threading.Thread.Sleep(100);
         }
     }
+    public static void TypeText(IntPtr window, string text) {
+        Focus(window);
+        // WM_SETTEXT does not notify the installer, so its properties stay
+        // empty. WM_CHAR types the value like a user, and the property is
+        // committed when focus moves to the Install button.
+        foreach (var character in text) {
+            UIntPtr result;
+            if (SendMessageTimeout(window, 0x0102, (UIntPtr)character, (IntPtr)1, 2, 5000, out result) == IntPtr.Zero) throw new Exception("Cannot type into installer edit.");
+        }
+    }
     public static uint Checked(IntPtr window) {
         UIntPtr result;
         if (SendMessageTimeout(window, 0xF0, UIntPtr.Zero, IntPtr.Zero, 2, 5000, out result) == IntPtr.Zero) throw new Exception("Checkbox did not respond.");
@@ -169,8 +179,8 @@ try {
             $edits = Find-PasswordEdits
             if ($edits.Masked.Count -eq 2) {
                 try {
-                    [WinMNGInstallerUI]::SetText($edits.Masked[0].Control, $Password, $false)
-                    [WinMNGInstallerUI]::SetText($edits.Masked[1].Control, $Confirm, $false)
+                    [WinMNGInstallerUI]::TypeText($edits.Masked[0].Control, $Password)
+                    [WinMNGInstallerUI]::TypeText($edits.Masked[1].Control, $Confirm)
                     return
                 } catch { }
             }
@@ -327,6 +337,9 @@ try {
         }
         if ($Password) { Type-Password $Password $Confirm }
         if ($Relay) { Type-Relay $Relay }
+        # Moving focus commits the edit values into their MSI properties before
+        # the Install button's conditions are evaluated.
+        [WinMNGInstallerUI]::Focus($controls['Install'])
         [WinMNGInstallerUI]::Click($controls['Install'])
         if ($Mismatch) {
             # A mismatching confirmation must open a modal and keep the dialog
