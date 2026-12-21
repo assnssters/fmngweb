@@ -2145,19 +2145,62 @@ pub fn relay_matches(entry: &str, target: &str) -> bool {
         && target_port.is_none_or(|port| entry_port == Some(port))
 }
 
+/// The same URL over the other WebSocket scheme (ws <-> wss), moving to the
+/// scheme's default port (80/443) since a redirect to TLS points there.
+fn alternate_scheme(url: &str) -> String {
+    let (from, to) = if url.starts_with("ws://") {
+        ("ws://", "wss://")
+    } else if url.starts_with("wss://") {
+        ("wss://", "ws://")
+    } else {
+        return url.to_owned();
+    };
+    let rest = &url[from.len()..];
+    let (authority, path) = match rest.find('/') {
+        Some(index) => (&rest[..index], &rest[index..]),
+        None => (rest, ""),
+    };
+    // Drop an explicit port, keeping a bracketed IPv6 host intact.
+    let host = if authority.starts_with('[') {
+        match authority.find(']') {
+            Some(end) => &authority[..=end],
+            None => authority,
+        }
+    } else {
+        authority.split(':').next().unwrap_or(authority)
+    };
+    format!("{to}{host}{path}")
+}
+
 fn control_url(server: &str) -> String {
     let base = normalize_relay(server).unwrap_or_else(|| server.trim().to_owned());
     let base = base.trim_end_matches('/');
-    let base = if let Some(s) = base.strip_prefix("https://") {
-        format!("wss://{s}")
-    } else if let Some(s) = base.strip_prefix("http://") {
-        format!("ws://{s}")
-    } else if base.starts_with("ws://") || base.starts_with("wss://") {
-        base.to_owned()
+    // A relay behind an HTTPS-only proxy (a hosted platform, or port 443)
+    // answers plain HTTP with a redirect, which aborts the WebSocket
+    // handshake. Use TLS whenever the URL says https or the port is 443; a
+    // custom port on an explicit http:// stays plain.
+    let secure = if let Some(s) = base.strip_prefix("https://") {
+        return format!("wss://{s}/winmng/ws");
+    } else if base.starts_with("wss://") {
+        return format!("{base}/winmng/ws");
+    } else if let Some(s) = base
+        .strip_prefix("http://")
+        .or_else(|| base.strip_prefix("ws://"))
+    {
+        // Port 443 is TLS even when written as http.
+        relay_host(s).is_some_and(|(_, port)| port == Some(443))
     } else {
-        format!("ws://{base}")
+        relay_host(base).is_some_and(|(_, port)| port == Some(443))
     };
-    format!("{base}/winmng/ws")
+    let host = base
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(base)
+        .trim_end_matches('/');
+    // The scheme's default port is never written, so switching http:443 to
+    // TLS does not leave a redundant :443 in the URL.
+    let host = host.strip_suffix(":443").unwrap_or(host);
+    format!("{}://{host}/winmng/ws", if secure { "wss" } else { "ws" })
 }
 
 /// Resolve the shared forward-client ID once, before any relay task starts,
@@ -2275,8 +2318,10 @@ pub async fn start_client_with_token(
         None => None,
     };
     println!("{label} connecting id={id}");
+    let mut url = url;
+    let mut retried = false;
     loop {
-        if let Err(e) = client_connection_with_token(
+        match client_connection_with_token(
             &url,
             &id,
             local_addr,
@@ -2286,10 +2331,22 @@ pub async fn start_client_with_token(
         )
         .await
         {
-            crate::logging::error(format!(
-                "{label} reconnect in {}s: {e}",
-                RECONNECT_WAIT.as_secs()
-            ));
+            Ok(()) => retried = false,
+            Err(e) => {
+                crate::logging::error(format!(
+                    "{label} reconnect in {}s: {e}",
+                    RECONNECT_WAIT.as_secs()
+                ));
+                // A relay behind an HTTPS-only proxy answers plain HTTP with a
+                // redirect, which aborts the handshake. Try the other scheme
+                // once right away and keep whichever answered.
+                if !retried && e.starts_with("HTTP error") {
+                    url = alternate_scheme(&url);
+                    retried = true;
+                    continue;
+                }
+                retried = false;
+            }
         }
         // Fixed wait between attempts: every relay retries at the same pace,
         // so a dead relay cannot spin the manager or starve the healthy ones.
@@ -3177,6 +3234,25 @@ mod tests {
         );
     }
     #[test]
+    fn alternate_scheme_switches_scheme_and_default_port() {
+        assert_eq!(
+            alternate_scheme("ws://relay.example/winmng/ws"),
+            "wss://relay.example/winmng/ws"
+        );
+        assert_eq!(
+            alternate_scheme("ws://relay.example:80/winmng/ws"),
+            "wss://relay.example/winmng/ws"
+        );
+        assert_eq!(
+            alternate_scheme("wss://relay.example/winmng/ws"),
+            "ws://relay.example/winmng/ws"
+        );
+        assert_eq!(
+            alternate_scheme("wss://[::1]:443/winmng/ws"),
+            "ws://[::1]/winmng/ws"
+        );
+    }
+    #[test]
     fn relay_urls_normalize_ip_forms_schemes_and_ipv6() {
         for (input, expected) in [
             ("1.2.3.4", "http://1.2.3.4:8766"),
@@ -3212,6 +3288,25 @@ mod tests {
             assert_eq!(normalize_relay(bad), None, "{bad}");
         }
         assert_eq!(control_url("1.2.3.4"), "ws://1.2.3.4:8766/winmng/ws");
+        // An HTTPS-only proxy (port 443, or a hosted platform) redirects
+        // plain HTTP, which aborts the WebSocket handshake: use TLS there.
+        assert_eq!(
+            control_url("http://ductri.example.hf.space:443/"),
+            "wss://ductri.example.hf.space/winmng/ws"
+        );
+        assert_eq!(
+            control_url("https://ductri.example.hf.space"),
+            "wss://ductri.example.hf.space/winmng/ws"
+        );
+        assert_eq!(
+            control_url("ws://relay.example:443"),
+            "wss://relay.example/winmng/ws"
+        );
+        // A custom port on an explicit http:// stays plain.
+        assert_eq!(
+            control_url("http://relay.example:8080"),
+            "ws://relay.example:8080/winmng/ws"
+        );
     }
     #[test]
     fn relay_targets_merge_legacy_field_deduplicate_and_limit() {

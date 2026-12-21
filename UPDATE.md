@@ -56,6 +56,24 @@
   x64/arm64, Windows x64/arm64), gồm MSI UI smoke, cài/repair/nâng cấp/gỡ/
   service/mật khẩu/relay trên Windows thật.
 
+## Relay sau proxy HTTPS: không còn "HTTP error: 400/301" khi kết nối — 2026-12-21
+
+- Nguyên nhân: relay sau proxy chỉ-HTTPS (HF Space, hay cổng 443) trả lời
+  HTTP thường bằng chuyển hướng/400, làm hỏng bắt tay WebSocket; trước đây chỉ
+  scheme `https` mới được nâng lên `wss`, còn `http://host` (không cổng) luôn
+  dùng `ws://…:80`.
+- `src/relay.rs`: `control_url` dùng `wss` khi URL là https/wss hoặc cổng 443;
+  khi bắt tay bị từ chối bằng HTTP status, `start_client_with_token` thử ngay
+  scheme còn lại một lần (`alternate_scheme` chuyển ws↔wss và bỏ cổng tường
+  minh để về 80/443) và giữ scheme đã kết nối được.
+- `src/main.rs`: `--add-relay` lưu URL đã chuẩn hoá của endpoint trả lời thật
+  (bỏ `:80`/`:443` thừa) thay vì URL dò có cổng tường minh.
+- Kiểm chứng với relay thật `ductri2000-apifcomp.hf.space`: trước khi sửa
+  lặp lại `HTTP error: 400 Bad Request`; sau khi sửa chỉ một lần log `301`
+  rồi kết nối TLS, `/api/clients` báo máy `online: true`. Test Rust cho
+  `control_url`/`alternate_scheme`, `cargo fmt`, clippy `-D warnings`,
+  225 test Rust và 311 test Node đạt.
+
 ## Sửa gỡ relay và smoke MSI tới khi Windows CI xanh lần nữa — 2026-12-21
 
 - `installer/windows/Product.wxs`: `RemoveRelayOnUninstall` bị xếp sau

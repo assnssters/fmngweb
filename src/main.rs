@@ -740,7 +740,12 @@ async fn add_relay(root: &std::path::Path, target: &str) -> Result<(), Box<dyn s
                 match probe_relay(&client, &base).await {
                     Ok(true) => {
                         println!("  {base}: WinMNG relay found");
-                        chosen = Some(base);
+                        // Store the URL that actually answered, in the same
+                        // normalized form used everywhere else (default ports
+                        // dropped): the probe URL has an explicit :80/:443
+                        // that would otherwise never match later.
+                        let canonical = relay::normalize_relay(&base).unwrap_or(base);
+                        chosen = Some(canonical);
                         break;
                     }
                     Ok(false) => println!("  {base}: answered, but not a WinMNG relay"),
