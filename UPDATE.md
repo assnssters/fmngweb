@@ -11,6 +11,12 @@
 - Chỉ workflow `Native Rust client` thất bại trên tag; lỗi đã có từ trước (các
   lần chạy trên `main` cũng đỏ), không ảnh hưởng artifacts trên release.
 
+## Bỏ giới hạn 8 ký tự mật khẩu ở installer Linux — 2026-12-21
+
+- `installer/linux/install.sh.in`: xoá kiểm tra `${#first} -lt 8` trong `read_secret()` và đổi prompt thành `Admin password (empty to skip):`; cập nhật comment trong `apply_password()` vì backend (`save_password_once`/`save_password`) đã không enforce 8 ký tự (chỉ từ chối rỗng ở thiết lập lần đầu, giữ giới hạn trên 4096 byte). `--reg-pass-once-file`/`--setpass` nhận mật khẩu ngắn/rỗng.
+- Cài binary vẫn dùng `chmod 0755` (`install.sh.in` và `package.sh`); `pass.hash` tạo bằng `save_password` (mode 0o600, atomic temp+rename). Lỗi `Permission denied (os error 13)` trên Termux là do mount `noexec`/môi trường, không phải do mode file hay Rust, nên không sửa được bằng code — khuyên cài vào thư mục cho phép exec hoặc chạy binary trực tiếp.
+- Kiểm chứng: `cargo build --locked`, `cargo test --locked` (225 đạt), chạy `target/debug/winmng --root /tmp/opencode/termux-root`: `/login` 200, `/` 303; `--setpass` chấp nhận mật khẩu 3 ký tự.
+
 ## Terminal mượt trên mạng chậm và kênh điều khiển remote desktop — 2026-12-21
 
 - Terminal (`src/features/shell/backend.rs`): cửa sổ output có xác nhận tăng

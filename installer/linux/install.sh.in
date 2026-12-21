@@ -526,7 +526,6 @@ read_secret() {
     fi
     printf '\n' >&2
     if [ "$first" != "$second" ]; then warn 'Passwords do not match; the password was not changed.'; return 1; fi
-    if [ "${#first}" -lt 8 ]; then warn 'Use at least 8 characters; the password was not changed.'; return 1; fi
     secret=$first
 }
 
@@ -537,8 +536,9 @@ apply_password() {
     if HOME="$probe_home" "$destination" --help 2>/dev/null | grep -qF -- '--reg-pass-once-file'; then
         # Prefer a private file so the password never shows in the process
         # list. --reg-pass-once-file keeps the file (unlike its name suggests),
-        # so it is removed here, and it rejects fewer than 8 characters while
-        # --setpass accepts 3: fall back so a 3-7 character password still works.
+        # so it is removed here. Neither path enforces a minimum length (the
+        # backend accepts any password up to 4096 bytes): fall back to --setpass
+        # if writing the temporary file fails.
         pass_file=$temporary/pass.txt
         ( umask 077; printf '%s' "$1" > "$pass_file" ) || fail 'Cannot write the temporary password file.'
         saved=0
@@ -576,7 +576,7 @@ apply_relay() {
 if [ "$password_given" -eq 1 ]; then
     apply_password "$setpass"
 elif [ "$no_setup" -eq 0 ] && [ -t 0 ]; then
-    if read_secret 'Admin password (at least 8 characters, empty to skip): '; then
+    if read_secret 'Admin password (empty to skip): '; then
         apply_password "$secret"
     fi
 fi
