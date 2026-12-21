@@ -946,6 +946,7 @@ winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]
         return remove_relay(&root, &target).await;
     }
     let mut config = config::load(&root)?;
+    logging::set_notifications(config.notifications.clone());
     if let Some(value) = opts.protocol {
         config.http.protocol = value;
     }

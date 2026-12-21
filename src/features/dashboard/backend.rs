@@ -16,7 +16,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     io::Read,
-    net::{IpAddr, Ipv4Addr},
+    net::IpAddr,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
@@ -243,13 +243,11 @@ fn system_info(_root: &Path) -> Value {
     }
     if let Ok(content) = fs::read_to_string("/proc/cpuinfo") {
         for line in content.lines() {
-            if line.starts_with("hypervisor vendor id") {
-                if let Some(val) = line.split_once(':') {
-                    let v = val.1.trim();
-                    if !v.is_empty() {
-                        virtualization.push(format!("hypervisor:{v}"));
-                    }
-                }
+            if line.starts_with("hypervisor vendor id")
+                && let Some(val) = line.split_once(':')
+                && !val.1.trim().is_empty()
+            {
+                virtualization.push(format!("hypervisor:{}", val.1.trim()));
             }
         }
     }

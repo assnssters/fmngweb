@@ -207,6 +207,39 @@ impl RelayConfig {
     }
 }
 
+/// Cấu hình thông báo log qua bot Telegram / webhook Discord (tùy chọn).
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Default)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    pub telegram_bot_token: Option<String>,
+    pub telegram_chat_id: Option<String>,
+    pub discord_webhook_url: Option<String>,
+}
+
+impl NotificationsConfig {
+    fn validate(&self) -> io::Result<()> {
+        if self.telegram_bot_token.as_ref().is_some_and(|t| t.len() > 4096) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "notifications.telegram_bot_token is too long",
+            ));
+        }
+        if self.telegram_chat_id.as_ref().is_some_and(|t| t.len() > 4096) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "notifications.telegram_chat_id is too long",
+            ));
+        }
+        if self.discord_webhook_url.as_ref().is_some_and(|u| u.len() > 4096) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "notifications.discord_webhook_url is too long",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
@@ -218,6 +251,7 @@ pub struct Config {
     pub http: HttpConfig,
     pub remote_desktop: RemoteDesktopConfig,
     pub relay: RelayConfig,
+    pub notifications: NotificationsConfig,
 }
 
 impl Default for Config {
@@ -233,6 +267,7 @@ impl Default for Config {
             http: HttpConfig::default(),
             remote_desktop: RemoteDesktopConfig::default(),
             relay: RelayConfig::default(),
+            notifications: NotificationsConfig::default(),
         }
     }
 }
@@ -250,7 +285,8 @@ impl Config {
         // by their u16 representation.
         self.remote_desktop.validate()?;
         self.http.validate()?;
-        self.relay.validate()
+        self.relay.validate()?;
+        self.notifications.validate()
     }
 }
 
