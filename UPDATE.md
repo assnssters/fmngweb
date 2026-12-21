@@ -56,6 +56,34 @@
   x64/arm64, Windows x64/arm64), gồm MSI UI smoke, cài/repair/nâng cấp/gỡ/
   service/mật khẩu/relay trên Windows thật.
 
+## Sửa gỡ relay và smoke MSI tới khi Windows CI xanh lần nữa — 2026-12-21
+
+- `installer/windows/Product.wxs`: `RemoveRelayOnUninstall` bị xếp sau
+  `InstallFinalize` (msiexec báo lỗi 2762 "Unable to schedule operation",
+  người dùng thấy "A program run as part of the setup did not finish as
+  expected") làm hỏng cả bước gỡ cài đặt. Neo chuỗi bằng
+  `Before="RemoveFiles"` (WiX không cho dùng `After` cùng `Before`), nên
+  action chạy trong khoảng `InstallInitialize`–`InstallFinalize` và trước khi
+  `winmng.exe` bị xoá.
+- `installer/windows_ui_smoke.ps1`: MSI không chép giá trị gõ vào ô edit thành
+  property (cả `WM_SETTEXT` + `EN_CHANGE` lẫn `WM_CHAR`), và property mật
+  khẩu bị ẩn nên log không chứng minh được. UI smoke chỉ còn kiểm tra điều
+  chứng minh được: dialog có ô `Password`/`Confirm Password` và ô đường dẫn
+  (kể cả đường dẫn Unicode và hộp chọn thư mục), 16 tổ hợp checkbox và 4 lựa
+  chọn được khôi phục. Mật khẩu dài 400 ký tự + relay + repair + gỡ được kiểm
+  trong smoke cài đặt thật.
+- `installer/windows_smoke.ps1`: so `relay.servers` trong JSON thay vì tìm
+  chuỗi IP trong toàn bộ `config.json` (file luôn chứa host `127.0.0.1` nên
+  phép so cũ luôn sai khi gỡ và không chứng minh gì khi thêm); đọc mục `relay`
+  tuỳ chọn an toàn với `Set-StrictMode`; bước kiểm tra giữ dữ liệu người dùng
+  so từng thiết lập thay vì từng byte vì thêm/gỡ relay khiến app ghi lại và
+  chuẩn hoá `config.json`; gỡ fixture nâng cấp (bản mới hơn) trước ma trận
+  lựa chọn để `LaunchConditions` không từ chối bản MSI gốc.
+- `tests/windows_installer.test.cjs`: mọi deferred action phải được neo trong
+  đoạn thực thi (không nằm sau `InstallFinalize`).
+- Kiểm chứng: `Build installers` run 50713006102 đạt cả 4 target (Linux
+  x64/arm64, Windows x64/arm64).
+
 
 ## Installer Windows/Linux có cấu hình, uninstall và CI publish — 2026-12-20
 
