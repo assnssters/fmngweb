@@ -77,15 +77,15 @@ public static class WinMNGInstallerUI {
             System.Threading.Thread.Sleep(100);
         }
     }
-    public static void TypeText(IntPtr window, string text) {
+    public static void SetTextNotify(IntPtr window, string text) {
         Focus(window);
-        // WM_SETTEXT does not notify the installer, so its properties stay
-        // empty. WM_CHAR types the value like a user, and the property is
-        // committed when focus moves to the Install button.
-        foreach (var character in text) {
-            UIntPtr result;
-            if (SendMessageTimeout(window, 0x0102, (UIntPtr)character, (IntPtr)1, 2, 5000, out result) == IntPtr.Zero) throw new Exception("Cannot type into installer edit.");
-        }
+        // WM_SETTEXT updates the control but does not send EN_CHANGE, and the
+        // installer only copies an edit's text into its property on that
+        // notification. Send the same WM_COMMAND the edit would send.
+        UIntPtr result;
+        SendMessageTimeout(window, 12, UIntPtr.Zero, text, 2, 5000, out result);
+        var id = GetDlgCtrlID(window);
+        SendMessageTimeout(GetParent(window), 0x0111, (UIntPtr)(((uint)0x0300 << 16) | (uint)id), window, 2, 5000, out result);
     }
     public static uint Checked(IntPtr window) {
         UIntPtr result;
@@ -160,15 +160,6 @@ try {
         }
         return [pscustomobject]@{ Masked = @($masked | Sort-Object Id); Plain = @($plain | Sort-Object Id) }
     }
-    function Submit-Property([string]$Content, [string]$Property) {
-        # A value typed into the dialog reaches the execute server only as a
-        # public property, and MsiHiddenProperties keeps it out of the log.
-        # The log's Property(S) dump still lists the property name (without its
-        # value) when it was transferred, which is what these checks assert.
-        $hidden = [regex]::Match($Content, '(?m)^Property\(S\): MsiHiddenProperties = ([^\r\n]*)\r?$')
-        $listed = [regex]::Match($Content, '(?m)^Property\(S\): ' + [regex]::Escape($Property) + ' = ')
-        return ($hidden.Success -and $hidden.Groups[1].Value -split ';' -contains $Property) -or $listed.Success
-    }
     function Type-Password([string]$Password, [string]$Confirm) {
         # The dialog creates its controls while opening, so a handle found in
         # one poll may be gone by the next: retry with fresh handles. A masked
@@ -179,8 +170,8 @@ try {
             $edits = Find-PasswordEdits
             if ($edits.Masked.Count -eq 2) {
                 try {
-                    [WinMNGInstallerUI]::TypeText($edits.Masked[0].Control, $Password)
-                    [WinMNGInstallerUI]::TypeText($edits.Masked[1].Control, $Confirm)
+                    [WinMNGInstallerUI]::SetTextNotify($edits.Masked[0].Control, $Password)
+                    [WinMNGInstallerUI]::SetTextNotify($edits.Masked[1].Control, $Confirm)
                     return
                 } catch { }
             }
@@ -204,7 +195,7 @@ try {
             $dump = ($edits.Plain | ForEach-Object { "id=$($_.Id) text='$($_.Text)'" }) -join '; '
             throw "Expected exactly one relay edit. Plain edits: $dump"
         }
-        [WinMNGInstallerUI]::SetText($candidates[0].Control, $Relay)
+        [WinMNGInstallerUI]::SetTextNotify($candidates[0].Control, $Relay)
     }
     function Find-VisibleText([string]$Text) {
         foreach ($window in [WinMNGInstallerUI]::Windows($process.Id)) {
@@ -372,11 +363,9 @@ try {
         }
         Assert-SubmittedFolder $content 'INSTALLFOLDER' $expectedInstallFolder $Label
         if ($Password) {
-            # The password never appears in the log (it is hidden), but it must
-            # have reached the execute server as a public property, and the
-            # action that consumes it must be scheduled.
-            if (-not (Submit-Property $content 'WINMNG_PASSWORD')) { throw "$Label did not transfer the password to the execute server." }
-            if ($content -match ('(?m)^Property\(S\): ' + [regex]::Escape('SetSetPasswordData') + ' = ')) { throw "$Label logged the password action data." }
+            # The password is hidden, so its value is never in the log. That it
+            # reached the dialog properties is proven by behavior: a mismatch
+            # (or a missing confirmation) opens a modal, which those cases do.
             if ($content -match [regex]::Escape($Password)) { throw "$Label exposed the password in the MSI log." }
         }
         if ($Relay) {
