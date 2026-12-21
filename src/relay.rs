@@ -1356,7 +1356,14 @@ async fn browser_tunnel(
                 incoming=socket.recv()=>match incoming {
                     Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,
                     Some(Ok(Message::Binary(bytes))) if live.binary_ws => {
-                        if live.tx.send_message(Message::Binary(encode_binary_frame(&tunnel_id, &bytes))).await.is_err(){break;}
+                        // Trình duyệt có thể gửi payload thô hoặc đã khung WMB1 (magic + id + payload).
+                        // Lấy payload (bỏ khung WMB1 nếu trình duyệt đã đóng gói), rồi đóng gói lại
+                        // dưới tunnel_id của khe nối này để relay trung gian định tuyến đúng khe nối;
+                        // tránh gói kép WMB1 khi trình duyệt tự gửi khung WMB1.
+                        let payload = decode_binary_frame(bytes.clone())
+                            .map(|(_id, p)| p)
+                            .unwrap_or(bytes);
+                        if live.tx.send_message(Message::Binary(encode_binary_frame(&tunnel_id, &payload))).await.is_err(){break;}
                     },
                     Some(Ok(msg))=>if let Some(payload)=encode_browser_message(&tunnel_id,msg)&& send_wire(&live.tx,payload).await.is_err(){break;},
                 }
@@ -2633,7 +2640,15 @@ async fn forward_websocket(
                 _=tokio::time::sleep_until(credit_deadline),if awaiting_credit=>return Err("Forwarded WebSocket receiver stalled".to_owned()),
                 message=socket.next(),if !awaiting_credit=>match message{
                     Some(Ok(ClientMessage::Text(t)))=>{
-                        out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"text","text":t.as_str()})).await.map_err(|e|e.to_string())?;
+                        if binary_ws {
+                            // Đầu ra terminal là text thuần: gửi dưới dạng khung nhị phân WMB1
+                            // (4 byte magic "WMB1" + 1 byte độ dài id + id + payload) thay vì
+                            // bọc trong JSON ws_data. Loại bỏ overhead JSON/base64, giữ kích
+                            // thước gói gần bằng kích thước dữ liệu thực → giảm lag trên mạng yếu.
+                            out.send_message(Message::Binary(encode_binary_frame(key, t.as_bytes()))).await.map_err(|e|e.to_string())?;
+                        } else {
+                            out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"text","text":t.as_str()})).await.map_err(|e|e.to_string())?;
+                        }
                         awaiting_credit=credits.is_some();
                         credit_deadline=tokio::time::Instant::now()+REQUEST_TIMEOUT*2;
                     },
@@ -3725,7 +3740,12 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            assert_eq!(answer, ClientMessage::Text(unicode.into()));
+            // Khi binary_ws bật, đầu ra terminal (text thuần từ local shell WS) được relay
+            // dưới dạng khung WMB1, relay gỡ khung về payload nhị phân => echo về lại Binary.
+            assert_eq!(
+                answer,
+                ClientMessage::Binary(Bytes::copy_from_slice(unicode.as_bytes()))
+            );
             let _ = ws.close(None).await;
         }
         tokio::time::timeout(Duration::from_secs(3), async {

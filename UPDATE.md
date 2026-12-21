@@ -1,5 +1,13 @@
 # Nhật ký cập nhật
 
+## Gửi terminal qua relay dưới dạng khung nhị phân WMB1 thay vì JSON ws_data — 2026-12-21
+
+- `src/relay.rs` (`forward_websocket`): khi `binary_ws` bật và nhận `ClientMessage::Text(t)` từ local shell WS (đầu ra terminal), gửi khung nhị phân WMB1 (`encode_binary_frame(key, t.as_bytes())`: magic "WMB1" + 1 byte độ dài id + id + payload) thay vì bọc trong JSON `{"type":"ws_data","kind":"text","text":...}`. Loại bỏ overhead JSON/base64 (~100+ bytes), giữ kích thước gói gần bằng dữ liệu thực, giảm lag trên mạng yếu (400-500 ms RTT). Khi `binary_ws` tắt giữ nguyên JSON ws_data (tương thích client cũ). Áp dụng cho đầu ra terminal (local shell → relay → trình duyệt).
+- `src/relay.rs` (`browser_tunnel`): khi trình duyệt gửi binary (payload thô hoặc đã khung WMB1) lên relay socket và `binary_ws` bật, lấy payload rồi đóng gói lại dưới `tunnel_id` của khe nối trước khi_forward qua `live.tx` (tránh gói kép WMB1); khung nhị phân được forward thẳng xuống máy đích, không encode_browser_message sang JSON. Giữ nguyên xử lý control/text qua `encode_browser_message`.
+- `src/features/shell/shell.html`: `ws.onmessage` thêm nhận diện khung WMB1 (4 byte "WMB1" + độ dài id + id + payload), tách payload làm đầu ra terminal (`writeTerminalOutput` + ack flow-control). `sendTerminalData`: khi kết nối qua relay (URL chứa `/wsp/` hoặc pathname bắt đầu `/winmng/`) và `ws.readyState === OPEN`, gửi dữ liệu đầu vào dưới dạng khung WMB1 (`new Uint8Array` với header WMB1 + id duy nhất mỗi khung + payload) thay vì `ws.send(text)`; kết nối trực tiếp giữ nguyên `ws.send(text)`.
+- Kiểm chứng cục bộ: `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo test --locked` (225 đạt), `node tests/relay_smoke.cjs ./target/debug/winmng`, `node tests/shell_backpressure_smoke.cjs ./target/debug/winmng`, `node tests/standalone_smoke.cjs ./target/debug/winmng` đều đạt; binary debug chạy với `--root` tạm, `/login` 200, `/` 303. Không build release (chỉ khi yêu cầu phân phối).
+- Giới hạn: relay hiện gỡ khung WMB1 trước khi đưa về trình duyệt, nên trình duyệt nhận payload nhị thô (đường text fallthrough vẫn hoạt động); nhận diện WMB1 ở `ws.onmessage` giữ nguyên để tương thích khi khung WMB1 đến trực tiếp. Không thêm module ví dụ vào bản phát hành.
+
 ## Sửa dò relay trên Termux / mạng yếu — 2026-12-21
 
 - `winmng --add-relay <host>` thất bại trên Termux trong khi curl vẫn truy cập
