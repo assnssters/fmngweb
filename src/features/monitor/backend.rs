@@ -192,6 +192,20 @@ struct CaptureConfig {
     frame_ack: bool,
     frame_window: usize,
     h264: Option<remote_h264::EncoderChoice>,
+    // Client-selected codec: "jpeg" (built-in TurboJPEG) or "h264" (FFmpeg
+    // Annex B, protocol 1). Unknown values fall back to JPEG.
+    codec: String,
+    // Client-selected H.264 encoder alias ("auto", "cpu"/"libx264", "gpu",
+    // "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi"). Ignored for JPEG.
+    encoder: String,
+    // Encoding preset: "auto" (server-chosen), "low-latency", "ultrafast",
+    // "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow".
+    // Fast mode forces "ultrafast"/"p1"/"ultralowlatency" depending on encoder.
+    preset: String,
+    // Fast mode: encode/decode at maximum speed. Overrides fps to the
+    // configured fast cap, lowers quality, and forces the fastest preset so
+    // remote desktop stays smooth on weak links.
+    fast_mode: bool,
 }
 impl Default for CaptureConfig {
     fn default() -> Self {
@@ -211,6 +225,10 @@ impl Default for CaptureConfig {
             frame_ack: false,
             frame_window: 1,
             h264: None,
+            codec: "jpeg".into(),
+            encoder: "auto".into(),
+            preset: "auto".into(),
+            fast_mode: false,
         }
     }
 }
@@ -227,11 +245,21 @@ fn capture_scale(width: u32, height: u32, scale: f64, resolution: Option<(u32, u
 impl CaptureConfig {
     fn update(&mut self, v: &Value) {
         if let Some(codec) = v.get("codec").and_then(Value::as_str) {
-            // An old saved codec name is not negotiation. New peers explicitly
-            // opt into Annex B protocol 1; unknown names stay on built-in JPEG.
+            // Client-selected codec. "h264" requires video_protocol 1; anything
+            // else stays on built-in JPEG.
+            self.codec = codec.to_string();
             self.h264 = if codec == "h264" && v["video_protocol"].as_u64() == Some(1) {
                 remote_h264::EncoderChoice::parse(v["encoder"].as_str().unwrap_or("auto"))
             } else { None };
+        }
+        if let Some(encoder) = v.get("encoder").and_then(Value::as_str) {
+            self.encoder = encoder.to_string();
+        }
+        if let Some(preset) = v.get("preset").and_then(Value::as_str) {
+            self.preset = preset.to_string();
+        }
+        if let Some(fast) = v.get("fast_mode").and_then(Value::as_bool) {
+            self.fast_mode = fast;
         }
         if let Some(ack) = v.get("frame_ack").and_then(Value::as_bool) {
             self.frame_ack = ack;
@@ -279,11 +307,14 @@ impl CaptureConfig {
     }
     fn json(&self) -> Value {
         let resolution = self.resolution.map_or_else(|| "auto".into(), |(w, h)| format!("{w}x{h}"));
-        let mut value = json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"resolution":resolution,"backend":self.backend,"session_id":self.session_id,"source":self.source,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"frame_window":self.frame_window,"codec":"jpeg","encoder":"builtin","preset":"auto"});
-        if let Some(encoder) = self.h264 {
-            value["codec"] = json!("h264");
-            value["encoder"] = json!(encoder.name());
-            value["preset"] = json!("low-latency");
+        // Only h264 with video_protocol 1 is a real codec negotiation. Anything
+        // else (including unknown or legacy names) stays on built-in JPEG.
+        let is_h264 = self.h264.is_some();
+        let codec = if is_h264 { "h264" } else { "jpeg" };
+        let encoder = if is_h264 { self.encoder.as_str() } else { "builtin" };
+        let preset = if is_h264 { self.preset.as_str() } else { "auto" };
+        let mut value = json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"resolution":resolution,"backend":self.backend,"session_id":self.session_id,"source":self.source,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"frame_window":self.frame_window,"codec":codec,"encoder":encoder,"preset":preset,"fast_mode":self.fast_mode});
+        if is_h264 {
             value["video_protocol"] = json!(1);
         }
         value
@@ -315,6 +346,10 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         frame_ack: false,
         frame_window: 1,
         h264: None,
+        codec: "jpeg".into(),
+        encoder: "auto".into(),
+        preset: "auto".into(),
+        fast_mode: false,
     }
 }
 fn remember(state: &RemoteState, key: &str, cfg: &CaptureConfig) {
@@ -1075,7 +1110,15 @@ fn capture_loop(
             break;
         }
         let cfg = config.borrow_and_update().clone();
-        let identity = ((cfg.source.clone(), cfg.monitor, cfg.scale.to_bits(), cfg.resolution), cfg.fps, cfg.quality, cfg.h264);
+        // Fast mode: encode/decode at maximum speed. Override fps to the
+        // configured cap, lower quality, and force the fastest preset so
+        // remote desktop stays smooth on weak links.
+        let (fps, quality, preset) = if cfg.fast_mode {
+            (120, 30, "ultrafast".to_string())
+        } else {
+            (cfg.fps, cfg.quality, cfg.preset.clone())
+        };
+        let identity = ((cfg.source.clone(), cfg.monitor, cfg.scale.to_bits(), cfg.resolution), fps, quality, cfg.h264);
         if current.as_ref() != Some(&identity) {
             if current.as_ref().is_none_or(|old| old.0 != identity.0) { capturer = None; }
             previous.clear();
@@ -1152,7 +1195,7 @@ fn capture_loop(
                                 tokio::time::timeout(remote_h264::ENCODE_TIMEOUT, encoder.encode(pixels, stream_id, sequence, timestamp)).await
                                     .map_err(|_| "H.264 encoder timed out".to_owned()).and_then(|r| r)
                             } else {
-                                let options = remote_h264::EncodeConfig { choice, width, height, fps: cfg.fps, quality: cfg.quality };
+                                let options = remote_h264::EncodeConfig { choice, width, height, fps, quality, preset: preset.clone() };
                                 let (encoder, frame) = remote_h264::Encoder::start(options, pixels, stream_id, sequence, timestamp).await?;
                                 video = Some(encoder);
                                 Ok(frame)
@@ -1180,7 +1223,7 @@ fn capture_loop(
                     }
                 }
             }
-            let packet = video_packet.map_or_else(|| encoder.encode_rect(pixels, width, rect, cfg.quality), Ok);
+            let packet = video_packet.map_or_else(|| encoder.encode_rect(pixels, width, rect, quality), Ok);
             match packet {
                 Ok(packet) => {
                     let size = (last_size != (width, height)).then_some((width, height));
@@ -1204,7 +1247,7 @@ fn capture_loop(
                 }
             }
         }
-        if let Some(wait) = Duration::from_secs_f64(1. / cfg.fps as f64).checked_sub(tick.elapsed())
+        if let Some(wait) = Duration::from_secs_f64(1. / fps as f64).checked_sub(tick.elapsed())
         {
             std::thread::sleep(wait)
         }

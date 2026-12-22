@@ -516,6 +516,45 @@ window.WinMNGSettings?.registerTranslations({
                         <label for="setting-quality" class="rdp-label"><span data-i18n="JPEG quality">JPEG quality</span>: <b id="val-quality">70</b>%</label>
                         <input type="range" id="setting-quality" min="10" max="100" value="70" oninput="document.getElementById('val-quality').innerText=this.value" onchange="updateRDPConfig()">
                     </div>
+                    <div class="rdp-setting">
+                        <label for="setting-codec" class="rdp-label" data-i18n="Codec">Codec</label>
+                        <select id="setting-codec" class="rdp-field" onchange="updateRDPConfig()">
+                            <option value="jpeg">JPEG (built-in)</option>
+                            <option value="h264">H.264 (FFmpeg)</option>
+                        </select>
+                    </div>
+                    <div class="rdp-setting" id="setting-encoder-group" style="display:none;">
+                        <label for="setting-encoder" class="rdp-label" data-i18n="Encoder">Encoder</label>
+                        <select id="setting-encoder" class="rdp-field" onchange="updateRDPConfig()">
+                            <option value="auto">Auto</option>
+                            <option value="cpu">CPU libx264</option>
+                            <option value="gpu">Auto GPU</option>
+                            <option value="h264_nvenc">NVIDIA NVENC</option>
+                            <option value="h264_qsv">Intel QSV</option>
+                            <option value="h264_amf">AMD AMF</option>
+                            <option value="h264_vaapi">Intel/AMD VAAPI</option>
+                        </select>
+                    </div>
+                    <div class="rdp-setting" id="setting-preset-group" style="display:none;">
+                        <label for="setting-preset" class="rdp-label" data-i18n="Preset">Preset</label>
+                        <select id="setting-preset" class="rdp-field" onchange="updateRDPConfig()">
+                            <option value="auto">Auto</option>
+                            <option value="low-latency">Low latency</option>
+                            <option value="ultrafast">Ultrafast</option>
+                            <option value="veryfast">Very fast</option>
+                            <option value="faster">Faster</option>
+                            <option value="fast">Fast</option>
+                            <option value="medium">Medium</option>
+                            <option value="slow">Slow</option>
+                        </select>
+                    </div>
+                    <div class="rdp-setting">
+                        <label class="rdp-toggle" style="display:flex;align-items:center;gap:8px;">
+                            <span data-i18n="Fast mode">Fast mode</span>
+                            <input type="checkbox" id="setting-fast-mode" onchange="updateRDPConfig()">
+                            <span id="val-fast-mode" data-i18n="Off">Off</span>
+                        </label>
+                    </div>
                     <section class="rdp-section">
                         <h4 data-i18n="Clipboard Sync">Clipboard Sync</h4>
                         <label class="rdp-toggle"><span data-i18n="Client → Server">Client → Server</span><input type="checkbox" id="setting-clip-c2s" onchange="onClipSettingChange()"></label>
@@ -927,6 +966,26 @@ window.WinMNGSettings?.registerTranslations({
                 document.getElementById('setting-' + name).value = number;
                 document.getElementById('val-' + name).textContent = number;
             }
+            // Codec / encoder / preset / fast mode
+            if (remoteControls.codec) {
+                const sel = document.getElementById('setting-codec');
+                if (sel) sel.value = remoteControls.codec;
+                document.getElementById('setting-encoder-group').style.display = remoteControls.codec === 'h264' ? '' : 'none';
+                document.getElementById('setting-preset-group').style.display = remoteControls.codec === 'h264' ? '' : 'none';
+            }
+            if (remoteControls.encoder) {
+                const sel = document.getElementById('setting-encoder');
+                if (sel) sel.value = remoteControls.encoder;
+            }
+            if (remoteControls.preset) {
+                const sel = document.getElementById('setting-preset');
+                if (sel) sel.value = remoteControls.preset;
+            }
+            const fastToggle = document.getElementById('setting-fast-mode');
+            if (fastToggle) {
+                fastToggle.checked = !!remoteControls.fast_mode;
+                document.getElementById('val-fast-mode').textContent = remoteControls.fast_mode ? remoteText('On') : remoteText('Off');
+            }
         }
     }
 
@@ -966,7 +1025,11 @@ window.WinMNGSettings?.registerTranslations({
             ...(includeInput ? { allow_input: !document.getElementById('setting-view-only').checked } : {}),
             fps: Number(document.getElementById('setting-fps').value),
             quality: Number(document.getElementById('setting-quality').value),
-            scale: Number(document.getElementById('setting-scale').value) / 100
+            scale: Number(document.getElementById('setting-scale').value) / 100,
+            codec: document.getElementById('setting-codec').value,
+            encoder: document.getElementById('setting-encoder').value,
+            preset: document.getElementById('setting-preset').value,
+            fast_mode: document.getElementById('setting-fast-mode').checked
         };
         const status = document.getElementById('rdp-settings-status');
         const cleanup = desktopHttpCleanup;
@@ -993,7 +1056,10 @@ window.WinMNGSettings?.registerTranslations({
         if (opt && (changeMonitor || !desktopMonitorPreference || opt.dataset.key === desktopMonitorPreference
             || opt.dataset.legacyKey === desktopMonitorPreference)) desktopMonitorPreference = opt.dataset.key || '';
         const cfg = {
-            codec: 'jpeg',
+            codec: document.getElementById('setting-codec').value,
+            encoder: document.getElementById('setting-encoder').value,
+            preset: document.getElementById('setting-preset').value,
+            fast_mode: document.getElementById('setting-fast-mode').checked,
             fps: document.getElementById('setting-fps').value,
             scale: document.getElementById('setting-scale').value,
             quality: document.getElementById('setting-quality').value,
@@ -1011,6 +1077,25 @@ window.WinMNGSettings?.registerTranslations({
             if (!saved) return;
             const cfg = JSON.parse(saved);
             if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return;
+            if (cfg.codec) {
+                const sel = document.getElementById('setting-codec');
+                if (sel) sel.value = cfg.codec;
+                document.getElementById('setting-encoder-group').style.display = cfg.codec === 'h264' ? '' : 'none';
+                document.getElementById('setting-preset-group').style.display = cfg.codec === 'h264' ? '' : 'none';
+            }
+            if (cfg.encoder) {
+                const sel = document.getElementById('setting-encoder');
+                if (sel) sel.value = cfg.encoder;
+            }
+            if (cfg.preset) {
+                const sel = document.getElementById('setting-preset');
+                if (sel) sel.value = cfg.preset;
+            }
+            const fastToggle = document.getElementById('setting-fast-mode');
+            if (fastToggle) {
+                fastToggle.checked = !!cfg.fast_mode;
+                document.getElementById('val-fast-mode').textContent = cfg.fast_mode ? remoteText('On') : remoteText('Off');
+            }
             if (cfg.fps) { document.getElementById('setting-fps').value = cfg.fps; document.getElementById('val-fps').innerText = cfg.fps; }
             if (cfg.scale) { document.getElementById('setting-scale').value = cfg.scale; document.getElementById('val-scale').innerText = cfg.scale; }
             if (cfg.quality) { document.getElementById('setting-quality').value = cfg.quality; document.getElementById('val-quality').innerText = cfg.quality; }
@@ -1023,11 +1108,6 @@ window.WinMNGSettings?.registerTranslations({
             }
             if (cfg.clipC2S) { document.getElementById('setting-clip-c2s').checked = cfg.clipC2S; clipC2S = !!cfg.clipC2S; }
             if (cfg.clipS2C) { document.getElementById('setting-clip-s2c').checked = cfg.clipS2C; clipS2C = !!cfg.clipS2C; }
-            // Migrate before display discovery without losing the saved monitor or other preferences.
-            if (cfg.codec !== 'jpeg' || 'encoder' in cfg || 'preset' in cfg || 'decoder' in cfg) {
-                const { encoder, preset, decoder, ...preferences } = cfg;
-                localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify({ ...preferences, codec: 'jpeg' }));
-            }
         } catch (e) { }
     }
     function getStreamLimits() {
@@ -1040,11 +1120,18 @@ window.WinMNGSettings?.registerTranslations({
     }
     function getCurrentCfg() {
         const sel = document.getElementById('setting-monitor');
-        const opt = sel.options[sel.selectedIndex];
+        const opt = sel && sel.options ? sel.options[sel.selectedIndex] : null;
         const sessionId = opt && opt.dataset.sessionId !== '' ? parseInt(opt.dataset.sessionId) : null;
         const monitorIdx = opt ? parseInt(opt.dataset.monitorIdx || '1') : 1;
+        const codecEl = document.getElementById('setting-codec');
+        const encoderEl = document.getElementById('setting-encoder');
+        const presetEl = document.getElementById('setting-preset');
+        const fastEl = document.getElementById('setting-fast-mode');
         return {
-            codec: 'jpeg', encoder: 'builtin', preset: 'auto',
+            codec: codecEl ? codecEl.value : 'jpeg',
+            encoder: encoderEl ? encoderEl.value : 'auto',
+            preset: presetEl ? presetEl.value : 'auto',
+            fast_mode: fastEl ? fastEl.checked : false,
             ...getStreamLimits(),
             monitor: monitorIdx,
             session_id: sessionId,

@@ -297,16 +297,20 @@ pub(super) struct Encoded {
     pub packet: Vec<u8>,
     pub format: Value,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct EncodeConfig {
     pub choice: EncoderChoice,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
     pub quality: u8,
+    // Encoding preset: "auto" (server-chosen), "low-latency", "ultrafast",
+    // "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow".
+    // Fast mode forces the fastest preset for the selected encoder.
+    pub preset: String,
 }
 impl Encoder {
-    pub(super) fn new(choice: EncoderChoice, width: u32, height: u32, fps: u32, quality: u8) -> Result<Self, String> {
+    pub(super) fn new(choice: EncoderChoice, width: u32, height: u32, fps: u32, quality: u8, preset: &str) -> Result<Self, String> {
         let coded = dimensions(width, height)?;
         let program = executable().ok_or("H.264 requires WINMNG_FFMPEG=1 and an executable FFmpeg")?;
         let choice = choice.actual();
@@ -321,13 +325,16 @@ impl Encoder {
         match choice {
             EncoderChoice::Auto | EncoderChoice::Gpu => return Err("An encoder candidate must name CPU or a GPU backend".into()),
             EncoderChoice::Cpu => {
-                command.args(["-preset", "ultrafast", "-tune", "zerolatency", "-profile:v", "baseline", "-crf", &quantizer, "-x264-params", "repeat-headers=1:aud=1:scenecut=0:sync-lookahead=0:rc-lookahead=0"]);
+                let preset_arg = if preset == "auto" { "ultrafast" } else { preset };
+                command.args(["-preset", preset_arg, "-tune", "zerolatency", "-profile:v", "baseline", "-crf", &quantizer, "-x264-params", "repeat-headers=1:aud=1:scenecut=0:sync-lookahead=0:rc-lookahead=0"]);
             }
             EncoderChoice::Nvenc => {
-                command.args(["-preset", "p1", "-tune", "ull", "-profile:v", "baseline", "-rc", "constqp", "-qp", &quantizer, "-delay", "0", "-zerolatency", "1", "-rc-lookahead", "0", "-surfaces", "2"]);
+                let preset_arg = if preset == "auto" { "p1" } else { preset };
+                command.args(["-preset", preset_arg, "-tune", "ull", "-profile:v", "baseline", "-rc", "constqp", "-qp", &quantizer, "-delay", "0", "-zerolatency", "1", "-rc-lookahead", "0", "-surfaces", "2"]);
             }
             EncoderChoice::Qsv => {
-                command.args(["-preset", "veryfast", "-profile:v", "baseline", "-async_depth", "1", "-look_ahead", "0", "-global_quality", &quantizer]);
+                let preset_arg = if preset == "auto" { "veryfast" } else { preset };
+                command.args(["-preset", preset_arg, "-profile:v", "baseline", "-async_depth", "1", "-look_ahead", "0", "-global_quality", &quantizer]);
                 filter = "pad=ceil(iw/2)*2:ceil(ih/2)*2,format=nv12".into();
             }
             EncoderChoice::Amf => {
@@ -354,10 +361,10 @@ impl Encoder {
     pub(super) fn size(&self) -> (u32, u32) { (self.width, self.height) }
 
     pub(super) async fn start(config: EncodeConfig, pixels: &[u8], stream_id: u64, sequence: u64, timestamp: u64) -> Result<(Self, Encoded), String> {
-        let EncodeConfig { choice, width, height, fps, quality } = config;
+        let EncodeConfig { choice, width, height, fps, quality, preset } = config;
         let mut errors = Vec::new();
         for candidate in choice.candidates() {
-            let mut encoder = match Self::new(candidate, width, height, fps, quality) {
+            let mut encoder = match Self::new(candidate, width, height, fps, quality, &preset) {
                 Ok(encoder) => encoder,
                 Err(error) => { errors.push(error); continue; }
             };
