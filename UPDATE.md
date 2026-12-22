@@ -1,5 +1,24 @@
 # Nhật ký cập nhật
 
+## Đã công bố v2.0.11
+
+- Release [v2.0.11](https://github.com/assnssters/fmngweb/releases/tag/v2.0.11)
+  đã công bố và đặt latest; tag giữ commit `8c3fd78`, không thay tag/release cũ.
+  Đủ bốn binary Linux/Windows x64/ARM64 và bốn installer, không kèm dữ liệu thật.
+- CI binary `51198900995` đạt cả sáu job: Rust/client checks, script build
+  Windows chỉ có Rust, bốn target static; **25 test H.264 Rust trên từng target**,
+  terminal Unicode/resize Windows x64/ARM64 và session agent x64 LocalSystem.
+- CI installer `51198900881` đạt: Linux install/standalone/uninstall; MSI UI,
+  install/repair/upgrade/uninstall/service trên Windows x64/ARM64.
+- Đã tải và kiểm tra tám tài sản trước/sau công bố: digest SHA-256, kiến trúc,
+  static-link, payload Linux/checksum và MSI ProductVersion `2.0.11`. ARM64
+  Linux chạy thêm `--version` bằng QEMU tại máy x64, không gọi là native runtime.
+- Chính binary musl x64 từ CI đã chạy standalone, native H.264 protocol/Quality
+  và Chromium H.264 qua relay; reconnect **2.011 ms**. Debug `2.0.11` đã thay
+  server phát triển cũ bằng cùng dữ liệu tạm; `/login` HTTP 200 tại cổng 28765.
+- Đang chờ lượt installer tự chạy sau công bố `51200940020`; phải tải và xác
+  minh lại tài sản cuối vì workflow có thể thay các bộ cài trên release.
+
 ## Remote Desktop: encoder trong tiến trình, FPS góc màn và Quality — chuẩn bị v2.0.11
 
 - H.264 CPU mặc định dùng `oxideav-h264 =0.2.1`, tắt default features: encoder

@@ -1,6 +1,6 @@
 # PROGRESS - Nhật ký tiến độ (UNIVERSAL AUTONOMOUS ENGINEER)
 
-## Hiện tại — chuẩn bị v2.0.11
+## Hiện tại — đã công bố v2.0.11
 
 - v2.0.10 đã phát hành đủ tám tài sản; CI binary và installer đều đạt, kể cả
   installer tự thay sau công bố. v2.0.9 giữ nguyên nháp/tag cũ.
@@ -8,7 +8,9 @@
   chỉnh thủ công và FPS nhỏ tùy chọn. 265 test Rust, 368 Node đạt (2 skip).
 - Debug/standalone, Chromium capture JPEG/H.264 direct/relay và native Quality
   direct/relay đã đạt; reconnect 2.007–2.018 ms. Native resize lẻ cũng đạt.
-- Đang push/tag v2.0.11; vẫn phải chờ CI bốn target, xác minh tài sản và công bố.
+- Đã push/tag/công bố v2.0.11, đủ tám tài sản; CI binary `51198900995` và
+  installer `51198900881` đều đạt, đã tải kiểm tra digest/kiến trúc/phiên bản.
+- Đang chờ xác minh lượt installer tự thay sau công bố `51200940020`.
 
 ## Đính chính — 2026-12-22
 
