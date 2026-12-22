@@ -2523,40 +2523,11 @@ mod platform {
             let text = v[if action == "text" { "text" } else { "key" }]
                 .as_str()
                 .ok_or("Missing keyboard text")?;
-            let mut codes = Vec::new();
-            let modifiers = [
-                ("ctrlKey", 0x11),
-                ("altKey", 0x12),
-                ("shiftKey", 0x10),
-                ("metaKey", 0x5B),
-            ];
-            let shortcut = action == "key"
-                && modifiers
-                    .iter()
-                    .any(|(name, _)| v[*name].as_bool() == Some(true));
-            if shortcut {
-                for (name, vk) in modifiers {
-                    if v[name].as_bool() == Some(true) {
-                        codes.push(virtual_key(vk, false));
-                    }
-                }
-            }
-            if action == "key"
-                && let Some(vk) = named_key(text)
-            {
-                codes.extend([virtual_key(vk, false), virtual_key(vk, true)]);
-            } else if shortcut && text.len() == 1 && text.as_bytes()[0].is_ascii_alphanumeric() {
-                let vk = text.as_bytes()[0].to_ascii_uppercase() as u16;
-                codes.extend([virtual_key(vk, false), virtual_key(vk, true)]);
-            } else {
-                codes.extend(unicode_keys(text));
-            }
-            if shortcut {
-                for (name, vk) in modifiers.into_iter().rev() {
-                    if v[name].as_bool() == Some(true) {
-                        codes.push(virtual_key(vk, true));
-                    }
-                }
+            // Send as UTF-16 code units (Windows-style key codes)
+            for ch in text.chars() {
+                let code = ch as u16;
+                codes.push(code);
+                codes.push(code);
             }
             let inputs: Vec<Input> = codes
                 .into_iter()
