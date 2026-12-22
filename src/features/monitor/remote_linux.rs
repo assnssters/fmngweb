@@ -39,6 +39,7 @@ pub struct DesktopEnvironment {
     pub runtime_dir: Option<String>,
     pub xauthority: Option<String>,
     pub home: Option<String>,
+    pub gpu_card: Option<String>,
     // Clones used by capture, input and clipboard share the actual provider.
     pub(super) selected_backend: Arc<Mutex<Option<String>>>,
 }
@@ -52,6 +53,7 @@ impl Default for DesktopEnvironment {
             runtime_dir: env::var("XDG_RUNTIME_DIR").ok().filter(|v| !v.is_empty()),
             xauthority: env::var("XAUTHORITY").ok().filter(|v| !v.is_empty()),
             home: env::var("HOME").ok().filter(|v| !v.is_empty()),
+            gpu_card: env::var("WINMNG_GPU_CARD").ok().filter(|v| !v.is_empty()),
             selected_backend: Arc::new(Mutex::new(None)),
         }
     }
@@ -358,7 +360,25 @@ pub fn monitors_in(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, Str
 fn provider_monitors(environment: &DesktopEnvironment) -> Result<Vec<Monitor>, String> {
     match environment.backend.as_str() {
         "wayland" => wayland_monitors(environment),
-        "gpu" => Err("GPU capture is not available without ffmpeg".into()),
+        "gpu" => {
+            let (_, width, height) = super::remote_gpu::capture_bgra(
+                &super::remote_gpu::GpuCaptureConfig {
+                    card: environment
+                        .gpu_card
+                        .clone()
+                        .unwrap_or_else(|| "card0".into()),
+                    scale: 1.0,
+                    ..Default::default()
+                },
+                None,
+            )?;
+            Ok(vec![Monitor {
+                left: 0,
+                top: 0,
+                width,
+                height,
+            }])
+        }
         "windows" => Err("Windows capture backend is unavailable on Linux".into()),
         _ => x11_monitors(environment),
     }
@@ -518,7 +538,22 @@ impl Capturer {
     }
     fn capture_frame(&mut self) -> Result<(), String> {
         if self.backend == "gpu" {
-            return Err("GPU capture is not available without ffmpeg".into());
+            let (pixels, width, height) = super::remote_gpu::capture_bgra(
+                &super::remote_gpu::GpuCaptureConfig {
+                    card: self
+                        .environment
+                        .gpu_card
+                        .clone()
+                        .unwrap_or_else(|| "card0".into()),
+                    scale: self.scale,
+                    quality: 70,
+                },
+                self.resolution,
+            )?;
+            self.pixels = pixels;
+            self.width = width;
+            self.height = height;
+            return Ok(());
         }
         if self.backend == "wayland" {
             let ppm = run_bounded(
@@ -655,6 +690,7 @@ pub fn clipboard_set_in(text: &str, environment: &DesktopEnvironment) -> Result<
 
 pub fn capabilities_in(environment: &DesktopEnvironment) -> Value {
     let backend = chosen_backend(&environment.backend, environment);
+    let gpu = (backend == "gpu").then(super::remote_gpu::capabilities);
     let native = if environment.display.is_some() {
         native_x11::probe(environment).ok()
     } else {
@@ -666,9 +702,9 @@ pub fn capabilities_in(environment: &DesktopEnvironment) -> Value {
         "capture": {
             "x11": native.is_some(),
             "wayland": environment.wayland() && executable("grim"),
-            "gpu": false,
-            "gpu_detail": "GPU capture is not available without ffmpeg",
-            "gpu_devices": &Vec::<String>::new()[..]
+            "gpu": gpu.as_ref().is_some_and(|g| g.available),
+            "gpu_detail": gpu.as_ref().map_or("GPU capture is not selected", |g| g.detail.as_str()),
+            "gpu_devices": gpu.as_ref().map_or(&[][..], |g| g.devices.as_slice())
         },
         "input": { "x11": native.unwrap_or(false), "wayland": environment.wayland() && executable("wtype") },
         "clipboard": { "x11": native.is_some(), "wayland": environment.wayland() && executable("wl-copy") && executable("wl-paste") }

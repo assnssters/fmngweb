@@ -30,6 +30,9 @@ function fixture() {
     element('setting-fps').value = '25';
     element('setting-quality').value = '70';
     element('setting-scale').value = '70';
+    element('setting-codec').value = 'jpeg';
+    element('setting-encoder').value = 'auto';
+    element('setting-preset').value = 'auto';
     const sandbox = vm.createContext({
         AbortController, document: { getElementById: element }, window: {},
         remoteControls: { backend: 'auto', allow_input: false, fps: 25, quality: 70, scale: 0.7 },
@@ -59,6 +62,7 @@ function fixture() {
         }
     });
     vm.runInContext(section('    function getMonitorIdx()', '    function getCoords('), sandbox);
+    vm.runInContext(section('    let desktopMonitorPreference =', '    function saveRDPConfig('), sandbox);
     vm.runInContext(section('    function applyRemoteControls(', '    let desktopMonitorPreference ='), sandbox);
     return {
         sandbox, element, saves, sent, requests,
@@ -88,6 +92,21 @@ test('View only restores the inverse of existing allow_input settings without re
     assert.equal(f.element('setting-view-only').checked, false);
     assert.equal(f.state().enabled, true);
     assert.equal(f.saves.length, 0, 'reading old settings never writes config');
+});
+
+test('server codec choices restore and save independently of input permission', async () => {
+    const f = fixture();
+    f.sandbox.applyRemoteControls({ allow_input: false, codec: 'h264', encoder: 'libx264', preset: 'veryfast', fast_mode: true }, true);
+    assert.equal(f.element('setting-codec').value, 'h264');
+    assert.equal(f.element('setting-encoder').value, 'cpu', 'legacy CPU name maps to the actual selector value');
+    assert.equal(f.element('setting-preset').value, 'veryfast');
+    assert.equal(f.element('setting-fast-mode').checked, true);
+    assert.equal(f.element('setting-encoder-group').style.display, '');
+    const saving = f.sandbox.saveRemoteControls(false); await tick();
+    assert.deepEqual(f.saves[0].patch, { fps: 25, quality: 70, scale: 0.7, codec: 'h264', encoder: 'cpu', preset: 'veryfast', fast_mode: true });
+    f.saves.shift().resolve({ codec: 'h264', encoder: 'cpu', preset: 'veryfast', fast_mode: true });
+    await saving;
+    assert.equal(f.state().enabled, false, 'saving codec settings never enables remote input');
 });
 
 test('View only blocks keyboard, pointer and direct transport before any server response', async () => {
@@ -147,7 +166,8 @@ test('failed View only save restores the last server setting and leaves an actio
 test('an older settings load cannot undo a newer View only choice', async () => {
     const f = fixture(); f.apply({ allow_input: true });
     let resolveLoad;
-    f.sandbox.window.WinMNGSettings = { loadRemoteDesktop: () => new Promise(resolve => { resolveLoad = resolve; }) };
+    const save = f.sandbox.remoteJson;
+    f.sandbox.remoteJson = (url, options = {}) => options.method ? save(url, options) : new Promise(resolve => { resolveLoad = resolve; });
     const loading = f.sandbox.loadRemoteControls();
     const toggled = f.toggle(true); await tick();
     f.saves.shift().resolve({ allow_input: false }); await toggled;
@@ -159,7 +179,8 @@ test('an older settings load cannot undo a newer View only choice', async () => 
 test('a settings refresh cannot re-enable input during the View only save', async () => {
     const f = fixture(); f.apply({ allow_input: true });
     const toggled = f.toggle(true); await tick();
-    f.sandbox.window.WinMNGSettings = { loadRemoteDesktop: async () => ({ allow_input: true }) };
+    const save = f.sandbox.remoteJson;
+    f.sandbox.remoteJson = (url, options = {}) => options.method ? save(url, options) : Promise.resolve({ allow_input: true });
     await f.sandbox.loadRemoteControls();
     assert.equal(f.state().enabled, false);
     assert.equal(f.element('setting-view-only').checked, true);

@@ -1,5 +1,113 @@
 # Nhật ký cập nhật
 
+## Chuẩn bị phát hành v2.0.9 — 2026-12-22
+
+- Theo yêu cầu phát hành mới sau lượt sửa: tăng phiên bản lên `2.0.9`, không
+  thay thế tag `v2.0.8`. Bao gồm các bản sửa Remote Desktop/reconnect 2 giây,
+  relay, codec và terminal đã ghi bên dưới; giữ nguyên dữ liệu người dùng.
+- Bản phân phối dự kiến gồm bốn installer Linux/Windows x64/ARM64 và bốn
+  binary tĩnh tương ứng, lấy từ CI của đúng commit/tag; không tải source,
+  cấu hình thật, mật khẩu, ID client hoặc cache lên tài sản phát hành.
+- CI/phát hành đang được thực hiện; chưa coi artifact hoặc runtime của các
+  target là đã kiểm chứng chỉ từ các test cục bộ của lượt sửa trước.
+
+## Sửa Remote Desktop không vào được, reconnect 2 giây — 2026-12-22
+
+- `src/windows_agent.rs`, `src/features/monitor/backend.rs`: sửa sai cổng khi
+  tái sử dụng session agent Windows. Trước đây mỗi request chọn một cổng mới,
+  nhưng launcher giữ process cũ và không trả lại cổng đang lắng nghe. Health
+  check/proxy vì vậy trỏ vào cổng trống; agent được prewarm cũng có thể làm
+  hỏng ngay lần kết nối đầu. Agent nay lưu và trả đúng cổng cho cả nhánh khởi
+  chạy trực tiếp và Task Scheduler, không khởi động lại process đang phục vụ.
+- Thêm regression health có xác thực trên loopback cho ba request liên tiếp
+  dùng lại endpoint. Smoke session-agent Windows thật cũng buộc lần gọi thứ
+  hai đề xuất cổng khác nhưng phải nhận lại cổng ban đầu và HTTP 204.
+- `src/features/monitor/monitor.html`: reconnect luồng hình và luồng input
+  đều chờ cố định **2.000 ms**, kể cả lỗi decoder/fallback H.264; bỏ nhánh
+  retry 150 ms. Không rút timeout bắt tay/giải mã xuống 2 giây làm đứt mạng chậm.
+- Test client kiểm tra cùng thời gian chờ cho mất mạng, frame sai, giải mã
+  thất bại và input; callback reconnect cũ không thay phiên mới khi đổi màn hình.
+- `src/relay.rs`: trần giải mã tunnel cũ 16 MiB âm thầm bỏ gói desktop hợp lệ
+  lớn hơn giới hạn này. Tách trần payload WebSocket 24 MiB và phần dư cho
+  envelope/base64 JSON; giữ HTTP legacy ở 16 MiB, không bỏ giới hạn bộ đệm
+  hoặc cửa sổ ACK. Reconnect kết nối outbound đến relay cũng chờ 2 giây.
+  Regression kiểm tra biên kích thước cùng handshake/frame/ACK desktop thật.
+- `tests/remote_connection_browser_smoke.cjs`: chạy Chromium, Xvfb riêng và
+  binary nhúng trong thư mục trống; đăng nhập cookie thật, không giả WebSocket,
+  discovery hay renderer. Xác nhận pixel JPEG xanh lá → xanh dương, desktop
+  idle 6,25 giây không mất kết nối, đổi scale/resolution trên cùng socket và
+  frame đầu mới sau khi ngắt/kết nối lại. Tách timeout chuẩn bị mật khẩu debug
+  khỏi giới hạn thời gian kiểm tra kết nối để không báo nhầm trên máy build bận.
+- Kiểm chứng cuối trên cây hợp nhất:
+  - Formatting, `git diff --check`, clippy `--all-targets --locked -D warnings`
+    đạt; `cargo test --locked`: **242 đạt**; Node: **337 đạt, 2 bỏ qua nền tảng**.
+  - `cargo build --locked` đạt. Chromium với capture thật đạt trực tiếp và qua
+    relay; lượt cuối đo reconnect **2.013/2.015 ms**, đều hiển thị frame mới.
+  - `remote_controls_browser_smoke`, `standalone_smoke`, shell backpressure
+    qua relay đạt; 2 MiB replay không mất, Ctrl+C và viewer khác vẫn phản hồi.
+  - Windows GNU `cargo check --all-targets --locked` đạt với hai cảnh báo
+    dead-code ở helper test file manager không liên quan. Chưa chạy runtime
+    Windows thật; chưa xác nhận capture/GPU trên máy Windows của người dùng.
+  - Đã thay server debug cũ bằng binary mới, giữ nguyên `--root` tạm;
+    `http://127.0.0.1:28765/login` trả HTTP 200. Không đổi dữ liệu thật, không
+    build release, commit, push hoặc đổi tag.
+
+## Sửa relay bị ngắt/lag, shell Windows và khôi phục codec — 2026-12-22
+
+- Giữ phiên bản `2.0.8`; không commit, push, đổi tag hay phát hành trong lượt
+  sửa này. Khôi phục JPEG/TurboJPEG, chụp GPU và H.264 FFmpeg tuỳ chọn từ nền
+  trước thử nghiệm BGRA thô; giữ giao diện, dữ liệu và bộ chọn codec/encoder/
+  preset/Fast. Không truyền BGRA thô thay cho codec.
+- `src/relay.rs`: giữ nguyên kiểu WebSocket text/binary. WMB1 chỉ dùng trên
+  đường multiplex nội bộ, không nhận diện/gỡ nhầm dữ liệu của trình duyệt.
+  Bỏ stop-and-wait một message; cửa sổ đầu ra tối đa 8 message/512 KiB, cho
+  phép một message vượt ngân sách byte rồi chờ ACK. Bổ sung thương lượng và
+  ACK `ws_input_flow_control` cho chiều đầu vào với cùng giới hạn, tránh hàng
+  đợi 8 gói bị tràn khi renderer gửi dồn ACK. Peer cũ không hỗ trợ vẫn dùng
+  giao thức cũ. Cờ theo từng `ws_open` xử lý race trước `hello_ack`.
+- Tái hiện và sửa giới hạn ghi WebSocket chỉ 512 KiB khiến message 1 MiB
+  hợp lệ làm đóng tunnel. Trần ghi nay đủ một message trong giới hạn giao
+  thức cộng buffer/header; không cấp trước toàn bộ dung lượng này. Regression
+  kiểm tra message lớn và burst 256 message text/binary giữ nguyên thứ tự.
+- `src/features/shell/{backend.rs,shell.html}`: CMD tự dùng code page UTF-8;
+  gửi thông tin ConPTY/build Windows để xterm resize/reflow đúng, không đoán
+  theo OS trình duyệt. Bỏ WMB1 phía browser, ACK theo byte UTF-8 gốc sau khi
+  parse và gom callback trong cùng lượt parser thành một ACK; callback/socket
+  cũ không được xác nhận cho phiên mới. Test xterm tái hiện cursor lệch khi
+  tăng số hàng trước sửa. Thêm `tests/shell_windows_smoke.cjs` và bước chạy
+  Windows thật trong workflow; bước CI này chưa được chạy trong lượt hiện tại.
+- `src/features/monitor/{backend.rs,remote_h264.rs,monitor.html}`: phục hồi
+  decoder H.264 WebCodecs protocol 1, giới hạn queue, cleanup và fallback JPEG
+  có thông báo. Preset được ánh xạ hợp lệ theo CPU/NVENC/QSV/AMF; preset đổi
+  thực sự sẽ tạo lại encoder, metadata báo preset hiệu lực. Sửa trần buffer
+  proxy Windows để không panic vì max-write bằng write-buffer.
+- `src/config.rs` và API `/api/rdp/settings`: lưu/đọc đủ codec, encoder, preset,
+  Fast; không còn báo lưu thành công nhưng bỏ qua các trường đó. Giữ input
+  permission và cấu hình ngoài phần được sửa. Client bỏ đường helper cũ lọc
+  mất codec, giữ lựa chọn hợp lệ trong localStorage; trường chưa lưu dùng giá
+  trị máy chủ. H.264 vẫn cần thương lượng riêng trên mỗi kết nối. Fast là mục
+  tiêu cấu hình, không phải cam kết 120 FPS.
+- Kiểm chứng cục bộ trên cây đã hợp nhất:
+  - `cargo fmt --all -- --check`, clippy `--all-targets --locked -D warnings`;
+    `cargo test --locked`: **240 đạt**; Node: **336 đạt, 2 bỏ qua theo nền tảng**.
+  - `cargo build --locked`; `browser_smoke`, `standalone_smoke`, `relay_smoke`,
+    `remote_browser_smoke`, `remote_controls_browser_smoke` đạt trên Chromium.
+  - `SHELL_FLOW_RELAY=1`: 2 MiB output không mất qua relay sau parser stall,
+    Ctrl+C vẫn phản hồi, một viewer ngừng ACK không làm đứng viewer còn lại.
+  - JPEG X11 qua relay: vùng thay đổi, idle, cửa sổ 2/1/8/2, resize và ảnh mới
+    sau ACK đạt. H.264 CPU thực (FFmpeg/libx264) đạt trực tiếp và qua relay:
+    giải mã pixel, delta/IDR, SPS/PPS, timestamp, đổi preset, fallback và thu
+    hồi encoder/permit sau ngắt kết nối; lượt cuối qua relay dùng binary mới.
+  - `cargo check --all-targets --locked --target x86_64-pc-windows-gnu` đạt,
+    có hai cảnh báo dead-code ở helper test file manager không được sửa.
+    Đây **không phải** kiểm chứng runtime Windows/MSVC/ARM64.
+  - Bản debug mới đã thay server của lượt này bằng cùng dữ liệu tạm và chạy
+    tại `http://127.0.0.1:28765`; `/login` trả HTTP 200. Không đổi dữ liệu thật.
+- Còn lại: thử shell trên Windows thật, GPU encoder/capture phần cứng và mạng
+  thực tế. Chưa có bằng chứng đã hết mọi lag trên máy người dùng. Khi triển
+  khai cần cập nhật cả relay lẫn manager/client để sửa lỗi kiểu message của
+  relay cũ; không thể sửa relay cũ chỉ bằng đổi trình duyệt.
+
 ## Phát hành v2.0.5 — 2026-12-21
 
 - Build và phát hành đầy đủ 8 file trên release `v2.0.5`:

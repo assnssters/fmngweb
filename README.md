@@ -208,15 +208,23 @@ giữ tỷ lệ màn hình gốc và không phóng lớn ảnh nguồn. Chọn *
 thanh tỷ lệ. Nút ↻ tìm lại màn hình khi đổi thiết bị hiển thị.
 
 Mặc định Remote truyền **JPEG**, nén bằng **libjpeg-turbo/TurboJPEG** liên kết
-tĩnh với SIMD. Máy chủ tái sử dụng bộ nén và đọc trực tiếp vùng ảnh BGRA; vẫn
-dùng JPEG kể cả khi trình duyệt đã lưu định dạng khác từ bản cũ. Máy chủ gửi
+tĩnh với SIMD. Máy chủ tái sử dụng bộ nén và đọc trực tiếp vùng ảnh BGRA,
+không truyền BGRA thô qua mạng. Máy chủ gửi
 ảnh đầy đủ khi kết nối, khi đổi kích thước và định kỳ mỗi 10 giây. Giữa các
-lần đó, máy chủ chỉ gửi vùng bao quanh phần màn hình thay đổi. Tối đa hai
-khung đang truyền hoặc chờ trình duyệt vẽ. Khi nhận xác nhận, máy chủ chụp
+lần đó, máy chủ chỉ gửi vùng bao quanh phần màn hình thay đổi. Trình duyệt
+yêu cầu tối đa hai khung đang truyền hoặc chờ vẽ; API cho client khác thương
+lượng cửa sổ 1–8 khung. Khi nhận xác nhận, máy chủ chụp
 ảnh mới từ desktop hiện tại.
 
-Client native hoặc client gửi `video_protocol: 1` có thể yêu cầu **H.264**
-qua WebSocket `/ws/rdp`. Máy chủ chỉ bật H.264 khi có `WINMNG_FFMPEG=1` và
+Chọn **H.264**, encoder và preset trong phần cài đặt Remote. Trình duyệt dùng
+WebCodecs khi chạy qua HTTPS hoặc localhost; nếu không hỗ trợ sẽ báo và dùng
+JPEG mà không xoá lựa chọn đã lưu. Các lựa chọn codec/encoder/preset/Fast
+được lưu trên trình duyệt và qua `/api/rdp/settings` vào `config.json`.
+Lựa chọn hợp lệ đã lưu riêng ở trình duyệt được ưu tiên; trường chưa có dùng
+giá trị máy chủ. Fast mode chỉ đặt mục tiêu cấu hình, không bảo đảm 120 FPS.
+
+Client gửi `video_protocol: 1` có thể yêu cầu H.264 qua WebSocket `/ws/rdp`.
+Máy chủ chỉ bật H.264 khi có `WINMNG_FFMPEG=1` và
 FFmpeg có encoder H.264 trong danh sách cho phép (`libx264`, `h264_nvenc`,
 `h264_qsv`, `h264_amf`, `h264_vaapi`); `encoder: "auto"` dùng CPU `libx264`,
 `"gpu"` thử NVENC/QSV/AMF/VAAPI và không tự hạ xuống CPU. Mỗi khung là một
@@ -395,22 +403,30 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 node --test tests/*.test.cjs
-cargo build --release --locked
-node tests/standalone_smoke.cjs ./target/release/winmng
+cargo build --locked
+node tests/standalone_smoke.cjs ./target/debug/winmng
 # Cần Chromium; đặt CHROMIUM nếu tên executable khác mặc định:
-node tests/browser_smoke.cjs ./target/release/winmng
-node tests/remote_browser_smoke.cjs ./target/release/winmng
+node tests/browser_smoke.cjs ./target/debug/winmng
+node tests/remote_browser_smoke.cjs ./target/debug/winmng
+# Browser + capture thật, idle/reconnect 2 giây: Linux, Chromium, Xvfb, xsetroot:
+node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
+NATIVE_REMOTE_RELAY=1 node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
 # Thử JPEG trên Linux với Xvfb, ss, trình biên dịch C và header Xlib, libjpeg
-node tests/native_remote_smoke.cjs ./target/release/winmng
-NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs ./target/release/winmng
-NATIVE_REMOTE_RESIZE=1 node tests/native_remote_smoke.cjs ./target/release/winmng
+node tests/native_remote_smoke.cjs ./target/debug/winmng
+NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs ./target/debug/winmng
+NATIVE_REMOTE_RESIZE=1 node tests/native_remote_smoke.cjs ./target/debug/winmng
+# H.264 CPU thực cần FFmpeg có libx264; có thể kết hợp NATIVE_REMOTE_RELAY=1:
+NATIVE_REMOTE_H264=1 node tests/native_remote_smoke.cjs ./target/debug/winmng
+SHELL_FLOW_RELAY=1 node tests/shell_backpressure_smoke.cjs ./target/debug/winmng
+# Chạy trên Windows thật, không dùng cross-check thay runtime:
+node tests/shell_windows_smoke.cjs ./target/debug/winmng.exe
 # Login/setup: trang và asset nhúng qua fixture file, 72 bố cục và nút thật:
-node tests/public_ui_browser_smoke.cjs ./target/release/winmng
+node tests/public_ui_browser_smoke.cjs ./target/debug/winmng
 # Bố cục mobile trên Chromium, dùng trang/asset nhúng và fixture file:
-node tests/mobile_layout_browser_smoke.cjs ./target/release/winmng
+node tests/mobile_layout_browser_smoke.cjs ./target/debug/winmng
 # HTTPS cần openssl; các smoke dùng dữ liệu tạm:
-node tests/https_smoke.cjs ./target/release/winmng
-node tests/relay_smoke.cjs ./target/release/winmng
+node tests/https_smoke.cjs ./target/debug/winmng
+node tests/relay_smoke.cjs ./target/debug/winmng
 ```
 
 Khi thử thủ công, dùng home hoặc `--root` tạm. Chép binary cần giữ ra ngoài

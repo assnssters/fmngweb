@@ -332,6 +332,24 @@
         }
     }
     function applyTerminalControl(tab, state) {
+        // ConPTY keeps screen-relative cursor coordinates when rows grow. Unix
+        // reflow pulls scrollback into that screen and makes subsequent Windows
+        // redraws overwrite the wrong lines. Use the host PTY, never the browser
+        // OS, and apply the option before this packet can resize the grid.
+        if (Object.prototype.hasOwnProperty.call(state, 'windows_pty')) {
+            const pty = state.windows_pty;
+            const conpty = pty?.backend === 'conpty';
+            const build = conpty && Number.isSafeInteger(pty.buildNumber) && pty.buildNumber > 0
+                ? pty.buildNumber : undefined;
+            const signature = conpty ? `conpty:${build ?? 'unknown'}` : 'unix';
+            if (tab.ptySignature !== signature) {
+                tab.ptySignature = signature;
+                tab.term.options.windowsPty = conpty ? { backend:'conpty', buildNumber:build } : {};
+                // Older/unknown ConPTY requires wrapping heuristics. A known
+                // build lets xterm choose whether Windows supports reflow.
+                tab.term.options.windowsMode = conpty && build === undefined;
+            }
+        }
         const previousControl = tab.controlled;
         const couldInput = terminalCanInput(tab);
         const wasShared = tab.sharedInput, previousCount = tab.participants;
@@ -868,37 +886,19 @@
         };
     }
 
-    let wmb1IdCounter = 0;
-    // Đóng gói dữ liệu đầu vào terminal vào khung nhị phân WMB1 (4 byte magic "WMB1" +
-    // 1 byte độ dài id + id + payload) để relay truyền thẳng mà không bọc JSON ws_data.
-    function wmb1Frame(id, payload) {
-        const idBytes = new TextEncoder().encode(id);
-        const frame = new Uint8Array(5 + idBytes.length + payload.length);
-        frame[0] = 87; frame[1] = 77; frame[2] = 66; frame[3] = 49;
-        frame[4] = idBytes.length;
-        frame.set(idBytes, 5);
-        frame.set(payload, 5 + idBytes.length);
-        return frame;
-    }
-
     function sendTerminalData(tab, data) {
         if (!data) return true;
         if (!terminalCanInput(tab)) return false;
         const ws = tab.ws;
         if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-        // Kết nối qua relay khi URL WebSocket chứa /wsp/ hoặc trang nằm dưới /winmng/.
-        const viaRelay = !!(tab.wsUrl && (tab.wsUrl.includes('/wsp/') || location.pathname.startsWith('/winmng/')));
-        // Chia đoạn dán lớn dưới giới hạn 64 KiB của server, giữ ranh giới ký tự Unicode.
+        // WMB1 belongs only to the relay's internal multiplexed connection.
+        // Preserve browser WebSocket text/binary types on every route.
+        // Split large pastes under the server's 64 KiB limit at UTF-8 boundaries.
         let chunk = '';
         let bytes = 0;
         const sendChunk = (text) => {
             if (!text) return;
-            if (viaRelay) {
-                const id = 't' + (++wmb1IdCounter);
-                ws.send(wmb1Frame(id, new TextEncoder().encode(text)));
-            } else {
-                ws.send(text);
-            }
+            ws.send(text);
         };
         for (const character of data) {
             const point = character.codePointAt(0);
@@ -1157,6 +1157,26 @@
         const outputDecoder = new TextDecoder('utf-8');
         const outputEncoder = new TextEncoder();
         let acknowledgeOutput = false;
+        let parsedOutputBytes = 0, outputAckScheduled = false;
+        const currentSocket = () => !shellPageStopped && tabs[tabId] === t &&
+            t.ws === ws && ws.readyState === WebSocket.OPEN;
+        function acknowledgeParsedOutput(bytes) {
+            if (!currentSocket()) return;
+            parsedOutputBytes += bytes;
+            if (outputAckScheduled) return;
+            outputAckScheduled = true;
+            // xterm invokes many write callbacks in one parser turn. Send one
+            // cumulative ACK after that turn, not one relay message per chunk.
+            // Only a byte counter (bounded by the server's output window) and
+            // one microtask are retained; even a tiny response flushes without
+            // a timer, batch-size threshold or another network round trip.
+            queueMicrotask(() => {
+                outputAckScheduled = false;
+                const bytes = parsedOutputBytes;
+                parsedOutputBytes = 0;
+                if (bytes && currentSocket()) ws.send('\x02ack:' + bytes);
+            });
+        }
 
         ws.onopen = () => {
             if (shellPageStopped || tabs[tabId] !== t || t.ws !== ws) return;
@@ -1202,33 +1222,16 @@
                     } catch (_) { ws.close(); }
                     return;
                 }
-                // WMB1: đầu ra terminal dưới dạng khung nhị thuần (4 byte magic "WMB1" +
-                // 1 byte độ dài id + id + payload). Relay gói đầu ra vào khung WMB1 để tránh
-                // overhead JSON/base64, giữ kích thước gói gần bằng dữ liệu thực.
-                if (bytes.length > 5 && bytes[0] === 87 && bytes[1] === 77 && bytes[2] === 66 && bytes[3] === 49) {
-                    const idLength = bytes[4];
-                    const end = 5 + idLength;
-                    if (bytes.length > end) {
-                        const data = outputDecoder.decode(bytes.subarray(end), { stream: true });
-                        const ackBytes = acknowledgeOutput ? outputEncoder.encode(data).length : 0;
-                        writeTerminalOutput(t, data, ackBytes ? () => {
-                            if (!shellPageStopped && tabs[tabId] === t && t.ws === ws && ws.readyState === WebSocket.OPEN)
-                                ws.send('\x02ack:' + ackBytes);
-                        } : undefined);
-                        if (Number.isSafeInteger(t.outputOffset)) t.outputOffset += ackBytes;
-                        return;
-                    }
-                }
             }
             const data = typeof e.data === 'string' ? e.data : outputDecoder.decode(new Uint8Array(e.data), { stream:true });
-            const bytes = acknowledgeOutput ? outputEncoder.encode(data).length : 0;
+            // A streaming decoder may retain part of a UTF-8 character. Count
+            // original wire bytes, not the shorter/longer decoded fragment.
+            const bytes = acknowledgeOutput
+                ? (typeof e.data === 'string' ? outputEncoder.encode(data).length : e.data.byteLength) : 0;
             // xterm's write queue is asynchronous. Acknowledge only after its
             // parser consumes output so the server cannot fill browser memory
             // faster than a phone can render a high-output command.
-            writeTerminalOutput(t, data, bytes ? () => {
-                if (!shellPageStopped && tabs[tabId] === t && t.ws === ws && ws.readyState === WebSocket.OPEN)
-                    ws.send('\x02ack:' + bytes);
-            } : undefined);
+            writeTerminalOutput(t, data, bytes ? () => acknowledgeParsedOutput(bytes) : undefined);
             // xterm keeps its write queue across socket changes. Resume past
             // every enqueued byte, even when its parser callback is pending.
             if (Number.isSafeInteger(t.outputOffset)) t.outputOffset += bytes;

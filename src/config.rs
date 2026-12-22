@@ -65,12 +65,20 @@ impl HttpConfig {
 pub struct RemoteDesktopConfig {
     /// Capture provider: `auto`, `x11`, `wayland`, `gpu`, or `windows`.
     pub backend: String,
-    /// Requested frame rate, bounded to 1..=60.
+    /// Requested frame rate, bounded to 1..=120.
     pub fps: u32,
     /// JPEG quality, bounded to 10..=100.
     pub quality: u8,
     /// Capture scale, bounded to 0.1..=1.0.
     pub scale: f64,
+    /// Preferred codec. H.264 still requires per-connection protocol negotiation.
+    pub codec: String,
+    /// Preferred H.264 encoder; `libx264` is a supported alias for `cpu`.
+    pub encoder: String,
+    /// Allowlisted speed preset, mapped to the selected encoder's native name.
+    pub preset: String,
+    /// Prefer the fastest encoder settings without granting input permission.
+    pub fast_mode: bool,
     /// Input injection is opt-in because it grants control of the desktop.
     pub allow_input: bool,
 }
@@ -82,12 +90,52 @@ impl Default for RemoteDesktopConfig {
             fps: 25,
             quality: 70,
             scale: 0.7,
+            codec: "jpeg".into(),
+            encoder: "auto".into(),
+            preset: "auto".into(),
+            fast_mode: false,
             allow_input: false,
         }
     }
 }
 
 pub const MAX_REMOTE_FPS: u32 = 120;
+pub const REMOTE_CODECS: &[&str] = &["jpeg", "h264"];
+pub const REMOTE_ENCODERS: &[&str] = &[
+    "auto",
+    "cpu",
+    "libx264",
+    "gpu",
+    "h264_nvenc",
+    "h264_qsv",
+    "h264_amf",
+    "h264_vaapi",
+];
+pub const REMOTE_PRESETS: &[&str] = &[
+    "auto",
+    "low-latency",
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+    "slow",
+    "slower",
+    "veryslow",
+    "fastest",
+    "slowest",
+    "speed",
+    "balanced",
+    "quality",
+    "p1",
+    "p2",
+    "p3",
+    "p4",
+    "p5",
+    "p6",
+    "p7",
+];
 
 impl RemoteDesktopConfig {
     pub fn validate(&self) -> io::Result<()> {
@@ -105,6 +153,18 @@ impl RemoteDesktopConfig {
                 io::ErrorKind::InvalidData,
                 "remote_desktop.fps must be between 1 and 120",
             ));
+        }
+        for (name, value, allowed) in [
+            ("codec", self.codec.as_str(), REMOTE_CODECS),
+            ("encoder", self.encoder.as_str(), REMOTE_ENCODERS),
+            ("preset", self.preset.as_str(), REMOTE_PRESETS),
+        ] {
+            if !allowed.contains(&value) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("remote_desktop.{name} is unsupported"),
+                ));
+            }
         }
         if !(10..=100).contains(&self.quality) {
             return Err(io::Error::new(
@@ -465,9 +525,106 @@ mod tests {
         let config = load(&root).unwrap();
         assert_eq!(config.port, 12345);
         assert_eq!(config.host, "0.0.0.0");
-        assert!(!config.remote_desktop.allow_input);
+        assert_eq!(config.remote_desktop, RemoteDesktopConfig::default());
+        assert_eq!(defaults["remote_desktop"]["codec"], "jpeg");
+        assert_eq!(defaults["remote_desktop"]["encoder"], "auto");
+        assert_eq!(defaults["remote_desktop"]["preset"], "auto");
+        assert_eq!(defaults["remote_desktop"]["fast_mode"], false);
         assert_eq!(fs::read(root.join("config.json")).unwrap(), custom);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn legacy_capture_settings_get_safe_stream_defaults_without_rewriting() {
+        let root = root();
+        let custom = br#"{"remote_desktop":{"backend":"x11","fps":60,"quality":89,"scale":0.5,"allow_input":true}}"#;
+        fs::write(root.join("config.json"), custom).unwrap();
+        assert_eq!(
+            load(&root).unwrap().remote_desktop,
+            RemoteDesktopConfig {
+                backend: "x11".into(),
+                fps: 60,
+                quality: 89,
+                scale: 0.5,
+                allow_input: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(fs::read(root.join("config.json")).unwrap(), custom);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stream_preferences_persist_and_survive_partial_configuration_updates() {
+        let root = root();
+        fs::write(root.join("config.json"), br#"{"port":1234,"operator_extension":{"keep":true},"remote_desktop":{"extension":42}}"#).unwrap();
+        let saved = update(&root, |config| {
+            config.remote_desktop.codec = "h264".into();
+            config.remote_desktop.encoder = "libx264".into();
+            config.remote_desktop.preset = "low-latency".into();
+            config.remote_desktop.fast_mode = true;
+            config.remote_desktop.allow_input = true;
+            config.remote_desktop.fps = 120;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(load(&root).unwrap().remote_desktop, saved.remote_desktop);
+        update(&root, |config| {
+            config.remote_desktop.quality = 88;
+            Ok(())
+        })
+        .unwrap();
+        let mut expected = saved.remote_desktop;
+        expected.quality = 88;
+        let reloaded = load(&root).unwrap();
+        assert_eq!(reloaded.remote_desktop, expected);
+        assert_eq!(reloaded.port, 1234);
+        let document: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("config.json")).unwrap()).unwrap();
+        assert_eq!(document["operator_extension"]["keep"], true);
+        assert_eq!(document["remote_desktop"]["extension"], 42);
+        let before = fs::read(root.join("config.json")).unwrap();
+        assert!(
+            update(&root, |config| {
+                config.remote_desktop.preset = "not-a-preset".into();
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(root.join("config.json")).unwrap(), before);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stream_setting_enums_and_boolean_types_are_validated_on_load() {
+        let root = root();
+        for (name, value) in [
+            ("codec", serde_json::json!("raw")),
+            ("codec", serde_json::json!("h265")),
+            ("codec", serde_json::json!(7)),
+            ("encoder", serde_json::json!("builtin")),
+            ("encoder", serde_json::json!("libx264 -threads 99")),
+            ("encoder", serde_json::json!("/tmp/encoder")),
+            ("preset", serde_json::json!("p8")),
+            ("preset", serde_json::json!("x".repeat(32 * 1024))),
+            ("preset", serde_json::Value::Null),
+            ("fast_mode", serde_json::json!("true")),
+            ("fast_mode", serde_json::json!(1)),
+            ("fps", serde_json::json!(121)),
+        ] {
+            let mut document =
+                serde_json::json!({"remote_desktop": RemoteDesktopConfig::default()});
+            document["remote_desktop"][name] = value;
+            let bytes = serde_json::to_vec(&document).unwrap();
+            fs::write(root.join("config.json"), &bytes).unwrap();
+            assert_eq!(
+                load(&root).unwrap_err().kind(),
+                io::ErrorKind::InvalidData,
+                "{name}"
+            );
+            assert_eq!(fs::read(root.join("config.json")).unwrap(), bytes);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

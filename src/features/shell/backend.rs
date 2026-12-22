@@ -175,6 +175,41 @@ fn terminal_shell_candidates() -> Vec<OsString> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn configure_windows_shell(command: &mut CommandBuilder, shell: &std::ffi::OsStr) {
+    let path = shell.to_string_lossy();
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    if name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd") {
+        // ConPTY's transport is UTF-8, but CMD and child programs still inherit
+        // the OEM code page for byte-oriented input/output and redirection.
+        // Configure this console only; leave custom COMSPEC shells untouched.
+        command.args(["/K", "chcp 65001 >nul"]);
+    }
+}
+
+fn windows_pty_options() -> Option<Value> {
+    #[cfg(windows)]
+    {
+        static OPTIONS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+        Some(
+            OPTIONS
+                .get_or_init(|| {
+                    // sysinfo reads CurrentBuildNumber without creating a
+                    // process. xterm uses it to distinguish legacy ConPTY
+                    // wrapping from builds that support terminal reflow.
+                    let build = sysinfo::System::kernel_version()
+                        .and_then(|version| version.parse::<u32>().ok());
+                    json!({ "backend":"conpty", "buildNumber":build })
+                })
+                .clone(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 fn spawn_terminal_shell(
     slave: &dyn SlavePty,
     root: &Path,
@@ -183,6 +218,8 @@ fn spawn_terminal_shell(
     let mut failures = Vec::with_capacity(candidates.len());
     for shell in candidates {
         let mut command = CommandBuilder::new(&shell);
+        #[cfg(windows)]
+        configure_windows_shell(&mut command, &shell);
         #[cfg(not(windows))]
         {
             command.arg("-i");
@@ -370,6 +407,7 @@ impl Session {
                 "controlled":controlled, "available":control.owner.is_none(),
                 "shared_input":true, "participants":control.connections.len(),
                 "output_start":output_start,
+                "windows_pty":windows_pty_options(),
                 "cols":control.cols, "rows":control.rows,
                 "controller_key":if controlled { Some(key) } else { None }
             })
@@ -1120,6 +1158,27 @@ async fn shell_exec(State(state): State<AppState>, Json(data): Json<ExecRequest>
 mod tests {
     use super::*;
 
+    #[test]
+    fn windows_cmd_configures_console_utf8_without_changing_other_shells() {
+        for shell in ["cmd.exe", "CMD.EXE", r"C:\Windows\System32\cmd.exe", "cmd"] {
+            let mut command = CommandBuilder::new(shell);
+            configure_windows_shell(&mut command, std::ffi::OsStr::new(shell));
+            assert_eq!(
+                command.get_argv(),
+                &vec![
+                    OsString::from(shell),
+                    OsString::from("/K"),
+                    OsString::from("chcp 65001 >nul")
+                ]
+            );
+        }
+        for shell in ["pwsh.exe", "powershell.exe", "bash.exe"] {
+            let mut command = CommandBuilder::new(shell);
+            configure_windows_shell(&mut command, std::ffi::OsStr::new(shell));
+            assert_eq!(command.get_argv(), &vec![OsString::from(shell)]);
+        }
+    }
+
     // Shell startup (Bash sourcing rc files) is slow when the whole suite runs
     // in parallel, so PTY waits share one generous deadline instead of a fixed
     // short one. The assertions themselves are unchanged.
@@ -1470,12 +1529,7 @@ mod tests {
             wait_for_history(&session, &ready, "PTY read did not become ready").await;
             session.input(input).await.unwrap();
             let expected = format!("result-telex-{index}:<{expected}>");
-            wait_for_history(
-                &session,
-                &expected,
-                "PTY corrupted a Unicode replacement",
-            )
-            .await;
+            wait_for_history(&session, &expected, "PTY corrupted a Unicode replacement").await;
         }
         assert!(state.remove("test-telex-terminal"));
     }

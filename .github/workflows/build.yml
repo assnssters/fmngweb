@@ -235,6 +235,15 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Windows'
+        with:
+          node-version: '22'
+
+      - name: Smoke-test native Windows terminal Unicode and resize
+        if: runner.os == 'Windows'
+        run: node tests/shell_windows_smoke.cjs target/${{ matrix.target }}/release/winmng.exe
+
       - name: Smoke-test cross-session agent launch as LocalSystem
         if: matrix.target == 'x86_64-pc-windows-msvc'
         shell: pwsh

@@ -29,6 +29,9 @@ function fixture(saved) {
     const fields = {
         'setting-monitor': select, 'setting-resolution': { value: 'auto' },
         'setting-fps': { value: '25' }, 'setting-quality': { value: '70' }, 'setting-scale': { value: '70' },
+        'setting-codec': { value: 'jpeg' }, 'setting-encoder': { value: 'auto' }, 'setting-preset': { value: 'auto' },
+        'setting-fast-mode': { checked: false }, 'val-fast-mode': {}, 'rdp-codec-status': {},
+        'setting-encoder-group': { style: {} }, 'setting-preset-group': { style: {} },
         'setting-view-only': { disabled: false }, 'setting-clip-c2s': { checked: false }, 'setting-clip-s2c': { checked: false },
         'val-fps': {}, 'val-quality': {}, 'val-scale': {}, 'rdp-stream-stats': {}, 'rdp-settings-status': {}
     };

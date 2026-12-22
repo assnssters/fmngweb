@@ -1,5 +1,6 @@
 // Native Linux/macOS PTY output flow control; uses only temporary state.
 // node tests/shell_backpressure_smoke.cjs ./target/release/winmng
+// SHELL_FLOW_RELAY=1 also carries the PTY stream over the outbound relay.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
@@ -80,17 +81,44 @@ async function main() {
     if (process.platform === 'win32') throw new Error('This smoke requires a POSIX shell and head/tr');
     const binary = path.resolve(process.argv[2] || './target/release/winmng');
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-shell-flow-'));
-    let server, socket, stalled;
+    const viaRelay = process.env.SHELL_FLOW_RELAY === '1';
+    let server, relay, socket, stalled;
     try {
-        const env = { ...process.env, HOME: temporary, USERPROFILE: temporary, SHELL: '/bin/sh' };
+        const env = { ...process.env, HOME: temporary, USERPROFILE: temporary, SHELL: '/bin/sh',
+            WINMNG_RELAY_TOKEN: crypto.randomBytes(24).toString('hex') };
         const setup = spawn(binary, ['--root', temporary, '--setpass', 'temporary-smoke-password'], { env, stdio: 'pipe' });
         assert.equal((await once(setup, 'exit'))[0], 0);
-        server = spawn(binary, ['--root', temporary, '--host', '127.0.0.1', '--port', '0'], { env, stdio: 'pipe' });
+        let relayBase;
+        if (viaRelay) {
+            relay = spawn(binary, ['--root', path.join(temporary, 'relay'), '--relay', '--host', '127.0.0.1', '--port', '0'], { env, stdio: 'pipe' });
+            let relayLogs = '';
+            relay.stdout.on('data', bytes => { relayLogs += bytes; });
+            relay.stderr.on('data', bytes => { relayLogs += bytes; });
+            await until(() => /listening on (http:\/\/\S+)/.test(relayLogs), 'relay listen');
+            relayBase = relayLogs.match(/listening on (http:\/\/\S+)/)[1];
+        }
+        server = spawn(binary, ['--root', temporary, '--host', '127.0.0.1', '--port', '0',
+            ...(viaRelay ? ['--server', relayBase] : [])], { env, stdio: 'pipe' });
         let logs = '';
         server.stdout.on('data', bytes => { logs += bytes; });
         server.stderr.on('data', bytes => { logs += bytes; });
         await until(() => /listening on (http:\/\/\S+)/.test(logs), 'listen');
-        const base = logs.match(/listening on (http:\/\/\S+)/)[1];
+        let base = logs.match(/listening on (http:\/\/\S+)/)[1];
+        let wsBase = base.replace(/^http/, 'ws') + '/ws/shell';
+        if (viaRelay) {
+            let clientId;
+            await until(async () => {
+                try { clientId = (await fs.readFile(path.join(temporary, 'winmng_client_id.txt'), 'utf8')).trim(); }
+                catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+                return !!clientId;
+            }, 'relay client identity');
+            await until(async () => {
+                const result = await fetch(relayBase + '/api/clients').then(response => response.json());
+                return result.clients.some(client => client.id === clientId && client.online);
+            }, 'outbound manager online');
+            base = relayBase + '/winmng/' + clientId + '/web';
+            wsBase = relayBase.replace(/^http/, 'ws') + '/winmng/' + clientId + '/wsp/ws/shell';
+        }
         const login = await fetch(base + '/login', { method: 'POST', redirect: 'manual',
             headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'password=temporary-smoke-password' });
         assert.ok([302, 303].includes(login.status));
@@ -99,7 +127,7 @@ async function main() {
             headers: { cookie, 'content-type': 'application/json' }, body: '{"type":"user"}' });
         assert.equal(create.status, 200);
         const { id } = await create.json();
-        socket = new ShellSocket(base.replace(/^http/, 'ws') + '/ws/shell?sid=' + id + '&output_ack=true', cookie);
+        socket = new ShellSocket(wsBase + '?sid=' + id + '&output_ack=true', cookie);
         let negotiated = false, paused = false, output = '', received = 0, closes = 0;
         const pending = [];
         socket.addEventListener('close', () => { closes++; });
@@ -149,7 +177,7 @@ async function main() {
         assert.equal(closes, 0);
         // A second device that stops acknowledging output must not freeze the
         // foreground reader or delay the next interactive command for everyone.
-        stalled = new ShellSocket(base.replace(/^http/, 'ws') + '/ws/shell?sid=' + id + '&output_ack=true&control=true', cookie);
+        stalled = new ShellSocket(wsBase + '?sid=' + id + '&output_ack=true&control=true', cookie);
         let stalledBytes = 0, catchingUp = false, finalReplay = '';
         const starts = [];
         stalled.on('message', ({ data }) => {
@@ -190,7 +218,7 @@ async function main() {
         const legacyCreate = await fetch(base + '/api/shell/sessions', { method: 'POST',
             headers: { cookie, 'content-type': 'application/json' }, body: '{}' });
         const legacy = await legacyCreate.json();
-        socket = new ShellSocket(base.replace(/^http/, 'ws') + '/ws/shell?sid=' + legacy.id, cookie);
+        socket = new ShellSocket(wsBase + '?sid=' + legacy.id, cookie);
         let legacyOutput = '';
         socket.addEventListener('message', event => {
             assert.equal(typeof event.data, 'string', 'legacy clients keep the original terminal text stream');
@@ -199,7 +227,7 @@ async function main() {
         await once(socket, 'open');
         socket.send("printf '\\154egacy-flow\\n'\r");
         await until(() => legacyOutput.includes('legacy-flow'), 'legacy clients work without output ACK');
-        console.log(`Terminal flow control passed: ${heldBytes} bytes queued during a 500 ms parser stall; 2 MiB replayed losslessly; Ctrl+C stayed responsive.`);
+        console.log(`Terminal flow control passed${viaRelay ? ' through outbound relay' : ''}: ${heldBytes} bytes queued during a 500 ms parser stall; 2 MiB replayed losslessly; Ctrl+C stayed responsive.`);
     } finally {
         stalled?.close();
         socket?.close();
@@ -207,6 +235,11 @@ async function main() {
             server.kill('SIGTERM');
             await Promise.race([once(server, 'exit'), pause(5000)]);
             if (server.exitCode === null && server.signalCode === null) server.kill('SIGKILL');
+        }
+        if (relay && relay.exitCode === null && relay.signalCode === null) {
+            relay.kill('SIGTERM');
+            await Promise.race([once(relay, 'exit'), pause(5000)]);
+            if (relay.exitCode === null && relay.signalCode === null) relay.kill('SIGKILL');
         }
         await fs.rm(temporary, { recursive: true, force: true });
     }

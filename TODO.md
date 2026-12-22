@@ -1,55 +1,48 @@
-# WinMNG 项目进度
+# WinMNG — công việc và kiểm chứng còn lại
 
-## ✅ 已完成
+## Đang sửa: terminal / remote desktop — 2026-12-22
 
-### 系统架构
-- Rust 后端完全重写，替代 Python
-- 纯 Rust 架构，无外部多媒体依赖（无 FFmpeg）
-- 原生 Rust 图像编码（原始 BGRA 帧）
+- [x] Khôi phục JPEG/TurboJPEG và H.264 qua FFmpeg tùy chọn; bỏ bản thử
+  nghiệm gửi BGRA thô không tương thích với trình duyệt.
+- [x] Giữ codec, encoder, preset và Fast mode; kiểm tra lưu/đọc cấu hình
+  cùng decoder phía trình duyệt. Fast mode là cấu hình, không bảo đảm 120 FPS.
+- [x] Relay phải giữ nguyên kiểu text/binary của WebSocket; không đưa JSON
+  điều khiển vào dữ liệu terminal hoặc bộ giải mã ảnh.
+- [x] Thay chờ ACK từng gói bằng cửa sổ truyền hai chiều có giới hạn; burst
+  ACK và message lớn không được làm đóng tunnel hợp lệ.
+- [x] Sửa mã shell Windows (CMD UTF-8, metadata ConPTY), byte ACK và gom ACK;
+  regression client/xterm và PTY Linux đạt.
+- [ ] Chạy `shell_windows_smoke.cjs` trên Windows thật để xác nhận Unicode/
+  IME, resize và phản hồi đầu vào. Cross-check không thay runtime Windows.
+- [x] Build debug, chạy bằng dữ liệu tạm và kiểm tra HTTP/browser/relay.
+- [x] Sửa session agent Windows tái dùng sai cổng khiến Remote không vào được;
+  đặt reconnect luồng hình/input thành 2 giây, thêm regression.
+- [x] Sửa trần gói desktop qua relay không đồng bộ 16/24 MiB; kiểm tra browser
+  thật hiển thị frame, idle và khôi phục ảnh sau reconnect trực tiếp/qua relay.
 
-### 终端（Shell）
-- WebSocket 终端连接
-- 输出流量控制（512 KiB 窗口）
-- 64 条广播环
-- 输入确认机制
-- 共享控制与所有权转移
-- 重连与输出重播
-- Unicode/越南语支持
+Kiểm chứng cuối: 242 test Rust; 337 test Node đạt, 2 skip; Chromium/capture thật
+đạt trực tiếp/qua relay, reconnect khoảng 2,01 giây. Các lượt JPEG, H.264 CPU
+FFmpeg và shell tải lớn qua relay đạt. Server debug mới đã chạy với dữ liệu
+tạm: `http://127.0.0.1:28765` (`/login` HTTP 200). Windows thật vẫn chưa thử.
 
-### 远程桌面（Remote Desktop）
-- 原始 BGRA 帧编解码器（无 FFmpeg 依赖）
-- WebSocket 隧道输入（鼠标、键盘）
-- 画质/帧率/缩放控制
-- 编解码器选择（原生/JPEG）
-- 快速模式（高 FPS，低质量，超快预设）
+## Các phần đã có, cần giữ
 
-### 远程代理（Relay）
-- WebSocket 隧道代理
-- 访问令牌保护
-- 客户端管理（在线/离线状态）
-- 管理页面（机器列表、设置、日志）
+- Backend Rust; HTML/CSS nhúng trong binary, giữ nguyên mã client nguồn.
+- Relay HTTP/WebSocket, lỗi proxy dạng JSON và danh sách máy online/offline.
+- API thông tin hệ thống và hiển thị thông tin trên trang quản lý.
+- Cấu hình thông báo Telegram/Discord, trang log quản trị relay và `/health`.
+- Terminal nhiều phiên, quyền điều khiển, reconnect và flow control có giới hạn.
+- Installer Linux/Windows và workflow bốn target. Không coi artifact là đã
+  kiểm chứng nếu build/test của chính mã nguồn đó chưa đạt.
 
-### 安全
-- 跨来源请求保护（same-origin）
-- 密码哈希存储（scrypt）
-- 会话令牌认证
-- 间隔限制
+## Yêu cầu chưa hoàn tất
 
-### 安装程序
-- Linux 安装脚本（x64/arm64）
-- Windows MSI 安装程序（x64/arm64）
-- 静态二进制发布
+- [ ] Chuột gốc/relative input, pointer lock và điều khiển game.
+- [ ] Kiểm chứng touch injection trên Windows/Linux thật.
+- [ ] Đo độ trễ terminal/remote với mạng thực tế; không suy ra tốc độ từ tăng buffer.
+- [ ] Kiểm chứng Windows x64/ARM64 và Termux runtime sau các thay đổi.
+- [ ] Kiểm chứng cấu hình thông báo với dịch vụ thật khi được phép.
+- [ ] Đánh giá tiếp cold start và thông tin IPv6.
 
-## 🔄 进行中
-- 发布 v2.0.7（含编解码器选择和快速模式）
-
-## ⏳ 待办
-- 原生鼠标控制（Windows Raw Input）
-- 远程桌面 HTTP 回退输入
-- Telegram/Discord 日志通知
-- 管理页面日志查看器（已完成）
-
-## 已知问题
-- remote_discovery 测试在无头 Linux 上失败（预期，与更改无关）
-- 远程桌面 GPU 捕获需要 ffmpeg（已禁用，改用原生编码）
-- 远程桌面 HTTP 代理代码尚未完全重构为原生编码
+Không có mốc dừng tự động. Lượt sửa lỗi đã kết thúc; người dùng sau đó yêu cầu
+phát hành mới 2.0.9. Đang kiểm tra build/CI và đủ tài sản trước khi báo hoàn tất.

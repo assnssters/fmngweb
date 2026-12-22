@@ -16,7 +16,7 @@ use futures_util::{SinkExt, StreamExt, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     io::{self, Read},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -38,10 +38,24 @@ use tokio_tungstenite::{
 
 const CHUNK: usize = 48 * 1024;
 const V1_LIMIT: usize = 16 * 1024 * 1024;
+// Desktop advertises complete WebSocket packets up to 24 MiB. Keep this
+// independent from the legacy HTTP body limit, including on the JSON fallback.
+const WS_PAYLOAD_LIMIT: usize = 24 * 1024 * 1024;
+// Base64 expands a maximum-size binary packet to 32 MiB before its JSON fields.
+// WMB1's bounded tunnel header also fits without allocating this limit up front.
+const WS_WIRE_LIMIT: usize = WS_PAYLOAD_LIMIT / 3 * 4 + 1024;
 const HTML_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_PENDING: usize = 32;
 const MAX_LEGACY_PENDING: usize = 2;
 const MAX_TUNNELS: usize = 32;
+// Allow a bounded burst across a high-latency link, not one RTT per message.
+// One large message may cross the byte budget; no more is read until ACKed.
+const WS_FORWARD_WINDOW: usize = 8;
+const WS_FORWARD_BYTES: usize = 512 * 1024;
+const WS_WRITE_BUFFER: usize = 256 * 1024;
+// A legal single frame may exceed the burst budget. Tungstenite counts that
+// frame against this ceiling before flushing, even when the socket is writable.
+const WS_MAX_WRITE_BUFFER: usize = WS_WRITE_BUFFER + WS_WIRE_LIMIT + 14;
 const MAX_CLIENTS: usize = 2048;
 const IDLE: Duration = Duration::from_secs(40);
 /// Offline clients are removed once their last heartbeat is this old.
@@ -98,10 +112,10 @@ impl Drop for AbortOnDrop {
 fn websocket_config() -> WebSocketConfig {
     WebSocketConfig::default()
         .read_buffer_size(256 * 1024)
-        .write_buffer_size(256 * 1024)
-        .max_write_buffer_size(512 * 1024)
-        .max_message_size(Some(V1_LIMIT * 2))
-        .max_frame_size(Some(V1_LIMIT * 2))
+        .write_buffer_size(WS_WRITE_BUFFER)
+        .max_write_buffer_size(WS_MAX_WRITE_BUFFER)
+        .max_message_size(Some(WS_WIRE_LIMIT))
+        .max_frame_size(Some(WS_WIRE_LIMIT))
 }
 fn local_endpoint(mut address: SocketAddr) -> SocketAddr {
     if address.ip().is_unspecified() {
@@ -312,6 +326,7 @@ struct Live {
     streaming: bool,
     binary_ws: bool,
     ws_flow_control: bool,
+    ws_input_flow_control: bool,
     /// TCP peer of the control connection, as observed by the relay.
     peer_ip: Option<IpAddr>,
     /// Milliseconds from the WS upgrade to the client's `hello_ack` reply.
@@ -332,6 +347,7 @@ struct Tunnel {
     generation: String,
     open: Option<oneshot::Sender<bool>>,
     tx: mpsc::Sender<Message>,
+    input_ack: Option<mpsc::Sender<()>>,
 }
 #[derive(Default)]
 struct Inner {
@@ -785,10 +801,10 @@ async fn control_upgrade(
 ) -> Response {
     let peer_ip = observed_ip(&headers, Some(peer));
     ws.read_buffer_size(256 * 1024)
-        .write_buffer_size(256 * 1024)
-        .max_write_buffer_size(512 * 1024)
-        .max_message_size(V1_LIMIT * 2)
-        .max_frame_size(V1_LIMIT * 2)
+        .write_buffer_size(WS_WRITE_BUFFER)
+        .max_write_buffer_size(WS_MAX_WRITE_BUFFER)
+        .max_message_size(WS_WIRE_LIMIT)
+        .max_frame_size(WS_WIRE_LIMIT)
         .on_upgrade(move |socket| control(socket, state, peer_ip))
 }
 async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
@@ -886,6 +902,9 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
                             streaming: data["stream"].as_bool().unwrap_or(false),
                             binary_ws: data["binary_ws"].as_bool().unwrap_or(false),
                             ws_flow_control: data["ws_flow_control"].as_bool().unwrap_or(false),
+                            ws_input_flow_control: data["ws_input_flow_control"]
+                                .as_bool()
+                                .unwrap_or(false),
                             peer_ip,
                             connect_ms: None,
                             rtt_ms: None,
@@ -925,7 +944,7 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
             identity = id;
             let ack_started = Instant::now();
             if tx
-                .send(json!({"type":"hello_ack","id":identity,"stream":true,"binary_ws":true,"heartbeat_ack":true,"ws_flow_control":true}))
+                .send(json!({"type":"hello_ack","id":identity,"stream":true,"binary_ws":true,"heartbeat_ack":true,"ws_flow_control":true,"ws_input_flow_control":true}))
                 .await
                 .is_err()
             {
@@ -1040,6 +1059,17 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
                     && let Some(error) = data["error"].as_str()
                 {
                     *pending.error.lock().unwrap() = Some(error.to_owned());
+                }
+            }
+            "ws_input_ack" => {
+                let inner = state.inner.lock().unwrap();
+                if let Some(ack) = inner
+                    .tunnels
+                    .get(text_field(&data, "tunnel_id"))
+                    .filter(|t| t.owner == identity && t.generation == generation)
+                    .and_then(|t| t.input_ack.as_ref())
+                {
+                    let _ = ack.try_send(());
                 }
             }
             "ws_open_ack" | "ws_data" | "ws_closed" => {
@@ -1359,9 +1389,10 @@ async fn browser_upgrade(
         uri.query().map(|q| format!("?{q}")).unwrap_or_default()
     );
     ws.read_buffer_size(256 * 1024)
-        .write_buffer_size(256 * 1024)
-        .max_write_buffer_size(512 * 1024)
-        .max_message_size(V1_LIMIT)
+        .write_buffer_size(WS_WRITE_BUFFER)
+        .max_write_buffer_size(WS_MAX_WRITE_BUFFER)
+        .max_message_size(WS_PAYLOAD_LIMIT)
+        .max_frame_size(WS_PAYLOAD_LIMIT)
         .on_upgrade(move |socket| browser_tunnel(socket, state, id, live, target, headers))
 }
 async fn browser_tunnel(
@@ -1375,6 +1406,7 @@ async fn browser_tunnel(
     let tunnel_id = crate::random_id();
     let (open_tx, open_rx) = oneshot::channel();
     let (tx, mut rx) = mpsc::channel(32);
+    let (input_ack, mut input_acks) = mpsc::channel(WS_FORWARD_WINDOW);
     {
         let mut inner = state.inner.lock().unwrap();
         if inner.tunnels.values().filter(|t| t.owner == id).count() >= MAX_TUNNELS {
@@ -1387,15 +1419,27 @@ async fn browser_tunnel(
                 generation: live.generation,
                 open: Some(open_tx),
                 tx,
+                input_ack: live.ws_input_flow_control.then_some(input_ack),
             },
         );
     }
     let mut socket = socket;
-    let connected=send_wire(&live.tx,json!({"type":"ws_open","tunnel_id":tunnel_id,"path":target,"headers":request_headers(&headers,false)})).await.is_ok()
+    let connected=send_wire(&live.tx,json!({"type":"ws_open","tunnel_id":tunnel_id,"path":target,"headers":request_headers(&headers,false),"ws_flow_control":live.ws_flow_control,"ws_input_flow_control":live.ws_input_flow_control})).await.is_ok()
         && tokio::time::timeout(Duration::from_secs(10),open_rx).await.is_ok_and(|r|r.unwrap_or(false));
     if connected {
+        let mut pending_input = VecDeque::new();
+        let mut pending_input_bytes = 0usize;
         loop {
+            let input_deadline = pending_input
+                .front()
+                .map_or_else(tokio::time::Instant::now, |(sent, _)| *sent)
+                + REQUEST_TIMEOUT * 2;
             tokio::select! {
+                ack=input_acks.recv(),if !pending_input.is_empty()=>{
+                    if ack.is_none(){break;}
+                    if let Some((_, bytes)) = pending_input.pop_front() { pending_input_bytes -= bytes; }
+                },
+                _=tokio::time::sleep_until(input_deadline),if !pending_input.is_empty()=>break,
                 outgoing=rx.recv()=>match outgoing {
                     Some(msg)=>{
                         if !tokio::time::timeout(REQUEST_TIMEOUT,socket.send(msg)).await.is_ok_and(|r|r.is_ok()){break;}
@@ -1403,19 +1447,27 @@ async fn browser_tunnel(
                     },
                     None=>break
                 },
-                incoming=socket.recv()=>match incoming {
+                incoming=socket.recv(),if !live.ws_input_flow_control || (pending_input.len() < WS_FORWARD_WINDOW && pending_input_bytes < WS_FORWARD_BYTES)=>match incoming {
                     Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,
                     Some(Ok(Message::Binary(bytes))) if live.binary_ws => {
-                        // Trình duyệt có thể gửi payload thô hoặc đã khung WMB1 (magic + id + payload).
-                        // Lấy payload (bỏ khung WMB1 nếu trình duyệt đã đóng gói), rồi đóng gói lại
-                        // dưới tunnel_id của khe nối này để relay trung gian định tuyến đúng khe nối;
-                        // tránh gói kép WMB1 khi trình duyệt tự gửi khung WMB1.
-                        let payload = decode_binary_frame(bytes.clone())
-                            .map(|(_id, p)| p)
-                            .unwrap_or(bytes);
-                        if live.tx.send_message(Message::Binary(encode_binary_frame(&tunnel_id, &payload))).await.is_err(){break;}
+                        // WMB1 belongs only to the internal multiplexed link.
+                        // Browser payloads are opaque, even if they start with WMB1.
+                        if live.tx.send_message(Message::Binary(encode_binary_frame(&tunnel_id, &bytes))).await.is_err(){break;}
+                        if live.ws_input_flow_control {
+                            pending_input.push_back((tokio::time::Instant::now(), bytes.len()));
+                            pending_input_bytes += bytes.len();
+                        }
                     },
-                    Some(Ok(msg))=>if let Some(payload)=encode_browser_message(&tunnel_id,msg)&& send_wire(&live.tx,payload).await.is_err(){break;},
+                    Some(Ok(msg))=>{
+                        let bytes = match &msg {Message::Text(text)=>text.len(),Message::Binary(bytes)=>bytes.len(),_=>0};
+                        if let Some(payload)=encode_browser_message(&tunnel_id,msg) {
+                            if send_wire(&live.tx,payload).await.is_err(){break;}
+                            if live.ws_input_flow_control {
+                                pending_input.push_back((tokio::time::Instant::now(), bytes));
+                                pending_input_bytes += bytes;
+                            }
+                        }
+                    },
                 }
             }
         }
@@ -1444,7 +1496,7 @@ fn decode_binary_frame(frame: Bytes) -> Option<(String, Bytes)> {
     let id_length = *frame.get(4)? as usize;
     let end = 5usize.checked_add(id_length)?;
     let id = std::str::from_utf8(frame.get(5..end)?).ok()?;
-    if !valid_id(id) || frame.len().checked_sub(end)? > V1_LIMIT {
+    if !valid_id(id) || frame.len().checked_sub(end)? > WS_PAYLOAD_LIMIT {
         return None;
     }
     Some((id.to_owned(), frame.slice(end..)))
@@ -1492,7 +1544,7 @@ fn decode_browser_message(data: &Value) -> Option<Message> {
     if data["kind"] == "binary" {
         B64.decode(text_field(data, "body_b64"))
             .ok()
-            .filter(|b| b.len() <= V1_LIMIT)
+            .filter(|b| b.len() <= WS_PAYLOAD_LIMIT)
             .map(|b| Message::Binary(b.into()))
     } else {
         Some(Message::Text(text_field(data, "text").to_owned().into()))
@@ -2031,7 +2083,7 @@ const ADMIN_HTML: &str = crate::assets::RELAY_ADMIN;
 /// Default relay listener port when a bare IP/host is configured.
 pub const DEFAULT_RELAY_PORT: u16 = 8766;
 /// Fixed wait before reconnecting to a relay that failed.
-const RECONNECT_WAIT: Duration = Duration::from_secs(5);
+const RECONNECT_WAIT: Duration = Duration::from_secs(2);
 /// Spacing between concurrent relay connections by relay index.
 const CONNECT_STAGGER: Duration = Duration::from_millis(300);
 
@@ -2494,7 +2546,7 @@ async fn client_connection_with_token(
         "cpu_cores":std::thread::available_parallelism().map(usize::from).unwrap_or(1),
         "ram_gb":host.total_memory() as f64 / 1_073_741_824.0,
         "version":env!("CARGO_PKG_VERSION"),
-        "stream":true,"binary_ws":true,"ws_flow_control":true
+        "stream":true,"binary_ws":true,"ws_flow_control":true,"ws_input_flow_control":true
     });
     if let Some(token) = relay_token {
         hello["token"] = Value::String(token);
@@ -2511,6 +2563,7 @@ async fn client_connection_with_token(
     let mut streaming = false;
     let mut binary_ws = false;
     let mut ws_flow_control = false;
+    let mut ws_input_flow_control = false;
     let mut heartbeat_ack = false;
     let mut relay_seen = Instant::now();
     loop {
@@ -2541,6 +2594,7 @@ async fn client_connection_with_token(
                         streaming=data["stream"].as_bool().unwrap_or(false);
                         binary_ws=data["binary_ws"].as_bool().unwrap_or(false);
                         ws_flow_control=data["ws_flow_control"].as_bool().unwrap_or(false);
+                        ws_input_flow_control=data["ws_input_flow_control"].as_bool().unwrap_or(false);
                         heartbeat_ack=data["heartbeat_ack"].as_bool().unwrap_or(false);
                     },
                     // The relay measures RTT between its `hb` and this reply.
@@ -2586,11 +2640,16 @@ async fn client_connection_with_token(
                         let key=text_field(&data,"tunnel_id").to_owned();
                         if !valid_id(&key)||tunnels.contains_key(&key){continue;}
                         if tunnels.len()>=MAX_TUNNELS {let _=tx.send(json!({"type":"ws_open_ack","tunnel_id":key,"ok":false,"error":"Too many tunnels"})).await;continue;}
+                        // The relay can publish us just before hello_ack arrives.
+                        // Per-open flags make that first connection flow-controlled
+                        // too, while absent flags keep legacy peers compatible.
+                        let ws_flow_control=data["ws_flow_control"].as_bool().unwrap_or(ws_flow_control);
+                        let ws_input_flow_control=data["ws_input_flow_control"].as_bool().unwrap_or(ws_input_flow_control);
                         let (input,receiver)=mpsc::channel(8);tunnels.insert(key.clone(),input);
-                        let (credit,credits)=mpsc::channel(1);
+                        let (credit,credits)=mpsc::channel(WS_FORWARD_WINDOW);
                         if ws_flow_control {tunnel_credits.insert(key.clone(),credit);}
                         let out=tx.clone();
-                        jobs.spawn(async move {forward_websocket(local_addr,data,receiver,out,binary_ws,ws_flow_control.then_some(credits)).await;(key,true)});
+                        jobs.spawn(async move {forward_websocket(local_addr,data,receiver,out,binary_ws,ws_input_flow_control,ws_flow_control.then_some(credits)).await;(key,true)});
                     },
                     "ws_data"=>{
                         let key=text_field(&data,"tunnel_id");
@@ -2684,6 +2743,7 @@ async fn forward_websocket(
     mut input: mpsc::Receiver<ClientMessage>,
     out: Wire,
     binary_ws: bool,
+    input_flow_control: bool,
     mut credits: Option<mpsc::Receiver<()>>,
 ) {
     let key = text_field(&data, "tunnel_id");
@@ -2700,38 +2760,42 @@ async fn forward_websocket(
         }
         let (mut socket,_)=tokio::time::timeout(Duration::from_secs(8),connect_async_with_config(request,Some(websocket_config()),true)).await.map_err(|_|"Local WS timeout".to_owned())?.map_err(|e|e.to_string())?;
         out.send(json!({"type":"ws_open_ack","tunnel_id":key,"ok":true})).await.map_err(|e|e.to_string())?;
-        let mut awaiting_credit=false;
-        let mut credit_deadline=tokio::time::Instant::now();
+        let mut pending = VecDeque::new();
+        let mut pending_bytes = 0usize;
         loop {
+            let credit_deadline = pending.front().map_or_else(tokio::time::Instant::now,
+                |(sent, _)| *sent) + REQUEST_TIMEOUT * 2;
             tokio::select! {
-                message=input.recv()=>match message{Some(message)=>socket.send(message).await.map_err(|e|e.to_string())?,None=>break},
-                credit=async {credits.as_mut().unwrap().recv().await},if awaiting_credit=>{
+                message=input.recv()=>match message{Some(message)=>{
+                    socket.send(message).await.map_err(|e|e.to_string())?;
+                    if input_flow_control {out.send(json!({"type":"ws_input_ack","tunnel_id":key})).await?;}
+                },None=>break},
+                credit=async {credits.as_mut().unwrap().recv().await},if !pending.is_empty()=>{
                     if credit.is_none(){break;}
-                    awaiting_credit=false;
+                    if let Some((_, bytes)) = pending.pop_front() { pending_bytes -= bytes; }
                 },
-                _=tokio::time::sleep_until(credit_deadline),if awaiting_credit=>return Err("Forwarded WebSocket receiver stalled".to_owned()),
-                message=socket.next(),if !awaiting_credit=>match message{
+                _=tokio::time::sleep_until(credit_deadline),if !pending.is_empty()=>return Err("Forwarded WebSocket receiver stalled".to_owned()),
+                message=socket.next(),if credits.is_none() || (pending.len() < WS_FORWARD_WINDOW && pending_bytes < WS_FORWARD_BYTES)=>match message{
                     Some(Ok(ClientMessage::Text(t)))=>{
-                        if binary_ws {
-                            // Đầu ra terminal là text thuần: gửi dưới dạng khung nhị phân WMB1
-                            // (4 byte magic "WMB1" + 1 byte độ dài id + id + payload) thay vì
-                            // bọc trong JSON ws_data. Loại bỏ overhead JSON/base64, giữ kích
-                            // thước gói gần bằng kích thước dữ liệu thực → giảm lag trên mạng yếu.
-                            out.send_message(Message::Binary(encode_binary_frame(key, t.as_bytes()))).await.map_err(|e|e.to_string())?;
-                        } else {
-                            out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"text","text":t.as_str()})).await.map_err(|e|e.to_string())?;
+                        // Preserve text for JSON capabilities, shell ownership/ACKs,
+                        // desktop format metadata and metrics. Binary negotiation
+                        // does not change the application WebSocket message type.
+                        out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"text","text":t.as_str()})).await?;
+                        if credits.is_some() {
+                            pending.push_back((tokio::time::Instant::now(), t.len()));
+                            pending_bytes += t.len();
                         }
-                        awaiting_credit=credits.is_some();
-                        credit_deadline=tokio::time::Instant::now()+REQUEST_TIMEOUT*2;
                     },
                     Some(Ok(ClientMessage::Binary(b)))=>{
                         if binary_ws {
                             out.send_message(Message::Binary(encode_binary_frame(key,&b))).await?;
                         } else {
-                            out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"binary","body_b64":B64.encode(b)})).await?;
+                            out.send(json!({"type":"ws_data","tunnel_id":key,"kind":"binary","body_b64":B64.encode(&b)})).await?;
                         }
-                        awaiting_credit=credits.is_some();
-                        credit_deadline=tokio::time::Instant::now()+REQUEST_TIMEOUT*2;
+                        if credits.is_some() {
+                            pending.push_back((tokio::time::Instant::now(), b.len()));
+                            pending_bytes += b.len();
+                        }
                     },
                     Some(Ok(ClientMessage::Ping(_)|ClientMessage::Pong(_)))=>{},
                     _=>break,
@@ -2754,84 +2818,110 @@ mod tests {
     use super::*;
     #[tokio::test]
     async fn slow_browser_credit_bounds_video_without_blocking_reverse_input() {
-        let (input_seen, saw_input) = oneshot::channel();
-        let input_seen = Arc::new(Mutex::new(Some(input_seen)));
-        let app = Router::new().route(
-            "/ws/rdp",
-            get(move |ws: WebSocketUpgrade| {
-                let input_seen = input_seen.clone();
-                async move {
-                    ws.on_upgrade(move |mut socket| async move {
-                        for byte in 1..=3 {
-                            socket
-                                .send(Message::Binary(Bytes::from(vec![byte; 128 * 1024])))
-                                .await
-                                .unwrap();
-                        }
-                        while let Some(Ok(Message::Text(text))) = socket.recv().await {
-                            if let Some(sender) = input_seen.lock().unwrap().take() {
-                                let _ = sender.send(text.to_string());
-                            }
-                        }
-                    })
+        for (binary_ws, frame_bytes, window) in [
+            (true, 16, WS_FORWARD_WINDOW),
+            (true, 128 * 1024, 4),
+            (true, WS_FORWARD_BYTES + 1, 1),
+            (true, WS_PAYLOAD_LIMIT, 1),
+            (false, WS_PAYLOAD_LIMIT, 1),
+        ] {
+            let frame_byte = |message| match message {
+                Message::Binary(bytes) => decode_binary_frame(bytes).unwrap().1[0],
+                Message::Text(text) => {
+                    assert!(text.len() <= WS_WIRE_LIMIT);
+                    let data = serde_json::from_str(&text).unwrap();
+                    let Some(Message::Binary(bytes)) = decode_browser_message(&data) else {
+                        panic!("expected a forwarded binary frame");
+                    };
+                    bytes[0]
                 }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let (wire, mut output) = Wire::channel(8);
-        let (input, receiver) = mpsc::channel(8);
-        let (credit, credits) = mpsc::channel(1);
-        let forward = tokio::spawn(forward_websocket(
-            address,
-            json!({"tunnel_id":"slow_video","path":"/ws/rdp","headers":{}}),
-            receiver,
-            wire,
-            true,
-            Some(credits),
-        ));
-        let opened = output.recv().await.unwrap();
-        assert!(matches!(opened,Message::Text(text) if text.contains("ws_open_ack")));
-        let first = output.recv().await.unwrap();
-        assert!(
-            matches!(first,Message::Binary(bytes) if decode_binary_frame(bytes.clone()).unwrap().1[0]==1)
-        );
-        assert!(
-            tokio::time::timeout(Duration::from_millis(100), output.recv())
+                _ => panic!("expected a forwarded desktop frame"),
+            };
+            let (input_seen, saw_input) = oneshot::channel();
+            let input_seen = Arc::new(Mutex::new(Some(input_seen)));
+            let app = Router::new().route(
+                "/ws/rdp",
+                get(move |ws: WebSocketUpgrade| {
+                    let input_seen = input_seen.clone();
+                    async move {
+                        ws.on_upgrade(move |socket| async move {
+                            let (mut sink, mut source) = socket.split();
+                            let writer = tokio::spawn(async move {
+                                for byte in 1..=window + 1 {
+                                    sink.send(Message::Binary(Bytes::from(vec![
+                                        byte as u8;
+                                        frame_bytes
+                                    ])))
+                                    .await
+                                    .unwrap();
+                                }
+                            });
+                            let _writer_guard = AbortOnDrop(writer.abort_handle());
+                            while let Some(Ok(Message::Text(text))) = source.next().await {
+                                if let Some(sender) = input_seen.lock().unwrap().take() {
+                                    let _ = sender.send(text.to_string());
+                                }
+                            }
+                        })
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let (wire, mut output) = Wire::channel(8);
+            let (input, receiver) = mpsc::channel(8);
+            let (credit, credits) = mpsc::channel(WS_FORWARD_WINDOW);
+            let forward = tokio::spawn(forward_websocket(
+                address,
+                json!({"tunnel_id":"slow_video","path":"/ws/rdp","headers":{}}),
+                receiver,
+                wire,
+                binary_ws,
+                false,
+                Some(credits),
+            ));
+            let opened = output.recv().await.unwrap();
+            assert!(matches!(opened,Message::Text(text) if text.contains("ws_open_ack")));
+            for expected in 1..=window {
+                let frame = tokio::time::timeout(Duration::from_secs(5), output.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(frame_byte(frame), expected as u8);
+            }
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), output.recv())
+                    .await
+                    .is_err(),
+                "the message/byte budget prevents unbounded unacknowledged frames"
+            );
+            input
+                .send(ClientMessage::Text("newest pointer".into()))
                 .await
-                .is_err(),
-            "no second frame can accumulate before browser delivery credit"
-        );
-        input
-            .send(ClientMessage::Text("newest pointer".into()))
-            .await
-            .unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(1), saw_input)
-                .await
-                .unwrap()
-                .unwrap(),
-            "newest pointer",
-            "video backpressure never blocks reverse input"
-        );
-        for expected in 2..=3 {
+                .unwrap();
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), saw_input)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                "newest pointer",
+                "video backpressure never blocks reverse input"
+            );
             credit.send(()).await.unwrap();
-            let frame = tokio::time::timeout(Duration::from_secs(1), output.recv())
+            let frame = tokio::time::timeout(Duration::from_secs(5), output.recv())
                 .await
                 .unwrap()
                 .unwrap();
-            assert!(
-                matches!(frame,Message::Binary(bytes) if decode_binary_frame(bytes.clone()).unwrap().1[0]==expected)
-            );
+            assert_eq!(frame_byte(frame), (window + 1) as u8);
+            drop(input);
+            tokio::time::timeout(Duration::from_secs(1), forward)
+                .await
+                .unwrap()
+                .unwrap();
+            server.abort();
+            let _ = server.await;
         }
-        drop(input);
-        tokio::time::timeout(Duration::from_secs(1), forward)
-            .await
-            .unwrap()
-            .unwrap();
-        server.abort();
-        let _ = server.await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2985,6 +3075,30 @@ mod tests {
     }
 
     #[test]
+    fn desktop_sized_payloads_survive_binary_and_json_tunnel_decoding() {
+        // Desktop capabilities permit a complete packet up to 24 MiB. The
+        // HTTP v1 body limit must not silently discard a legal desktop frame.
+        let desktop_limit = 24 * 1024 * 1024;
+        let oversized = Bytes::from(vec![37; desktop_limit + 1]);
+        let payload = oversized.slice(..desktop_limit);
+        let frame = encode_binary_frame("desktop", &payload);
+        assert!(
+            matches!(decode_binary_frame(frame), Some((id, bytes)) if id == "desktop" && bytes == payload),
+            "a legal 24 MiB desktop packet survives WMB1 decoding"
+        );
+        let json = encode_browser_message("desktop", Message::Binary(payload.clone())).unwrap();
+        assert!(
+            matches!(decode_browser_message(&json), Some(Message::Binary(bytes)) if bytes == payload),
+            "the JSON fallback accepts the same legal desktop packet"
+        );
+        assert!(json.to_string().len() <= websocket_config().max_message_size.unwrap());
+        drop(json);
+        assert!(decode_binary_frame(encode_binary_frame("desktop", &oversized)).is_none());
+        let json = encode_browser_message("desktop", Message::Binary(oversized)).unwrap();
+        assert!(decode_browser_message(&json).is_none());
+    }
+
+    #[test]
     fn offline_records_expire_after_eighteen_days_but_online_ones_never_do() {
         let now = 1_800_000_000u64;
         let day = 24 * 60 * 60;
@@ -3015,6 +3129,7 @@ mod tests {
                 streaming: false,
                 binary_ws: false,
                 ws_flow_control: false,
+                ws_input_flow_control: false,
                 peer_ip: None,
                 connect_ms: None,
                 rtt_ms: None,
@@ -3065,6 +3180,7 @@ mod tests {
                     streaming: false,
                     binary_ws: false,
                     ws_flow_control: false,
+                    ws_input_flow_control: false,
                     peer_ip: Some("203.0.113.9".parse().unwrap()),
                     connect_ms: Some(42),
                     rtt_ms: Some(7),
@@ -3127,6 +3243,7 @@ mod tests {
                     streaming: false,
                     binary_ws: false,
                     ws_flow_control: false,
+                    ws_input_flow_control: false,
                     peer_ip: None,
                     connect_ms: None,
                     rtt_ms: None,
@@ -3176,6 +3293,7 @@ mod tests {
                     streaming: true,
                     binary_ws: true,
                     ws_flow_control: true,
+                    ws_input_flow_control: true,
                     peer_ip: None,
                     connect_ms: None,
                     rtt_ms: None,
@@ -3188,6 +3306,7 @@ mod tests {
                     generation: "current".into(),
                     open: None,
                     tx: output,
+                    input_ack: None,
                 },
             );
         }
@@ -3645,6 +3764,35 @@ mod tests {
                 }
             })
         }
+        async fn local_desktop(ws: WebSocketUpgrade) -> Response {
+            ws.on_upgrade(|mut socket| async move {
+                let config = socket.recv().await.unwrap().unwrap();
+                assert!(matches!(config, Message::Text(text) if text == "desktop config"));
+                socket
+                    .send(Message::Text(
+                        json!({"type":"capabilities","frame_ack":true})
+                            .to_string()
+                            .into(),
+                    ))
+                    .await
+                    .unwrap();
+                socket
+                    .send(Message::Binary(Bytes::from(vec![37; WS_PAYLOAD_LIMIT])))
+                    .await
+                    .unwrap();
+                let ack = socket.recv().await.unwrap().unwrap();
+                assert!(matches!(ack, Message::Text(text) if text == "frame ack"));
+                socket
+                    .send(Message::Binary(Bytes::from_static(b"next desktop frame")))
+                    .await
+                    .unwrap();
+                while let Some(Ok(message)) = socket.recv().await {
+                    if matches!(message, Message::Close(_)) {
+                        break;
+                    }
+                }
+            })
+        }
         let local = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
@@ -3658,6 +3806,8 @@ mod tests {
                     .route("/api/path/{*path}", get(local_path))
                     .route("/ws/shell", get(local_ws))
                     .route("/ws/modules/qemu", get(local_ws))
+                    .route("/ws/rdp", get(local_desktop))
+                    .route("/ws/rdp/input", get(local_ws))
                     .layer(DefaultBodyLimit::disable()),
             )
             .await
@@ -3785,7 +3935,11 @@ mod tests {
         .unwrap();
         assert_eq!(total, chunks * CHUNK);
         assert!(total > V1_LIMIT);
-        for endpoint in ["shell?sid=test", "modules/qemu?id=qemu%2Etest"] {
+        for endpoint in [
+            "shell?sid=test",
+            "modules/qemu?id=qemu%2Etest",
+            "rdp/input?sid=test",
+        ] {
             let mut request =
                 format!("ws://127.0.0.1:{relay_port}/winmng/testclient123/wsp/ws/{endpoint}")
                     .into_client_request()
@@ -3817,14 +3971,104 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            // Khi binary_ws bật, đầu ra terminal (text thuần từ local shell WS) được relay
-            // dưới dạng khung WMB1, relay gỡ khung về payload nhị phân => echo về lại Binary.
-            assert_eq!(
-                answer,
-                ClientMessage::Binary(Bytes::copy_from_slice(unicode.as_bytes()))
+            assert_eq!(answer, ClientMessage::Text(unicode.into()));
+            // A binary payload that happens to resemble multiplex framing must
+            // remain byte-for-byte intact; only the internal link decodes WMB1.
+            let raw = encode_binary_frame("looks_like_a_tunnel", b"arbitrary binary");
+            ws.send(ClientMessage::Binary(raw.clone())).await.unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(3), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(answer, ClientMessage::Binary(raw));
+            let control = json!({"type":"capabilities","input_ack":true}).to_string();
+            ws.send(ClientMessage::Text(control.clone().into()))
+                .await
+                .unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(3), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(answer, ClientMessage::Text(control.into()));
+            let large = Bytes::from(vec![37; 1024 * 1024]);
+            ws.send(ClientMessage::Binary(large.clone())).await.unwrap();
+            let answer = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(
+                matches!(answer, ClientMessage::Binary(bytes) if bytes == large),
+                "one desktop-sized message may exceed the burst byte budget"
             );
+            // A renderer may acknowledge dozens of chunks in the same turn.
+            // Do not overflow the bounded per-tunnel input queue and silently
+            // close a healthy session while the local socket is catching up.
+            for sequence in 0..256 {
+                let payload = format!("burst-{sequence}: Tiếng Việt 🦀");
+                let message = if sequence % 2 == 0 {
+                    ClientMessage::Text(payload.into())
+                } else {
+                    ClientMessage::Binary(Bytes::from(payload))
+                };
+                ws.send(message).await.unwrap();
+            }
+            for sequence in 0..256 {
+                let payload = format!("burst-{sequence}: Tiếng Việt 🦀");
+                let expected = if sequence % 2 == 0 {
+                    ClientMessage::Text(payload.into())
+                } else {
+                    ClientMessage::Binary(Bytes::from(payload))
+                };
+                let answer = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(answer, expected, "input burst remains ordered and lossless");
+            }
             let _ = ws.close(None).await;
         }
+        // Exercise the actual control socket, not just the WMB1 decoder: text
+        // handshake, maximum legal desktop packet, then reverse frame credit.
+        let (mut desktop, _) = connect_async_with_config(
+            format!("ws://127.0.0.1:{relay_port}/winmng/testclient123/wsp/ws/rdp"),
+            Some(websocket_config()),
+            true,
+        )
+        .await
+        .unwrap();
+        desktop
+            .send(ClientMessage::Text("desktop config".into()))
+            .await
+            .unwrap();
+        let capabilities = tokio::time::timeout(Duration::from_secs(5), desktop.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(capabilities, ClientMessage::Text(text) if text.contains("capabilities")));
+        let frame = tokio::time::timeout(Duration::from_secs(5), desktop.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(frame, ClientMessage::Binary(bytes) if bytes.len() == WS_PAYLOAD_LIMIT && bytes.iter().all(|&byte| byte == 37))
+        );
+        desktop
+            .send(ClientMessage::Text("frame ack".into()))
+            .await
+            .unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(5), desktop.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(next, ClientMessage::Binary(bytes) if bytes == b"next desktop frame"[..]));
+        let _ = desktop.close(None).await;
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 let clear = {

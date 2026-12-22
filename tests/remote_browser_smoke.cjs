@@ -122,10 +122,12 @@ async function main() {
         // script exists. Wait for the intercepted empty monitor list to reach
         // its idle state before replacing that overlay with our canvas fixture.
         await until(() => evaluate('rdpSwitchToken > 0 && !rdpRunning && document.getElementById("loading-txt").textContent === remoteText("No displays available. Start a desktop on this machine.")'), 'isolated monitor discovery settled');
-        assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem(RDP_STORAGE_KEY))'), {codec:'jpeg',clipC2S:true}, 'old Raw preferences migrate even on a host without displays');
+        assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem(RDP_STORAGE_KEY))'),
+            {encoder:'auto',preset:'auto',clipC2S:true}, 'obsolete Raw/decoder preferences are removed without inventing locally saved defaults');
         assert.deepEqual(await evaluate('__formatRequests'), [], 'embedded viewer skips codec discovery');
-        assert.equal(await evaluate('document.querySelectorAll("#setting-codec,#setting-encoder,#setting-preset,#setting-decoder").length'), 0);
-        assert.deepEqual(await evaluate('(({codec,encoder,preset})=>[codec,encoder,preset])(getCurrentCfg())'), ['jpeg','builtin','auto']);
+        assert.equal(await evaluate('document.querySelectorAll("#setting-codec,#setting-encoder,#setting-preset").length'), 3);
+        assert.equal(await evaluate('document.getElementById("setting-decoder")'), null);
+        assert.deepEqual(await evaluate('(({codec,encoder,preset})=>[codec,encoder,preset])(desktopWireConfig(getCurrentCfg()))'), ['jpeg','builtin','auto']);
         // The fresh manager starts in View only. Use the real toggle only after
         // the empty display list and intercepted input endpoint are in place.
         assert.equal(await evaluate('remoteInputEnabled'), false);

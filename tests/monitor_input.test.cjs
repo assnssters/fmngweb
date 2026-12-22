@@ -270,7 +270,8 @@ test('dedicated desktop control socket negotiates independently, retries and rel
         clearDesktopInputSocket: socket => cleared.push(socket),
         acknowledgeDesktopInput: message => acknowledgements.push(message)
     });
-    vm.runInContext(section('    function createDesktopControlSocket(', '    function createDesktopFrameRenderer('), sandbox);
+    vm.runInContext(section('    const DESKTOP_RECONNECT_MS =', '    let wsConn =')
+        + section('    function createDesktopControlSocket(', '    function createDesktopFrameRenderer('), sandbox);
     const config = { monitor: 2, session_id: 7 };
     const stop = sandbox.createDesktopControlSocket(config, () => true);
     assert.equal(connections[0].url, 'wss://relay.invalid/winmng/test/wsp/ws/rdp/input');
@@ -284,7 +285,7 @@ test('dedicated desktop control socket negotiates independently, retries and rel
     connections[0].message({ type: 'input_ack', id: 3, ok: true });
     assert.equal(acknowledgements[0].id, 3);
     connections[0].onclose();
-    const [id, retry] = [...scheduled].find(([, item]) => item.delay === 1000);
+    const [id, retry] = [...scheduled].find(([, item]) => item.delay === 2000);
     scheduled.delete(id); retry.fn();
     assert.equal(connections.length, 2, 'control lane retries without reopening capture');
     stop();

@@ -82,7 +82,9 @@ pub fn session_controllable(session: &Value) -> bool {
 }
 
 #[cfg(winmng_feature = "monitor")]
-pub fn ensure_agent(session_id: u32, token: &str, port: u16) -> Result<(), String> {
+/// Return the live agent's actual port, which can differ from the proposed
+/// port when this manager already owns an agent for the session.
+pub fn ensure_agent(session_id: u32, token: &str, port: u16) -> Result<u16, String> {
     #[cfg(windows)]
     {
         native::ensure_agent(session_id, token, port)
@@ -175,10 +177,13 @@ pub async fn smoke_session_agent(
     );
 
     let result = async {
-        if let Err(error) = native::ensure_agent(session_id, &token, port) {
-            report(report_path, &format!("ensure_agent failed: {error}"));
-            return Err(error);
-        }
+        let port = match native::ensure_agent(session_id, &token, port) {
+            Ok(port) => port,
+            Err(error) => {
+                report(report_path, &format!("ensure_agent failed: {error}"));
+                return Err(error);
+            }
+        };
         report(
             report_path,
             "ensure_agent returned success; waiting for authenticated agent health",
@@ -195,6 +200,39 @@ pub async fn smoke_session_agent(
                 .await
                 .is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT)
             {
+                let reuse = async {
+                    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))
+                        .map_err(|error| format!("Allocate smoke reuse port: {error}"))?;
+                    let candidate = listener
+                        .local_addr()
+                        .map_err(|error| format!("Read smoke reuse port: {error}"))?
+                        .port();
+                    if candidate == port {
+                        return Err("Smoke reuse candidate must differ from the live agent port".into());
+                    }
+                    drop(listener);
+                    let reused_port = native::ensure_agent(session_id, &token, candidate)
+                        .map_err(|error| format!("ensure_agent reuse failed: {error}"))?;
+                    if reused_port != port {
+                        return Err("Session-agent reuse returned a different port from the live agent".into());
+                    }
+                    if !client
+                        .get(format!("http://127.0.0.1:{reused_port}/health"))
+                        .header("X-Winmng-Agent-Token", &token)
+                        .send()
+                        .await
+                        .is_ok_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT)
+                    {
+                        return Err("Reused session agent did not return authenticated HTTP 204".into());
+                    }
+                    Ok::<_, String>(())
+                }
+                .await;
+                if let Err(error) = reuse {
+                    report(report_path, &error);
+                    return Err(error);
+                }
+                report(report_path, "REUSE_HEALTH=204 Session-agent kept its original live port");
                 report(
                     report_path,
                     &format!("HEALTH=204 Session-agent smoke passed: target session {session_id}"),
@@ -972,6 +1010,7 @@ mod native {
         /// Registered Task Scheduler task that owns the agent, if any.
         task: Option<String>,
         token: String,
+        port: u16,
     }
     #[cfg(winmng_feature = "monitor")]
     fn processes() -> &'static Mutex<HashMap<u32, OwnedAgent>> {
@@ -1106,7 +1145,7 @@ mod native {
     }
 
     #[cfg(winmng_feature = "monitor")]
-    pub fn ensure_agent(sid: u32, token: &str, port: u16) -> Result<(), String> {
+    pub fn ensure_agent(sid: u32, token: &str, port: u16) -> Result<u16, String> {
         if sid == 0
             || sid > 47535
             || port == 0
@@ -1135,8 +1174,9 @@ mod native {
             };
             if alive && agent.token == token {
                 // The async caller authenticates /health before routing any
-                // input or capture request to this live process.
-                return Ok(());
+                // input or capture request to this live process. It must use
+                // the original port, not its newly allocated candidate.
+                return Ok(agent.port);
             }
             let agent = owned.remove(&sid).expect("agent entry exists");
             if alive {
@@ -1195,6 +1235,7 @@ mod native {
                     process: outcome.process.into_raw() as usize,
                     task: None,
                     token: token.to_owned(),
+                    port,
                 }
             }
             Err(direct_error) => {
@@ -1222,11 +1263,12 @@ mod native {
                     process: 0,
                     task: Some(task),
                     token: token.to_owned(),
+                    port,
                 }
             }
         };
         owned.insert(sid, agent);
-        Ok(())
+        Ok(port)
     }
     #[cfg(winmng_feature = "monitor")]
     pub fn stop_agents() {

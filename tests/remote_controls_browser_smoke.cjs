@@ -42,7 +42,10 @@ async function main() {
     }
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-controls-source-'));
     let chrome, socket, server, fixtures;
-    const apiRequests = [];
+    const apiRequests = [], settingsWrites = [];
+    const defaultSettings = { backend: 'auto', allow_input: true, fps: 25, quality: 70, scale: 0.7,
+        codec: 'jpeg', encoder: 'auto', preset: 'auto', fast_mode: false };
+    let remoteSettings = { ...defaultSettings };
     try {
         fixtures = await sourceFixtures();
         const html = await fs.readFile(path.join(fixtures.directory, 'monitor.html'), 'utf8');
@@ -58,8 +61,15 @@ async function main() {
                 } catch (_) { response.writeHead(404).end(); }
             } else if (pathname.startsWith('/api/')) {
                 apiRequests.push(request.url);
+                if (pathname === '/api/rdp/settings' && request.method === 'PUT') {
+                    let body = '';
+                    for await (const part of request) body += part;
+                    const patch = JSON.parse(body);
+                    settingsWrites.push(patch);
+                    remoteSettings = { ...remoteSettings, ...patch };
+                }
                 const value = pathname === '/api/monitor/list' ? []
-                    : pathname === '/api/rdp/settings' ? { backend: 'auto', allow_input: true, fps: 25, quality: 70, scale: 0.7 } : {};
+                    : pathname === '/api/rdp/settings' ? remoteSettings : {};
                 response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
             } else { response.writeHead(200, { 'content-type': 'text/html' }).end(html); }
         });
@@ -305,7 +315,9 @@ async function main() {
         await evaluate('toggleSettingsModalRDP();true'); await settle();
         assert.equal(await evaluate('document.getElementById("rdp-settings-modal").contains(document.activeElement)'), true, 'settings receive focus');
         assert.equal(await evaluate('document.getElementById("setting-backend")===null'), true, 'no capture backend selector is offered');
-        assert.equal(await evaluate('document.querySelectorAll("#setting-codec,#setting-encoder,#setting-preset,#setting-decoder,#rdp-codec-status").length'), 0, 'JPEG has no format selectors');
+        assert.equal(await evaluate('document.querySelectorAll("#setting-codec,#setting-encoder,#setting-preset,#rdp-codec-status").length'), 4, 'codec choices and fallback status are present');
+        assert.equal(await evaluate('document.getElementById("setting-decoder")'), null, 'obsolete decoder preferences are not exposed');
+        assert.deepEqual(await evaluate('["setting-encoder-group","setting-preset-group"].map(id=>document.getElementById(id).style.display)'), ['none', 'none'], 'JPEG hides H264-specific choices');
         assert.equal(await evaluate(`document.querySelector('label[for="setting-quality"] span').textContent`), 'JPEG quality');
         assert.equal(await evaluate('document.querySelector(".rdp-display-row span").getClientRects().length'), 1, 'empty display list has a visible label');
         await evaluate(`const settings=document.getElementById('rdp-settings-modal');settings.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',isComposing:true}));settings.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',keyCode:229}));true`);
@@ -423,6 +435,29 @@ async function main() {
         assert.deepEqual(await evaluate('wsConn.sent.map(m=>m.type || m.frame_window)'), [2, 'frame_ack', 'frame_ack']);
         assert.deepEqual(await evaluate('wsConn.pixels'), [[255,255],[255,0]], 'ACKs follow the full JPEG and the offset patch in order');
         assert.match(await evaluate('document.getElementById("rdp-stream-stats").textContent'), /17×19 · JPEG · \d+ FPS · [\d.]+ Mb\/s/);
+        // A real Annex B access unit, generated with FFmpeg libx264 baseline
+        // (one red 18x20 frame, SEI removed), exercises the actual browser decoder.
+        const h264 = await evaluate(`(async () => {
+            if (!desktopVideoAvailable()) return {available:false};
+            const support=await VideoDecoder.isConfigSupported({codec:'avc1.42C00A',codedWidth:18,codedHeight:20,optimizeForLatency:true});
+            const target=document.createElement('canvas'), paint=target.getContext('2d');
+            let renderer;
+            const result=await new Promise(resolve=>{
+                renderer=createDesktopFrameRenderer(target,paint,()=>true,codec=>resolve({failed:codec}),codec=>resolve({codec,pixel:[...paint.getImageData(0,0,1,1).data],width:target.width,height:target.height}),()=>true);
+                const raw=Uint8Array.from(atob('AAAAAQkQAAAAAWdCwAraJeInwEQAAAMABAAAAwAKPEiagAAAAAFozg/IAAABZYiEOhGKAAIY8cAAQPY4AAh5Sdde'), c=>c.charCodeAt(0));
+                const data=new ArrayBuffer(16+raw.length),view=new DataView(data);
+                [0,0,17,19].forEach((n,i)=>view.setInt32(i*4,n,true));new Uint8Array(data,16).set(raw);
+                renderer.push({type:'desktop_format',codec:'h264',video_protocol:1,bitstream:'annexb',codec_string:'avc1.42C00A',width:17,height:19,coded_width:18,coded_height:20,stream_id:1,sequence:1,timestamp:1000,key:true,packet_bytes:data.byteLength});
+                renderer.push(data);
+            });
+            renderer.stop();return {available:true,supported:support.supported,...result};
+        })()`);
+        if (h264.available && h264.supported) {
+            assert.equal(h264.codec, 'h264', 'a supported real H264 frame must decode, not silently reconnect');
+            assert.deepEqual([h264.width,h264.height], [17,19], 'even padding is cropped to visible dimensions');
+            assert.ok(h264.pixel[0]>200 && h264.pixel[1]<40 && h264.pixel[2]<40, 'H264 paints actual red pixels');
+        } else if (h264.available) assert.equal(h264.failed, 'h264', 'unsupported exact codec requests JPEG fallback');
+        console.log('Browser H264 capability/actual decode:', h264);
         await evaluate(`document.querySelector('[data-profile="smooth"]').click();true`);
         assert.deepEqual(await evaluate('[wsConn.sent.at(-1).fps, document.querySelector(".rdp-profiles [aria-pressed=true]").dataset.profile]'), [60, 'smooth']);
         await evaluate(`const fps = document.getElementById('setting-fps'); fps.value=120; fps.dispatchEvent(new Event('change'));true`);
@@ -433,22 +468,67 @@ async function main() {
             const saved = {codec,encoder:'h264_nvenc',preset:'p6',decoder:'prefer-hardware',monitorKey:'local:2',clipC2S:true,resolution:'1280x720'};
             await evaluate(`localStorage.setItem(RDP_STORAGE_KEY,${JSON.stringify(JSON.stringify(saved))});true`);
             await call('Page.navigate', {url:url+'?saved='+codec});
-            await until(() => evaluate(`location.search==='?saved=${codec}' && !!window.finishDisplays`), 'saved display discovery');
+            await until(() => evaluate(`location.search==='?saved=${codec}' && !!window.finishDisplays && Object.hasOwn(remoteControls,'fast_mode')`), 'saved display discovery and complete settings GET');
             assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem(RDP_STORAGE_KEY))'),
-                {codec:'jpeg',monitorKey:'local:2',clipC2S:true,resolution:'1280x720'}, 'migrate stale choices while preserving local settings');
+                {...(codec==='raw'?{}:{codec}),encoder:'h264_nvenc',preset:'p6',monitorKey:'local:2',clipC2S:true,resolution:'1280x720'}, 'retain supported choices, remove obsolete fields and preserve local settings');
             assert.equal(await evaluate('document.querySelector("#setting-clip-c2s").checked'), true);
             await evaluate(`toggleSettingsModalRDP();setStreamProfile('smooth')`);
             assert.equal(await evaluate('displayRequests'), 1, 'opening Settings reuses initial display discovery');
             assert.equal(await evaluate('streamStarts'), 0, 'wait for the selected monitor');
             await evaluate('finishDisplays();true');
-            await until(() => evaluate('!!window.openStream && !document.querySelector(".rdp-display-row button").disabled'), 'saved display starts a JPEG stream');
+            await until(() => evaluate('!!window.openStream && !document.querySelector(".rdp-display-row button").disabled'), 'saved display starts a stream');
             await evaluate(`document.querySelector('#setting-resolution').value='854x480';updateRDPConfig('resolution')`);
             await evaluate('openStream();true');
             assert.equal(await evaluate('streamStarts'), 1);
-            assert.deepEqual(await evaluate('wsConn.sent'), [{codec:'jpeg',encoder:'builtin',preset:'auto',monitor:2,session_id:null,
-                fps:60,quality:65,scale:0.7,resolution:'854x480',frame_ack:true,frame_window:2}], 'the first handshake uses the latest profile and resolution');
+            const video = codec === 'h264' && await evaluate('desktopVideoAvailable()');
+            assert.deepEqual(await evaluate('wsConn.sent'), [{codec:video?'h264':'jpeg',encoder:video?'h264_nvenc':'builtin',preset:video?'p6':'auto',fast_mode:false,monitor:2,session_id:null,
+                ...(video?{video_protocol:1}:{}),fps:60,quality:65,scale:0.7,resolution:'854x480',frame_ack:true,frame_window:2}], 'the first handshake uses current codec capability, profile and resolution');
             assert.equal(await evaluate('JSON.parse(localStorage.getItem(RDP_STORAGE_KEY)).monitorKey'), 'local:2');
         }
+        // The real shared settings script still only handles the old fields.
+        // The monitor must read/write the complete API shape, not silently let
+        // that helper strip codec, encoder, preset and Fast from requests.
+        remoteSettings = { ...defaultSettings, codec: 'h264', encoder: 'cpu', preset: 'veryslow', fast_mode: true };
+        await evaluate('localStorage.removeItem(RDP_STORAGE_KEY);true');
+        let writesBefore = settingsWrites.length;
+        await call('Page.navigate', { url: url+'?settings-roundtrip' });
+        await until(() => evaluate('location.search==="?settings-roundtrip" && !initialDiscovery'), 'server codec settings with no local overrides');
+        const expectedChoices = {codec:'h264',encoder:'cpu',preset:'veryslow',fast_mode:true};
+        assert.deepEqual(await evaluate('getStreamChoices()'), expectedChoices, 'fresh browser inherits the complete server choices');
+        assert.equal(settingsWrites.length, writesBefore, 'loading server choices does not PUT defaults back');
+        for (const [name, value] of [['codec','jpeg'], ['codec','h264'], ['encoder','h264_nvenc'], ['preset','p6'], ['fast-mode',false], ['fast-mode',true]]) {
+            writesBefore = settingsWrites.length;
+            await evaluate(`(() => {
+                const field=document.getElementById('setting-${name}');
+                field.${name==='fast-mode'?'checked':'value'}=${JSON.stringify(value)};
+                field.dispatchEvent(new Event('change',{bubbles:true}));return true;
+            })()`);
+            await until(() => settingsWrites.length === writesBefore+1, 'one settings PUT from '+name+' change');
+            await evaluate('remoteSave.then(()=>true)');
+            expectedChoices[name==='fast-mode'?'fast_mode':name] = value;
+            assert.deepEqual(await evaluate('getStreamChoices()'), expectedChoices, 'a change and its full API response cannot reset this or another selection');
+            assert.deepEqual(settingsWrites.at(-1), {fps:25,quality:70,scale:0.7,...expectedChoices}, 'real HTTP PUT includes each preferred setting but not input permission');
+            assert.deepEqual(remoteSettings, {...defaultSettings,...expectedChoices}, 'test API really stores the whole request');
+            assert.equal(await evaluate('remoteInputEnabled'), true, 'saving codec settings cannot change input permission');
+        }
+        assert.equal(await evaluate('document.getElementById("val-fast-mode").textContent'), 'On');
+        const savedChoices = await evaluate('getStreamChoices()');
+        // An upgraded server returning new defaults cannot overwrite this
+        // browser's already saved H264/GPU/preset/Fast choices on reload.
+        remoteSettings = { ...defaultSettings };
+        writesBefore = settingsWrites.length;
+        await call('Page.reload');
+        await until(() => evaluate('!initialDiscovery'), 'local preferences against reset server defaults');
+        assert.deepEqual(await evaluate('getStreamChoices()'), savedChoices);
+        assert.equal(settingsWrites.length, writesBefore);
+        remoteSettings = { ...defaultSettings, ...savedChoices };
+        await evaluate('localStorage.removeItem(RDP_STORAGE_KEY);true');
+        await call('Page.reload');
+        await until(() => evaluate('!initialDiscovery'), 'persisted server settings in a fresh viewer');
+        assert.deepEqual(await evaluate('getStreamChoices()'), savedChoices, 'server roundtrip restores all choices without local storage');
+        assert.equal(await evaluate('localStorage.getItem(RDP_STORAGE_KEY)'), null, 'GET does not pin inherited server settings in local storage');
+        assert.equal(settingsWrites.length, writesBefore);
+        remoteSettings = { ...defaultSettings };
         // Discovered displays can share a monitor number. Keep their stable
         // source identity through DOM selection, refreshes and both transports.
         const firstSource = 'a'.repeat(64), secondSource = 'b'.repeat(64);
@@ -529,7 +609,7 @@ async function main() {
         assert.equal(apiRequests.some(url => /^\/api\/rdp\/(capabilities|codecs)/.test(url)), false, 'JPEG startup and settings skip codec discovery');
         assert.equal(apiRequests.some(url => /[?&]backend=/.test(url)), false, 'display discovery uses automatic capture');
         assert.equal(apiRequests.some(url => url.startsWith('/api/rdp/sessions')), false, 'page initialization and settings never call removed desktop session APIs');
-        console.log('Remote controls source Chromium smoke passed for source selection/routing/refresh, JPEG frames, delta pixels, ACKs, stats, settings migration, IME focus, touch controls, keyboard layout, rotation and zoom.');
+        console.log('Remote controls source Chromium smoke passed for source selection/routing/refresh, JPEG frames, delta pixels, ACKs, stats, settings migration and HTTP roundtrip, IME focus, touch controls, keyboard layout, rotation and zoom.');
     } finally {
         await fixtures?.cleanup();
         socket?.close();

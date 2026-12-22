@@ -1,8 +1,17 @@
 # PROGRESS - Nhật ký tiến độ (UNIVERSAL AUTONOMOUS ENGINEER)
 
+## Đính chính — 2026-12-22
+
+- Đây là ghi chép lịch sử; trạng thái hiện tại theo `TODO.md` và `UPDATE.md`.
+- Không có mốc dừng tự động. Lượt sửa trước giữ phiên bản 2.0.8 và chưa
+  commit/push/phát hành; sau đó người dùng đã yêu cầu phát hành mới 2.0.9.
+- Các tuyên bố CI/artifact/phát hành bên dưới chưa được kiểm chứng lại trong
+  lượt này. Không suy ra độ trễ thực tế từ thay đổi buffer hoặc Fast mode.
+- Các test Node remote từng lỗi không được chứng minh là lỗi môi trường;
+  lượt sửa hiện tại sửa fixture và decoder, không bỏ test để báo đạt.
+
 ## Thời gian bắt đầu
 - Bat dau: 21/12/2026 22:53
-- Stop at: 11:00 trua ngay mai (22/12/2026) - luu tai .stop_at
 
 ## Tong quan cac da dich da hoan thanh (Giai doan 1)
 - A1: Sua loi JSON "Unexpected token C" tren remote desktop (proxy_error tra JSON) - commit 312982b

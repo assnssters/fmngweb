@@ -304,6 +304,26 @@ test('large paste splits below the wire limit and preserves Unicode', () => {
     for (const chunk of sent) assert(Buffer.byteLength(chunk) <= 32768);
 });
 
+test('relay terminal input keeps WebSocket text and binary types without internal framing', () => {
+    const originalLocation = sandbox.location;
+    sandbox.location = { pathname:'/winmng/remote/web/shell' };
+    try {
+        const sent = [];
+        const tab = { wsUrl:'ws://localhost/winmng/remote/wsp/ws/shell',
+            ws:{ readyState:1, send:data => sent.push(data) } };
+        const text = 'Tiếng Việt 🎉'.repeat(10000);
+        assert.equal(sandbox.sendTerminalData(tab, text), true);
+        assert(sent.length > 1);
+        assert(sent.every(chunk => typeof chunk === 'string'));
+        assert.equal(sent.join(''), text);
+        for (const chunk of sent) assert(Buffer.byteLength(chunk) <= 32768);
+        sent.length = 0;
+        const bytes = Uint8Array.of(87, 77, 66, 49, 1, 116, 27, 91, 77, 232);
+        assert.equal(sandbox.sendTerminalBinary(tab, bytes), true);
+        assert.deepEqual([...sent[0]], [...bytes], 'WMB1-like application bytes stay opaque');
+    } finally { sandbox.location = originalLocation; }
+});
+
 function sessionClient() {
     const scheduled = new Map();
     const events = {};
@@ -318,7 +338,7 @@ function sessionClient() {
         send() {}
     }
     const client = vm.createContext({
-        navigator:{ maxTouchPoints:0 }, TextEncoder, TextDecoder, AbortController, WebSocket:Socket,
+        navigator:{ maxTouchPoints:0 }, TextEncoder, TextDecoder, AbortController, WebSocket:Socket, queueMicrotask,
         location:{ protocol:'http:', host:'localhost', pathname:'/shell' },
         document:{
             getElementById:id => id === 'shell-status' ? status : null,
@@ -521,6 +541,38 @@ test('a gap on the live socket leaves mouse and alternate-screen modes before re
         assert.deepEqual(sent, [initial, 'Việt 🎉'].map(data => '\x02ack:' + Buffer.byteLength(data)));
         assert.equal(tab.outputOffset, 90000 + Buffer.byteLength('Việt 🎉'));
     } finally { term.dispose(); }
+});
+
+test('ConPTY metadata keeps the cursor stable when the screen grows, independent of browser OS', async () => {
+    const { tab, packet } = connectedTab();
+    const xterm = { self:{}, setTimeout, clearTimeout, performance, console };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../static/vendor/xterm.min.js'), 'utf8'), xterm);
+    const term = new xterm.self.Terminal({ cols:10, rows:4 });
+    tab.term = term;
+    try {
+        packet({ ...shared, cols:10, rows:4, windows_pty:{ backend:'conpty', buildNumber:19041 } });
+        await new Promise(resolve => term.write('one\r\ntwo\r\nthree\r\nfour\r\nfive', resolve));
+        assert.equal(term.buffer.active.cursorY, 3);
+        assert.equal(term.buffer.active.baseY, 1);
+        packet({ ...shared, cols:10, rows:8, windows_pty:{ backend:'conpty', buildNumber:19041 } });
+        assert.equal(term.buffer.active.cursorY, 3, 'growing ConPTY does not pull scrollback into its screen');
+        assert.equal(term.buffer.active.baseY, 1);
+        assert.equal(term.options.windowsPty.backend, 'conpty');
+        assert.equal(term.options.windowsPty.buildNumber, 19041);
+    } finally { term.dispose(); }
+});
+
+test('modern ConPTY keeps reflow enabled and missing build metadata falls back safely', () => {
+    const { tab, packet } = connectedTab();
+    packet({ ...shared, windows_pty:{ backend:'conpty', buildNumber:26100 } });
+    assert.equal(tab.term.options.windowsPty?.buildNumber, 26100);
+    assert.equal(tab.term.options.windowsMode, false);
+    packet({ ...shared, windows_pty:{ backend:'conpty' } });
+    assert.equal(tab.term.options.windowsPty?.backend, 'conpty');
+    assert.equal(tab.term.options.windowsMode, true);
+    packet({ ...shared, windows_pty:null });
+    assert.equal(tab.term.options.windowsMode, false);
+    assert.equal(tab.term.options.windowsPty?.backend, undefined);
 });
 
 test('a smaller participant screen follows the cursor locally unless holding or reading history', () => {
@@ -746,7 +798,7 @@ test('stale sockets and page exit cannot reconnect or write into disposed termin
     assert.equal(sockets.length, 2);
 });
 
-test('terminal output acknowledges parsed UTF-8 bytes only after negotiated rendering', () => {
+test('terminal output acknowledges parsed UTF-8 bytes only after negotiated rendering', async () => {
     const { client, events, sockets } = sessionClient();
     const parsed = [];
     const sent = [];
@@ -767,11 +819,125 @@ test('terminal output acknowledges parsed UTF-8 bytes only after negotiated rend
     socket.onmessage({data:'Tiếng Việt 🎉'});
     assert.deepEqual(sent, [], 'the receive event cannot outrun the xterm parser');
     parsed.shift().complete();
+    await new Promise(queueMicrotask);
     assert.deepEqual(sent, ['\x02ack:' + Buffer.byteLength('Tiếng Việt 🎉')]);
     socket.onmessage({data:'already queued'});
     events.pagehide.forEach(fn => fn());
     parsed.shift().complete();
+    await new Promise(queueMicrotask);
     assert.equal(sent.length, 1, 'disposed terminal callbacks cannot acknowledge stale sockets');
+});
+
+test('terminal binary output never strips WMB1-looking application data and counts split UTF-8 bytes', async () => {
+    const { client, sockets } = sessionClient();
+    const parsed = [], sent = [];
+    const tab = { sid:'one', outputOffset:0, scrollLocked:false,
+        term:{ cols:80, rows:24, write(data, complete) { parsed.push({ data, complete }); } },
+        inputBridge:{ commit() {} } };
+    client.__tab = tab;
+    vm.runInContext('tabs = {one:__tab}', client);
+    client.connectWS('one');
+    const socket = sockets[0];
+    socket.send = data => sent.push(data);
+    client.__deliver = event => socket.onmessage(event);
+    function binary(bytes) {
+        client.__bytes = bytes;
+        vm.runInContext('__deliver({ data:Uint8Array.from(__bytes).buffer })', client);
+    }
+    binary(Buffer.from('WMS1'));
+    const literal = Buffer.from('WMB1\x01xnot a relay envelope');
+    binary(literal);
+    assert.equal(parsed[0].data, literal.toString());
+    parsed.shift().complete();
+    const text = 'WMC1{"this":"is ordinary output"}\r\nWMS1';
+    socket.onmessage({ data:text });
+    assert.equal(parsed[0].data, text, 'text output cannot masquerade as binary control');
+    parsed.shift().complete();
+    binary(Uint8Array.of(0xf0, 0x9f));
+    assert.equal(parsed[0].data, '');
+    parsed.shift().complete();
+    binary(Uint8Array.of(0x8e, 0x89));
+    assert.equal(parsed[0].data, '🎉');
+    parsed.shift().complete();
+    await new Promise(queueMicrotask);
+    assert.deepEqual(sent, ['\x02ack:' + (literal.length + Buffer.byteLength(text) + 4)]);
+    assert.equal(tab.outputOffset, literal.length + Buffer.byteLength(text) + 4);
+});
+
+function outputClient(term) {
+    const session = sessionClient();
+    const { client, sockets } = session;
+    const tab = { sid:'one', outputOffset:0, scrollLocked:false, term, inputBridge:{ commit() {} } };
+    client.__tab = tab;
+    vm.runInContext('tabs = {one:__tab}', client);
+    client.connectWS('one');
+    const socket = sockets[0], sent = [];
+    socket.send = data => sent.push(data);
+    client.__hello = event => socket.onmessage(event);
+    vm.runInContext('__hello({data:Uint8Array.of(87,77,83,49).buffer})', client);
+    return { ...session, tab, socket, sent };
+}
+
+test('ACKs aggregate one parser turn but never include still-unparsed output', async () => {
+    const parsed = [];
+    const { socket, sent } = outputClient({ write(data, complete) { parsed.push(complete); } });
+    for (let index = 0; index < 256; index++) socket.onmessage({ data:'Việt 🎉' });
+    await new Promise(queueMicrotask);
+    assert.deepEqual(sent, [], 'receiving a burst alone cannot acknowledge it');
+    for (let index = 0; index < 128; index++) parsed.shift()();
+    assert.deepEqual(sent, [], 'callbacks in the same turn do not flood the relay');
+    await new Promise(queueMicrotask);
+    assert.deepEqual(sent, ['\x02ack:' + 128 * Buffer.byteLength('Việt 🎉')]);
+    while (parsed.length) parsed.shift()();
+    await new Promise(queueMicrotask);
+    assert.deepEqual(sent, Array(2).fill('\x02ack:' + 128 * Buffer.byteLength('Việt 🎉')));
+});
+
+test('real xterm parser batches burst ACKs and acknowledges a single short output promptly', async () => {
+    const xterm = { self:{}, setTimeout, clearTimeout, performance, console };
+    vm.runInNewContext(fs.readFileSync(require.resolve('../static/vendor/xterm.min.js'), 'utf8'), xterm);
+    const term = new xterm.self.Terminal();
+    const { socket, sent } = outputClient(term);
+    const drain = () => new Promise(resolve => term.write('', resolve));
+    try {
+        for (let index = 0; index < 128; index++) socket.onmessage({ data:'Việt 🎉\r\n' });
+        assert.deepEqual(sent, [], 'actual asynchronous parser has not consumed the burst yet');
+        await drain();
+        // The actual xterm parser can yield under load, but a burst must not
+        // generate one relay message for every output fragment.
+        assert.ok(sent.length > 0 && sent.length < 16, `${sent.length} ACKs for 128 writes`);
+        assert.equal(sent.reduce((bytes, data) => bytes + Number(data.slice(5)), 0),
+            128 * Buffer.byteLength('Việt 🎉\r\n'));
+        sent.length = 0;
+        socket.onmessage({ data:'ready' });
+        assert.deepEqual(sent, []);
+        await drain();
+        assert.deepEqual(sent, ['\x02ack:5'], 'no batch threshold, network RTT or additional timer is required');
+    } finally { term.dispose(); }
+});
+
+test('queued ACKs and late parser callbacks from a replaced or removed tab cannot leak into its socket', async () => {
+    const parsed = [];
+    const { client, socket, sockets, sent } = outputClient({ write(data, complete) { parsed.push(complete); } });
+    socket.onmessage({ data:'parsed on old connection' });
+    socket.onmessage({ data:'still in old parser queue' });
+    parsed.shift()();
+    client.connectWS('one');
+    const nextSocket = sockets[1], nextSent = [];
+    nextSocket.send = data => nextSent.push(data);
+    client.__hello = event => nextSocket.onmessage(event);
+    vm.runInContext('__hello({data:Uint8Array.of(87,77,83,49).buffer})', client);
+    parsed.shift()();
+    nextSocket.onmessage({ data:'new' });
+    parsed.shift()();
+    await new Promise(queueMicrotask);
+    assert.deepEqual(sent, [], 'old scheduled ACK is discarded');
+    assert.deepEqual(nextSent, ['\x02ack:3'], 'only bytes parsed on this connection count');
+    nextSocket.onmessage({ data:'removed before ACK flush' });
+    parsed.shift()();
+    vm.runInContext('tabs = {}', client);
+    await new Promise(queueMicrotask);
+    assert.deepEqual(nextSent, ['\x02ack:3'], 'tab removal invalidates an already queued ACK');
 });
 
 test('navigation follows application cursor mode and encodes modifiers', () => {

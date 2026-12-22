@@ -41,7 +41,7 @@ async function websocket(url, cookie, ca) {
     await once(socket, secure ? 'secureConnect' : 'connect');
     const key = crypto.randomBytes(16).toString('base64');
     let buffer = Buffer.alloc(0), opened = false, failure;
-    const messages = [];
+    const messages = [], packets = [];
     function send(payload, opcode = 1) {
         payload = Buffer.from(payload);
         assert.ok(payload.length < 65536, 'bounded smoke input');
@@ -79,7 +79,10 @@ async function websocket(url, cookie, ca) {
             buffer = buffer.subarray(start + length);
             if (opcode === 9) send(payload, 10);
             else if (opcode === 8) { socket.end(); break; }
-            else if ([0, 1, 2].includes(opcode)) messages.push(Buffer.from(payload));
+            else if ([0, 1, 2].includes(opcode)) {
+                messages.push(Buffer.from(payload));
+                packets.push({ opcode, payload: Buffer.from(payload) });
+            }
         }
     });
     socket.on('error', error => { failure = error; });
@@ -89,6 +92,14 @@ async function websocket(url, cookie, ca) {
         send,
         async includes(expected) {
             await until(() => { if (failure) throw failure; return Buffer.concat(messages).toString().includes(expected); }, `WS output ${expected}`);
+        },
+        async jsonMessage() {
+            const packet = await until(() => {
+                if (failure) throw failure;
+                return packets.find(packet => packet.payload[0] === 123);
+            }, 'JSON WebSocket message');
+            assert.equal(packet.opcode, 1, 'JSON remains a text message through the binary-capable relay');
+            return JSON.parse(packet.payload.toString());
         },
         close() { socket.destroy(); }
     };
@@ -241,6 +252,10 @@ async function main() {
         assert.match(auth.headers.get('location'), new RegExp(`/winmng/${id}/web/`));
         assert.ok(auth.headers.get('set-cookie').includes(`Path=/winmng/${id}/`));
         const cookie = auth.headers.get('set-cookie').split(';')[0];
+        const metrics = await websocket(base.replace(/^http/, 'ws') + `/winmng/${id}/wsp/ws/metrics`, cookie, relayCA);
+        sockets.push(metrics);
+        assert.equal(typeof await metrics.jsonMessage(), 'object', 'metrics JSON survives relay unchanged');
+        metrics.close();
         for (const route of ['/monitor', '/settings', '/shell']) {
             const page = await fetch(prefix + route, { headers: { cookie } });
             assert.equal(page.status, 200, route);
