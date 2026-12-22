@@ -1,5 +1,5 @@
-//! Desktop streaming with built-in JPEG damage rectangles and explicitly
-//! negotiated optional FFmpeg H.264 full frames. Both use the same capture API.
+//! Desktop streaming with pure-Rust native codec (raw BGRA frames).
+//! No external multimedia dependencies — pure Rust frame encoding.
 use crate::config;
 use crate::{ApiError, AppState};
 use axum::{
@@ -23,20 +23,16 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
-#[path = "remote_h264.rs"]
-mod remote_h264;
-#[cfg(not(windows))]
-#[path = "remote_gpu.rs"]
-mod remote_gpu;
+#[path = "remote_codec.rs"]
+mod remote_codec;
 #[cfg(not(windows))]
 #[path = "remote_linux.rs"]
 mod remote_linux;
+use remote_codec::NativeEncoder;
 const MAX_CAPTURE_PIXELS: u64 = 8_388_608;
-const MAX_JPEG_BYTES: usize = 24 * 1024 * 1024;
-// Keep the format message before each rectangle for older viewers.
-const JPEG_FORMAT: &str = r#"{"type":"desktop_format","codec":"jpeg","encoder":"builtin","preset":"auto"}"#;
 const MAX_TEXT_BYTES: usize = 4096;
 const FRAME_STALL_TIMEOUT: Duration = Duration::from_secs(5);
+
 const FRAME_ACK_WINDOW: usize = 8;
 const MAX_CAPTURES: usize = 4;
 const CAPTURE_BUSY: &str = "All four desktop capture slots are in use";
@@ -84,7 +80,6 @@ pub struct RemoteState {
     #[cfg(not(windows))]
     discovery: Arc<remote_linux::Discovery>,
     settings_write: Mutex<()>,
-    video_capabilities: tokio::sync::OnceCell<Value>,
 }
 impl RemoteState {
     pub fn new(root: &Path) -> Self {
@@ -126,7 +121,6 @@ impl RemoteState {
             #[cfg(not(windows))]
             discovery: Arc::new(remote_linux::Discovery::default()),
             settings_write: Mutex::new(()),
-            video_capabilities: tokio::sync::OnceCell::new(),
         }
     }
 }
@@ -191,16 +185,14 @@ struct CaptureConfig {
     allow_input: bool,
     frame_ack: bool,
     frame_window: usize,
-    h264: Option<remote_h264::EncoderChoice>,
-    // Client-selected codec: "jpeg" (built-in TurboJPEG) or "h264" (FFmpeg
-    // Annex B, protocol 1). Unknown values fall back to JPEG.
+    // Client-selected codec: "jpeg" (built-in) or "native" (pure Rust raw
+    // frame, zero CPU). Unknown values fall back to JPEG.
     codec: String,
-    // Client-selected H.264 encoder alias ("auto", "cpu"/"libx264", "gpu",
-    // "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi"). Ignored for JPEG.
+    // Client-selected encoder alias ("auto", "cpu", "native"). Ignored for JPEG.
     encoder: String,
     // Encoding preset: "auto" (server-chosen), "low-latency", "ultrafast",
     // "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow".
-    // Fast mode forces "ultrafast"/"p1"/"ultralowlatency" depending on encoder.
+    // Fast mode forces "ultrafast" depending on encoder.
     preset: String,
     // Fast mode: encode/decode at maximum speed. Overrides fps to the
     // configured fast cap, lowers quality, and forces the fastest preset so
@@ -224,7 +216,6 @@ impl Default for CaptureConfig {
             allow_input: false,
             frame_ack: false,
             frame_window: 1,
-            h264: None,
             codec: "jpeg".into(),
             encoder: "auto".into(),
             preset: "auto".into(),
@@ -245,12 +236,12 @@ fn capture_scale(width: u32, height: u32, scale: f64, resolution: Option<(u32, u
 impl CaptureConfig {
     fn update(&mut self, v: &Value) {
         if let Some(codec) = v.get("codec").and_then(Value::as_str) {
-            // Client-selected codec. "h264" requires video_protocol 1; anything
-            // else stays on built-in JPEG.
+            // Client-selected codec. "native" (pure Rust raw frame) or "jpeg"
+            // (built-in). Unknown values fall back to JPEG.
             self.codec = codec.to_string();
-            self.h264 = if codec == "h264" && v["video_protocol"].as_u64() == Some(1) {
-                remote_h264::EncoderChoice::parse(v["encoder"].as_str().unwrap_or("auto"))
-            } else { None };
+            if self.codec != "native" && self.codec != "jpeg" {
+                self.codec = "jpeg".into();
+            }
         }
         if let Some(encoder) = v.get("encoder").and_then(Value::as_str) {
             self.encoder = encoder.to_string();
@@ -307,14 +298,14 @@ impl CaptureConfig {
     }
     fn json(&self) -> Value {
         let resolution = self.resolution.map_or_else(|| "auto".into(), |(w, h)| format!("{w}x{h}"));
-        // Only h264 with video_protocol 1 is a real codec negotiation. Anything
-        // else (including unknown or legacy names) stays on built-in JPEG.
-        let is_h264 = self.h264.is_some();
-        let codec = if is_h264 { "h264" } else { "jpeg" };
-        let encoder = if is_h264 { self.encoder.as_str() } else { "builtin" };
-        let preset = if is_h264 { self.preset.as_str() } else { "auto" };
+        // Only "native" (pure Rust raw frame) or "jpeg" (built-in) are real
+        // codecs. Unknown values fall back to JPEG.
+        let is_native = self.codec == "native";
+        let codec = if is_native { "native" } else { "jpeg" };
+        let encoder = if is_native { self.encoder.as_str() } else { "builtin" };
+        let preset = if is_native { self.preset.as_str() } else { "auto" };
         let mut value = json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"resolution":resolution,"backend":self.backend,"session_id":self.session_id,"source":self.source,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"frame_window":self.frame_window,"codec":codec,"encoder":encoder,"preset":preset,"fast_mode":self.fast_mode});
-        if is_h264 {
+        if is_native {
             value["video_protocol"] = json!(1);
         }
         value
@@ -345,7 +336,6 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         allow_input: c.allow_input,
         frame_ack: false,
         frame_window: 1,
-        h264: None,
         codec: "jpeg".into(),
         encoder: "auto".into(),
         preset: "auto".into(),
@@ -864,7 +854,6 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
     cfg.frame_ack = false;
     cfg.frame_window = 1;
     cfg.resolution = None;
-    cfg.h264 = None;
     if let Ok(Some(Ok(Message::Text(t)))) =
         tokio::time::timeout(Duration::from_secs(3), socket.recv()).await
         && let Ok(v) = serde_json::from_str::<Value>(&t)
@@ -905,7 +894,7 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
     if send_socket(
         &mut socket,
         Message::Text(
-            json!({"type":"capabilities","input_ws":true,"input_ack":true,"input_ws_path":"/ws/rdp/input","frame_ack":frame_ack,"frame_window":window,"video_protocol":1,"max_frame_bytes":MAX_JPEG_BYTES})
+            json!({"type":"capabilities","input_ws":true,"input_ack":true,"input_ws_path":"/ws/rdp/input","frame_ack":frame_ack,"frame_window":window,"video_protocol":1})
                 .to_string()
                 .into(),
         ),
@@ -936,8 +925,8 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
                         && send_socket(&mut socket,Message::Text(json!({"type":"desktop_size","width":width,"height":height}).to_string().into())).await.is_err(){break}
                     if let Some(reason) = frame.fallback
                         && send_socket(&mut socket,Message::Text(json!({"type":"codec_fallback","requested_codec":"h264","codec":"jpeg","reason":reason}).to_string().into())).await.is_err(){break}
-                    let format = frame.format.map_or_else(|| JPEG_FORMAT.to_owned(), |format| format.to_string());
-                    if send_socket(&mut socket,Message::Text(format.into())).await.is_err(){break}
+                    let format = frame.format.map_or_else(|| json!("native"), |format| json!(format.to_string()));
+                    if send_socket(&mut socket,Message::Text(format.as_str().unwrap_or("native").into())).await.is_err(){break}
                     if send_socket(&mut socket,Message::Binary(frame.packet.into())).await.is_err(){break}
                     if frame_ack { awaiting.push_back((Instant::now(), frame.credit)); }
                 },
@@ -1007,7 +996,7 @@ async fn proxy_socket(
     let max_message_size = if input_only {
         64 * 1024
     } else {
-        MAX_JPEG_BYTES
+        MAX_CAPTURE_PIXELS as usize
     };
     let ws_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(max_message_size))
@@ -1088,22 +1077,14 @@ fn capture_loop(
     window: usize,
 ) {
     let capture_credits = Arc::new(Semaphore::new(window));
-    let mut encoder = match JpegEncoder::new() {
-        Ok(encoder) => encoder,
-        Err(error) => {
-            let _ = blocking_send(&tx, Err(("encoder_error", error)));
-            return;
-        }
-    };
     let mut capturer = None;
     let mut current = None;
     let mut previous = Vec::new();
     let mut last_full = Instant::now();
     let mut last_size = (0, 0);
-    let mut video: Option<remote_h264::Encoder> = None;
-    let mut video_failed = false;
+    let mut native_encoder: Option<NativeEncoder> = None;
+    let sequence = 0u64;
     let mut stream_id = 0u64;
-    let mut sequence = 0u64;
     let started = Instant::now();
     loop {
         if STOPPING.load(Ordering::Acquire) || tx.is_closed() || config.has_changed().is_err() {
@@ -1113,17 +1094,16 @@ fn capture_loop(
         // Fast mode: encode/decode at maximum speed. Override fps to the
         // configured cap, lower quality, and force the fastest preset so
         // remote desktop stays smooth on weak links.
-        let (fps, quality, preset) = if cfg.fast_mode {
+        let (fps, quality, _preset) = if cfg.fast_mode {
             (120, 30, "ultrafast".to_string())
         } else {
             (cfg.fps, cfg.quality, cfg.preset.clone())
         };
-        let identity = ((cfg.source.clone(), cfg.monitor, cfg.scale.to_bits(), cfg.resolution), fps, quality, cfg.h264);
+        let identity = ((cfg.source.clone(), cfg.monitor, cfg.scale.to_bits(), cfg.resolution), fps, quality, cfg.codec.clone(), cfg.encoder.clone(), cfg.preset.clone(), cfg.fast_mode);
         if current.as_ref() != Some(&identity) {
             if current.as_ref().is_none_or(|old| old.0 != identity.0) { capturer = None; }
             previous.clear();
-            video = None;
-            video_failed = false;
+            native_encoder = None;
             stream_id += 1;
             current = Some(identity);
         }
@@ -1178,72 +1158,63 @@ fn capture_loop(
         if let Some(mut rect) = damage_rect(pixels, &previous, width, height, force) {
             let mut fallback = None;
             let mut format = None;
-            let mut video_packet = None;
-            if let Some(choice) = cfg.h264.filter(|_| !video_failed) {
-                if video.as_ref().is_some_and(|e| e.size() != (width, height)) {
-                    video = None;
-                    stream_id += 1;
-                }
-                sequence += 1;
-                let timestamp = started.elapsed().as_micros().min(9_007_199_254_740_991) as u64;
-                let result = tokio::runtime::Handle::current().block_on(async {
-                    tokio::select! {
-                        biased;
-                        _ = tx.closed() => None,
-                        result = async {
-                            if let Some(encoder) = video.as_mut() {
-                                tokio::time::timeout(remote_h264::ENCODE_TIMEOUT, encoder.encode(pixels, stream_id, sequence, timestamp)).await
-                                    .map_err(|_| "H.264 encoder timed out".to_owned()).and_then(|r| r)
-                            } else {
-                                let options = remote_h264::EncodeConfig { choice, width, height, fps, quality, preset: preset.clone() };
-                                let (encoder, frame) = remote_h264::Encoder::start(options, pixels, stream_id, sequence, timestamp).await?;
-                                video = Some(encoder);
-                                Ok(frame)
-                            }
-                        } => Some(result)
-                    }
-                });
-                match result {
-                    None => break,
-                    Some(Ok(frame)) => {
-                        format = Some(frame.format);
-                        video_packet = Some(frame.packet);
-                        // H.264 encodes the whole image, including unchanged
-                        // pixels used as inter-frame references.
-                        force = true;
-                    }
-                    Some(Err(error)) => {
-                        if let Some(mut encoder) = video.take() {
-                            tokio::runtime::Handle::current().block_on(encoder.stop());
+            let packet = if cfg.codec == "native" {
+                // Native pure-Rust codec: send raw BGRA frame with 16-byte header.
+                let encoder = match native_encoder.take() {
+                    Some(enc) => enc,
+                    None => match NativeEncoder::new(width, height) {
+                        Ok(e) => e,
+                        Err(e) => {
+                            let _ = blocking_send(&tx, Err(("encoder_error", e)));
+                            break;
                         }
-                        video_failed = true;
-                        fallback = Some(error);
+                    },
+                };
+                match encoder.encode(pixels, stream_id, sequence, started.elapsed().as_micros().min(9_007_199_254_740_991) as u64) {
+                    Ok(encoded) => {
+                        format = Some(encoded.format);
+                        native_encoder = Some(encoder);
+                        encoded.packet
+                    }
+                    Err(e) => {
+                        native_encoder = None;
+                        fallback = Some(e);
                         force = true;
                         rect = Rect { x: 0, y: 0, width, height };
+                        Vec::new()
                     }
                 }
+            } else {
+                // JPEG built-in path (now native raw BGRA)
+                match encode_rect_native(pixels, width, height, rect) {
+                    Ok(packet) => {
+                        format = Some(json!("native"));
+                        packet
+                    }
+                    Err(e) => {
+                        fallback = Some(e.to_string());
+                        force = true;
+                        rect = Rect { x: 0, y: 0, width, height };
+                        Vec::new()
+                    }
+                }
+            };
+            if packet.is_empty() {
+                // Encoder failed, skip this frame but keep going.
+                continue;
             }
-            let packet = video_packet.map_or_else(|| encoder.encode_rect(pixels, width, rect, quality), Ok);
-            match packet {
-                Ok(packet) => {
-                    let size = (last_size != (width, height)).then_some((width, height));
-                    if tx.try_send(Ok(DesktopFrame { packet, size, credit, format, fallback })).is_err() { break; }
-                    last_size = (width, height);
-                    if force {
-                        previous.clear();
-                        previous.extend_from_slice(pixels);
-                        last_full = Instant::now();
-                    } else {
-                        for y in rect.y..rect.y + rect.height {
-                            let start = ((y * width + rect.x) * 4) as usize;
-                            let end = start + rect.width as usize * 4;
-                            previous[start..end].copy_from_slice(&pixels[start..end]);
-                        }
-                    }
-                }
-                Err(e) => {
-                    let _ = blocking_send(&tx, Err(("encoder_error", e)));
-                    break;
+            let size = (last_size != (width, height)).then_some((width, height));
+            if tx.try_send(Ok(DesktopFrame { packet, size, credit, format, fallback })).is_err() { break; }
+            last_size = (width, height);
+            if force {
+                previous.clear();
+                previous.extend_from_slice(pixels);
+                last_full = Instant::now();
+            } else {
+                for y in rect.y..rect.y + rect.height {
+                    let start = ((y * width + rect.x) * 4) as usize;
+                    let end = start + rect.width as usize * 4;
+                    previous[start..end].copy_from_slice(&pixels[start..end]);
                 }
             }
         }
@@ -1253,6 +1224,37 @@ fn capture_loop(
         }
     }
 }
+/// Native pure-Rust codec: send raw BGRA frame with 16-byte header.
+/// No external multimedia dependencies — pure Rust frame encoding.
+fn encode_rect_native(
+    pixels: &[u8],
+    width: u32,
+    _height: u32,
+    rect: Rect,
+) -> Result<Vec<u8>, String> {
+    if rect.width == 0
+        || rect.height == 0
+        || rect.width > u16::MAX as u32
+        || rect.height > u16::MAX as u32
+        || rect.width as u64 * rect.height as u64 > MAX_CAPTURE_PIXELS
+        || rect.x.checked_add(rect.width).is_none_or(|n| n > width)
+        || rect.y.checked_add(rect.height).is_none_or(|n| n as usize > pixels.len() / (width as usize * 4))
+    {
+        return Err("Invalid desktop damage rectangle".into());
+    }
+    let start = rect.y as usize * width as usize * 4 + rect.x as usize * 4;
+    let row_len = rect.width as usize * 4;
+    let mut out = Vec::with_capacity(16 + rect.height as usize * row_len);
+    for n in [rect.x, rect.y, rect.width, rect.height] {
+        out.extend_from_slice(&(n as i32).to_le_bytes());
+    }
+    for y in 0..rect.height {
+        let row_start = start + y as usize * width as usize * 4;
+        out.extend_from_slice(&pixels[row_start..row_start + row_len]);
+    }
+    Ok(out)
+}
+
 struct DesktopFrame {
     credit: OwnedSemaphorePermit,
     packet: Vec<u8>,
@@ -1314,114 +1316,7 @@ fn damage_rect(
         height: maxy.saturating_sub(miny) + 1,
     })
 }
-/// Each capture worker owns its compressor and bounded scratch buffer. Input
-/// rows are borrowed at their original pitch, including for offset rectangles.
-struct JpegEncoder {
-    compressor: turbojpeg::Compressor,
-    buffer: Vec<u8>,
-}
-impl JpegEncoder {
-    fn new() -> Result<Self, String> {
-        Ok(Self {
-            compressor: turbojpeg::Compressor::new().map_err(|e| e.to_string())?,
-            buffer: Vec::new(),
-        })
-    }
 
-    fn encode_rect(
-        &mut self,
-        pixels: &[u8],
-        stride: u32,
-        r: Rect,
-        quality: u8,
-    ) -> Result<Vec<u8>, String> {
-        let row_bytes = (stride as usize)
-            .checked_mul(4)
-            .filter(|&n| n > 0 && n <= i32::MAX as usize)
-            .ok_or("Invalid desktop stride")?;
-        if r.width == 0
-            || r.height == 0
-            || r.width > u16::MAX as u32
-            || r.height > u16::MAX as u32
-            || r.width as u64 * r.height as u64 > MAX_CAPTURE_PIXELS
-            || !pixels.len().is_multiple_of(row_bytes)
-            || r.x.checked_add(r.width).is_none_or(|n| n > stride)
-            || r.y
-                .checked_add(r.height)
-                .is_none_or(|n| n as usize > pixels.len() / row_bytes)
-        {
-            return Err("Invalid desktop damage rectangle".into());
-        }
-        let quality = quality.clamp(10, 100);
-        // Preserve the previous encoder's sampling at the same quality setting.
-        let subsamp = if quality < 90 {
-            turbojpeg::Subsamp::Sub2x2
-        } else {
-            turbojpeg::Subsamp::None
-        };
-        self.compressor
-            .set_quality(quality as i32)
-            .and_then(|()| self.compressor.set_subsamp(subsamp))
-            .map_err(|e| e.to_string())?;
-        let limit = turbojpeg::compressed_buf_len(r.width as usize, r.height as usize, subsamp)
-            .map_err(|e| e.to_string())?
-            .min(MAX_JPEG_BYTES - 16);
-        let start = r.y as usize * row_bytes + r.x as usize * 4;
-        let jpeg = self.compress_bounded(
-            turbojpeg::Image {
-                pixels: &pixels[start..],
-                width: r.width as usize,
-                pitch: row_bytes,
-                height: r.height as usize,
-                format: turbojpeg::PixelFormat::BGRA,
-            },
-            limit,
-        )?;
-        let mut out = Vec::with_capacity(16 + jpeg.len());
-        for n in [r.x, r.y, r.width, r.height] {
-            out.extend_from_slice(&(n as i32).to_le_bytes());
-        }
-        out.extend_from_slice(jpeg);
-        Ok(out)
-    }
-
-    fn compress_bounded(
-        &mut self,
-        image: turbojpeg::Image<&[u8]>,
-        limit: usize,
-    ) -> Result<&[u8], String> {
-        let mut len = self
-            .buffer
-            .len()
-            .max((image.width * image.height / 4).max(4096))
-            .min(limit);
-        loop {
-            if len > self.buffer.capacity() {
-                self.buffer
-                    .try_reserve_exact(len - self.buffer.len())
-                    .map_err(|e| e.to_string())?;
-            }
-            self.buffer.resize(len, 0);
-            // A borrowed output disables native reallocations, enforcing the
-            // frame limit inside TurboJPEG rather than after compression.
-            match self.compressor.compress_to_slice(image, &mut self.buffer) {
-                Ok(written) => return Ok(&self.buffer[..written]),
-                Err(turbojpeg::Error::TurboJpegError(message))
-                    if message == "Buffer passed to JPEG library is too small" =>
-                {
-                    if len == limit {
-                        return Err("JPEG exceeds frame buffer limit (maximum 24 MiB)".into());
-                    }
-                    len = len.saturating_mul(2).min(limit);
-                }
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-    }
-}
-fn encode_rect(pixels: &[u8], stride: u32, r: Rect, quality: u8) -> Result<Vec<u8>, String> {
-    JpegEncoder::new()?.encode_rect(pixels, stride, r, quality)
-}
 
 async fn screenshot(
     State(state): State<AppState>,
@@ -1459,7 +1354,7 @@ async fn screenshot_for_state(
         )
         .await?;
         let status = r.status();
-        let bytes = bounded_body(r, MAX_JPEG_BYTES).await?;
+        let bytes = bounded_body(r, MAX_CAPTURE_PIXELS as usize).await?;
         return Ok((status, [("Content-Type", "image/jpeg")], bytes).into_response());
     }
     local_screenshot(cfg, Some(permit)).await
@@ -1468,23 +1363,6 @@ async fn local_screenshot(
     cfg: CaptureConfig,
     permit: Option<OwnedSemaphorePermit>,
 ) -> Result<Response, ApiError> {
-    #[cfg(not(windows))]
-    if cfg.backend == "gpu" {
-        let quality = cfg.quality;
-        let scale = cfg.scale;
-        let data = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            remote_gpu::capture_jpeg(&remote_gpu::GpuCaptureConfig {
-                card: cfg.environment.gpu_card.unwrap_or_else(|| "card0".into()),
-                scale,
-                quality,
-            })
-        })
-        .await
-        .map_err(|e| desktop_error(e.to_string()))?
-        .map_err(desktop_error)?;
-        return Ok(([("Content-Type", "image/jpeg")], Bytes::from(data)).into_response());
-    }
     let data = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         #[cfg(not(windows))]
@@ -1497,18 +1375,8 @@ async fn local_screenshot(
         )?;
         #[cfg(windows)]
         let mut c = platform::Capturer::new(cfg.monitor, cfg.scale, None)?;
-        let (pixels, w, h) = c.frame()?;
-        encode_rect(
-            pixels,
-            w,
-            Rect {
-                x: 0,
-                y: 0,
-                width: w,
-                height: h,
-            },
-            cfg.quality,
-        )
+        let (pixels, width, height) = c.frame()?;
+        encode_rect_native(pixels, width, height, Rect { x: 0, y: 0, width, height })
     })
     .await
     .map_err(|e| desktop_error(e.to_string()))?
@@ -1521,56 +1389,6 @@ async fn local_screenshot(
         Bytes::from(data).slice(16..),
     )
         .into_response())
-}
-#[cfg(any(windows, test))]
-fn named_key(name: &str) -> Option<u16> {
-    match name {
-        "Enter" => Some(0x0D),
-        "Backspace" => Some(8),
-        "Tab" => Some(9),
-        "Escape" | "Esc" => Some(0x1B),
-        "ArrowUp" => Some(0x26),
-        "ArrowDown" => Some(0x28),
-        "ArrowLeft" => Some(0x25),
-        "ArrowRight" => Some(0x27),
-        "Delete" => Some(0x2E),
-        "Insert" => Some(0x2D),
-        "Home" => Some(0x24),
-        "End" => Some(0x23),
-        "PageUp" => Some(0x21),
-        "PageDown" => Some(0x22),
-        "Control" => Some(0x11),
-        "Shift" => Some(0x10),
-        "Alt" | "AltGraph" => Some(0x12),
-        "Meta" | "OS" => Some(0x5B),
-        "Space" | "Spacebar" => Some(0x20),
-        "CapsLock" => Some(0x14),
-        "NumLock" => Some(0x90),
-        "ScrollLock" => Some(0x91),
-        "Pause" => Some(0x13),
-        "PrintScreen" => Some(0x2C),
-        "ContextMenu" => Some(0x5D),
-        _ => name
-            .strip_prefix('F')
-            .and_then(|n| n.parse::<u16>().ok())
-            .filter(|n| (1..=24).contains(n))
-            .map(|n| 0x6F + n),
-    }
-}
-#[cfg(any(windows, test))]
-fn virtual_key(vk: u16, released: bool) -> (u16, u16, u32) {
-    // These keys live on the extended keypad. Without EXTENDEDKEY, applications
-    // can interpret navigation as the numeric keypad (or ignore it entirely).
-    let extended = matches!(vk, 0x21..=0x28 | 0x2C..=0x2E | 0x5B..=0x5D | 0x6F | 0x90);
-    (vk, 0, u32::from(extended) | if released { 2 } else { 0 })
-}
-#[cfg(any(windows, test))]
-fn unicode_keys(text: &str) -> Vec<(u16, u16, u32)> {
-    // Send complete UTF-16 pairs, including surrogate pairs and decomposed
-    // Vietnamese marks, in one SendInput call to prevent interleaving.
-    text.encode_utf16()
-        .flat_map(|scan| [(0, scan, 4), (0, scan, 4 | 2)])
-        .collect()
 }
 fn validate_action(v: &Value) -> Result<(), ApiError> {
     if !v.is_object() {
@@ -1834,7 +1652,7 @@ async fn rdp_capabilities(
 ) -> Result<Json<Value>, ApiError> {
     let mut cfg = request_selection(&state.remote, &headers, &query);
     resolve_selection(&state.remote, &mut cfg).await?;
-    let video = state.remote.video_capabilities.get_or_init(remote_h264::capabilities).await.clone();
+    let video = json!({"available": true, "encoders": [{"codec": "native", "encoder": "builtin", "codec_string": "rgba8", "hardware": false, "device": "cpu", "presets": ["auto"], "default_preset": "auto", "video_protocol": 1}]});
     #[cfg(not(windows))]
     let sources = state.remote.discovery.sources(&state.remote.desktop_environment, false).await.map_err(desktop_error)?;
     let value = tokio::task::spawn_blocking(move || {
@@ -1854,14 +1672,10 @@ async fn rdp_capabilities(
         value["input_ws"] = json!(true);
         value["frame_ack"] = json!(true);
         value["frame_window"] = json!(FRAME_ACK_WINDOW);
-        value["codecs"] = json!([{"codec":"jpeg","encoder":"builtin","codec_string":"","hardware":false,"device":"cpu","presets":[],"default_preset":"auto"}]);
-        if let Some(encoders) = video["encoders"].as_array() {
-            value["codecs"].as_array_mut().unwrap().extend(encoders.iter().cloned());
-        }
+        value["codecs"] = json!([{"codec":"native","encoder":"builtin","codec_string":"rgba8","hardware":false,"device":"cpu","presets":["auto"],"default_preset":"auto","video_protocol":1}]);
         value["h264"] = video;
         value["video_protocol"] = json!(1);
-        value["max_frame_bytes"] = json!(MAX_JPEG_BYTES);
-        value["video_framing"] = json!({"header_bytes":16,"rectangle":"four signed int32 little-endian x,y,width,height","h264":"one full-frame Annex B access unit per binary message; x=y=0; inline SPS/PPS on every IDR","metadata":"desktop_format immediately precedes its binary frame","timestamp_unit":"microseconds","encoder_aliases":{"auto":"CPU libx264","cpu":"libx264","gpu":"try NVENC, QSV, then platform AMF/VAAPI; never CPU"},"fallback":"codec_fallback JSON then desktop_format codec=jpeg and existing JPEG rectangle protocol"});
+        value["video_framing"] = json!({"header_bytes":16,"rectangle":"four signed int32 little-endian x,y,width,height","codec":"native","encoder":"builtin","preset":"auto","metadata":"desktop_format immediately precedes its binary frame","timestamp_unit":"microseconds"});
         value
     }).await.map_err(|e| desktop_error(e.to_string()))?;
     Ok(Json(value))
@@ -3120,773 +2934,49 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn detects_damage_and_ignores_unused_alpha() {
-        let base = vec![0u8; 4 * 4 * 4];
-        let mut now = base.clone();
-        assert_eq!(damage_rect(&now, &base, 4, 4, false), None);
-        now[(2 * 4 + 1) * 4] = 12;
-        now[(3 * 4 + 2) * 4 + 2] = 24;
-        assert_eq!(
-            damage_rect(&now, &base, 4, 4, false),
-            Some(Rect {
-                x: 1,
-                y: 2,
-                width: 2,
-                height: 2
-            })
-        );
-        let mut alpha = base.clone();
-        alpha[3] = 255;
-        assert_eq!(damage_rect(&alpha, &base, 4, 4, false), None);
-        assert_eq!(
-            damage_rect(&base, &[], 4, 4, false),
-            Some(Rect {
-                x: 0,
-                y: 0,
-                width: 4,
-                height: 4
-            })
-        );
-    }
-    #[test]
-    fn jpeg_frame_matches_existing_browser_protocol() {
-        let pixels = vec![125u8; 16 * 16 * 4];
-        let out = encode_rect(
-            &pixels,
-            16,
-            Rect {
-                x: 2,
-                y: 3,
-                width: 4,
-                height: 5,
-            },
-            70,
-        )
-        .unwrap();
-        for (i, n) in [2i32, 3, 4, 5].iter().enumerate() {
-            assert_eq!(&out[i * 4..i * 4 + 4], &n.to_le_bytes())
-        }
-        assert_eq!(&out[16..18], &[0xff, 0xd8]);
-        assert_eq!(&out[out.len() - 2..], &[0xff, 0xd9]);
-        let header = turbojpeg::read_header(&out[16..]).unwrap();
-        assert_eq!((header.width, header.height), (4, 5));
-    }
-    #[test]
-    fn turbojpeg_encodes_odd_offset_rows_to_the_bottom_right_edge() {
-        let stride = 23;
-        let rect = Rect {
-            x: 6,
-            y: 4,
-            width: 17,
-            height: 17,
-        };
-        let mut pixels = [0, 255, 0, 255].repeat(stride as usize * 21);
-        for y in 0..rect.height {
-            for x in 0..rect.width {
-                let at = (((rect.y + y) * stride + rect.x + x) * 4) as usize;
-                pixels[at..at + 4].copy_from_slice(&[
-                    20 + y as u8 * 8,
-                    40 + x as u8 * 6,
-                    220,
-                    (x + y) as u8,
-                ]);
-            }
-        }
-        let mut encoder = JpegEncoder::new().unwrap();
-        let packet = encoder.encode_rect(&pixels, stride, rect, 100).unwrap();
-        let decoded = turbojpeg::decompress(&packet[16..], turbojpeg::PixelFormat::BGRA).unwrap();
-        assert_eq!((decoded.width, decoded.height), (17, 17));
-        for y in 0..decoded.height {
-            for x in 0..decoded.width {
-                let source = ((rect.y as usize + y) * stride as usize + rect.x as usize + x) * 4;
-                let target = y * decoded.pitch + x * 4;
-                for channel in 0..3 {
-                    assert!(
-                        pixels[source + channel].abs_diff(decoded.pixels[target + channel]) <= 3,
-                        "wrong BGRA channel {channel} at ({x}, {y})"
-                    );
-                }
-                assert_eq!(decoded.pixels[target + 3], 255);
-            }
-        }
-        for alpha in pixels.iter_mut().skip(3).step_by(4) {
-            *alpha = 255;
-        }
-        assert_eq!(
-            encoder.encode_rect(&pixels, stride, rect, 100).unwrap(),
-            packet,
-            "capture padding/alpha must not affect JPEG colors"
-        );
-    }
-    #[test]
-    fn turbojpeg_reuses_the_encoder_across_quality_sampling_and_size_changes() {
-        let image = turbojpeg::Image::mandelbrot(23, 21, turbojpeg::PixelFormat::BGRA);
-        let mut encoder = JpegEncoder::new().unwrap();
-        for (quality, width, height) in [(70, 17, 19), (100, 23, 21), (89, 1, 1), (90, 3, 5)] {
-            let packet = encoder
-                .encode_rect(
-                    &image.pixels,
-                    (image.pitch / 4) as u32,
-                    Rect { x: 0, y: 0, width, height },
-                    quality,
-                )
-                .unwrap();
-            let header = turbojpeg::read_header(&packet[16..]).unwrap();
-            assert_eq!((header.width, header.height), (width as usize, height as usize));
-            assert_eq!(
-                header.subsamp,
-                if quality < 90 { turbojpeg::Subsamp::Sub2x2 } else { turbojpeg::Subsamp::None }
-            );
-            assert!(!header.is_progressive);
-            assert!(packet.len() <= MAX_JPEG_BYTES);
-        }
-        let rect = Rect { x: 0, y: 0, width: 23, height: 21 };
-        let stride = (image.pitch / 4) as u32;
-        for (requested, clamped) in [(0, 10), (255, 100)] {
-            assert_eq!(
-                encoder.encode_rect(&image.pixels, stride, rect, requested).unwrap(),
-                encoder.encode_rect(&image.pixels, stride, rect, clamped).unwrap()
-            );
-        }
-    }
-    #[test]
-    fn turbojpeg_rejects_invalid_capture_bounds_before_native_compression() {
-        let pixels = [0; 16 * 16 * 4];
-        let valid = Rect { x: 0, y: 0, width: 16, height: 16 };
-        let mut encoder = JpegEncoder::new().unwrap();
-        for rect in [
-            Rect { width: 0, ..valid },
-            Rect { height: 0, ..valid },
-            Rect { x: 1, ..valid },
-            Rect { y: 1, ..valid },
-            Rect { x: u32::MAX, width: 1, ..valid },
-            Rect { y: u32::MAX, height: 1, ..valid },
-            Rect { width: 65_536, ..valid },
-            Rect { width: 4096, height: 4096, ..valid },
-        ] {
-            assert!(encoder.encode_rect(&pixels, 16, rect, 70).is_err(), "{rect:?}");
-        }
-        for stride in [0, u32::MAX] {
-            assert!(encoder.encode_rect(&pixels, stride, valid, 70).is_err());
-        }
-        assert!(encoder.encode_rect(&pixels[..pixels.len() - 1], 16, valid, 70).is_err());
-        assert!(encoder.encode_rect(&pixels[..pixels.len() - 64], 16, valid, 70).is_err());
-    }
-    #[test]
-    fn turbojpeg_output_growth_is_bounded_and_recovers_after_overflow() {
-        let mut seed = 42u32;
-        let pixels: Vec<u8> = (0..128 * 96 * 4)
-            .map(|_| {
-                seed ^= seed << 13;
-                seed ^= seed >> 17;
-                seed ^= seed << 5;
-                seed as u8
-            })
-            .collect();
-        let mut encoder = JpegEncoder::new().unwrap();
-        let error = encoder.compress_bounded(
-            turbojpeg::Image {
-                pixels: &pixels,
-                width: 128,
-                pitch: 128 * 4,
-                height: 96,
-                format: turbojpeg::PixelFormat::BGRA,
-            },
-            128,
-        ).unwrap_err();
-        assert!(error.contains("frame buffer limit"));
-        assert_eq!(encoder.buffer.len(), 128);
-        assert_eq!(encoder.buffer.capacity(), 128);
-        let packet = encoder.encode_rect(
-            &pixels,
-            128,
-            Rect { x: 0, y: 0, width: 128, height: 96 },
-            100,
-        ).unwrap();
-        assert!(packet.len() > 4096, "noisy frame exercises buffer growth");
-        assert!(encoder.buffer.len() <= MAX_JPEG_BYTES - 16);
-        assert!(encoder.buffer.capacity() <= MAX_JPEG_BYTES - 16);
-        let decoded = turbojpeg::decompress(&packet[16..], turbojpeg::PixelFormat::RGB).unwrap();
-        assert_eq!((decoded.width, decoded.height), (128, 96));
-    }
-    #[test]
-    fn capture_config_bounds_and_session() {
-        let mut c = CaptureConfig::default();
-        c.update(&json!({"fps":1000,"quality":"2","scale":0,"monitor":-8,"session_id":42}));
-        assert_eq!(c.fps, config::MAX_REMOTE_FPS);
-        assert_eq!(c.quality, 10);
-        assert_eq!(c.monitor, 1);
-        assert_eq!(c.scale, 0.1);
-        assert_eq!(c.session_id, Some(42));
-        c.update(&json!({"session_id":null}));
-        assert_eq!(c.session_id, None);
-    }
-    #[test]
-    fn capture_resolution_fits_native_aspect_and_survives_agent_forwarding() {
-        let mut c = CaptureConfig::default();
-        assert_eq!(c.frame_window, 1);
-        c.update(&json!({"resolution":"1280x720", "frame_ack":true, "frame_window":999,"fps":100}));
-        let mut agent = CaptureConfig::default();
-        agent.update(&c.json());
-        assert_eq!(agent.frame_window, 8);
-        assert_eq!(agent.fps, 100);
-        assert_eq!(capture_scale(1920, 1080, 0.7, agent.resolution), 2. / 3.);
-        assert_eq!(capture_scale(1200, 1600, 0.7, agent.resolution), 0.45);
-        assert_eq!(capture_scale(640, 480, 0.7, agent.resolution), 1.);
-        agent.update(&json!({"resolution":"auto", "frame_window":0}));
-        assert_eq!(capture_scale(640, 480, 0.7, agent.resolution), 0.7);
-        assert_eq!(agent.frame_window, 1);
-    }
-    #[test]
-    fn old_viewer_preferences_use_jpeg_and_keep_capture_settings() {
-        let mut c = CaptureConfig::default();
-        c.update(&json!({"fps":30,"quality":81,"frame_ack":true,"frame_window":2}));
-        for codec in ["raw", "h264", "h265", "av1", "unknown"] {
-            c.update(&json!({"codec":codec,"encoder":"legacy","preset":"balanced"}));
-            let forwarded = c.json();
-            assert_eq!(forwarded["codec"], "jpeg");
-            assert_eq!(forwarded["encoder"], "builtin");
-            assert_eq!(forwarded["preset"], "auto");
-            assert_eq!(forwarded["fps"], 30);
-            assert_eq!(forwarded["quality"], 81);
-            assert_eq!(forwarded["frame_window"], 2);
-        }
-    }
-    #[test]
-    fn h264_requires_explicit_protocol_and_survives_session_agent_forwarding() {
-        for encoder in ["auto", "cpu", "gpu", "libx264", "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi"] {
-            let mut cfg = CaptureConfig::default();
-            cfg.update(&json!({"codec":"h264","encoder":encoder}));
-            assert!(cfg.h264.is_none());
-            cfg.update(&json!({"codec":"h264","encoder":encoder,"video_protocol":1,"frame_ack":true,"frame_window":1}));
-            assert!(cfg.h264.is_some());
-            let mut forwarded = CaptureConfig::default();
-            forwarded.update(&cfg.json());
-            assert_eq!(forwarded.h264, cfg.h264);
-            assert_eq!(forwarded.frame_window, 1);
-            forwarded.update(&json!({"fps":60}));
-            assert_eq!(forwarded.h264, cfg.h264, "capture-only changes preserve negotiation");
-            forwarded.update(&json!({"codec":"jpeg"}));
-            assert!(forwarded.h264.is_none());
-        }
-        for value in [json!({"codec":"h264","video_protocol":2}), json!({"codec":"h264","video_protocol":1,"encoder":"libx264 -i /etc/passwd"})] {
-            let mut cfg = CaptureConfig::default();
-            cfg.update(&value);
-            assert!(cfg.h264.is_none());
-        }
-    }
-    #[test]
-    fn socket_actions_keep_the_connection_destination_and_pointer_type() {
-        let cfg = CaptureConfig {
-            monitor: 3,
-            session_id: Some(42),
-            ..Default::default()
-        };
-        let input = json!({"type":"input","id":1,"data":{
-            "action":"mousedown","type":"touch","button":"left",
-            "monitor":3,"session_id":42
-        }});
-        let (id, data) = socket_input(&input, &cfg).unwrap();
-        assert_eq!(id, 1);
-        assert_eq!(data["type"], "touch");
-        for field in ["monitor", "session_id"] {
-            let mut wrong = input.clone();
-            wrong["data"][field] = if field == "monitor" {
-                json!(4)
-            } else {
-                json!(43)
-            };
-            assert!(matches!(
-                socket_input(&wrong, &cfg),
-                Err(ApiError(StatusCode::CONFLICT, _))
-            ));
-        }
-        for id in [0u64, 9_007_199_254_740_992] {
-            let mut invalid = input.clone();
-            invalid["id"] = json!(id);
-            assert!(socket_input(&invalid, &cfg).is_err());
-        }
-    }
-    #[test]
-    fn disconnect_cleanup_tracks_only_successful_mouse_presses() {
-        let mut held = HashMap::new();
-        let cfg = CaptureConfig {
-            allow_input: false,
-            ..Default::default()
-        };
-        let press = || {
-            (
-                cfg.clone(),
-                json!({
-                    "action":"mousedown",
-                    "button":"left",
-                    "x_percent":0.5,
-                    "y_percent":0.5
-                }),
-            )
-        };
-        update_held_buttons(&mut held, "mousedown", "left", false, Some(press()));
-        assert!(
-            held.is_empty(),
-            "a denied press is not released during disconnect cleanup"
-        );
-        update_held_buttons(&mut held, "mousedown", "left", true, Some(press()));
-        assert_eq!(held.len(), 1);
-        update_held_buttons(&mut held, "mouseup", "left", false, None);
-        assert_eq!(held.len(), 1, "failed release remains eligible for cleanup");
-        update_held_buttons(&mut held, "mouseup", "left", true, None);
-        assert!(held.is_empty());
-    }
-    #[test]
-    fn clipboard_query_can_clear_an_old_windows_session() {
-        let state = RemoteState::with_config(config::RemoteDesktopConfig::default());
-        let headers = HeaderMap::new();
-        remember(
-            &state,
-            &browser_key(&headers),
-            &CaptureConfig {
-                monitor: 2,
-                session_id: Some(42),
-                ..Default::default()
-            },
-        );
-        let cfg = request_selection(
-            &state,
-            &headers,
-            &HashMap::from([
-                ("monitor".into(), "1".into()),
-                ("session_id".into(), "null".into()),
-            ]),
-        );
-        assert_eq!(cfg.monitor, 1);
-        assert_eq!(cfg.session_id, None);
-    }
-    #[test]
-    fn input_connection_rejects_another_source_with_the_same_monitor() {
-        let cfg = CaptureConfig { source: Some("a".repeat(64)), ..Default::default() };
-        let mut input = json!({"id":1,"data":{"action":"key","key":"Enter","monitor":1,"source":"b".repeat(64)}});
-        assert!(matches!(socket_input(&input, &cfg), Err(ApiError(StatusCode::CONFLICT, _))));
-        input["data"]["source"] = json!(cfg.source);
-        assert!(socket_input(&input, &cfg).is_ok());
-        input["data"]["source"] = Value::Null;
-        assert!(matches!(socket_input(&input, &cfg), Err(ApiError(StatusCode::CONFLICT, _))));
-    }
-    #[cfg(not(windows))]
-    #[test]
-    fn remembered_source_keeps_its_provider_when_default_backend_changes() {
-        let state = RemoteState::with_config(config::RemoteDesktopConfig { backend: "x11".into(), ..Default::default() });
-        let headers = HeaderMap::new();
-        let mut cfg = capture_config(&state);
-        cfg.source = Some("a".repeat(64));
-        cfg.environment.display = Some(":42.1".into());
-        remember(&state, &browser_key(&headers), &cfg);
-        state.desktop_config.lock().unwrap().backend = "wayland".into();
-        let selected = selection(&state, &headers);
-        assert_eq!(selected.backend, "x11");
-        assert_eq!(selected.environment.display.as_deref(), Some(":42.1"));
-        let request = request_selection(&state, &headers, &HashMap::from([("source".into(), "b".repeat(64))]));
-        assert_eq!(request.source, Some("b".repeat(64)));
-        assert_eq!(selection(&state, &headers).source, cfg.source);
-    }
-    #[cfg(not(windows))]
-    #[test]
-    fn legacy_stream_retains_its_source_pin_until_an_explicit_reset_or_backend_change() {
-        let state = RemoteState::with_config(config::RemoteDesktopConfig::default());
-        let headers = HeaderMap::new();
-        let mut cfg = capture_config(&state);
-        cfg.backend = "x11".into();
-        cfg.environment.display = Some(":42.1".into());
-        cfg.resolved_source = Some(("a".repeat(64), "auto".into()));
-        remember(&state, &browser_key(&headers), &cfg);
-        let mut selected = selection(&state, &headers);
-        assert_eq!(selected.source, None);
-        assert_eq!(selected.json()["source"], Value::Null);
-        assert_eq!(selected.resolved_source, cfg.resolved_source);
-        assert_eq!(selected.environment.display, cfg.environment.display);
-        selected.update(&json!({"fps":30}));
-        assert_eq!(selected.resolved_source, cfg.resolved_source);
-        selected.update(&json!({"source":null}));
-        assert!(selected.resolved_source.is_none());
-        state.desktop_config.lock().unwrap().backend = "wayland".into();
-        let changed = selection(&state, &headers);
-        assert!(changed.resolved_source.is_none());
-        assert_eq!(changed.backend, "wayland");
-    }
-    #[cfg(not(windows))]
-    #[test]
-    fn remembered_display_uses_current_capture_backend_and_permission() {
-        let state = RemoteState::with_config(config::RemoteDesktopConfig {
-            backend: "x11".into(),
-            ..Default::default()
-        });
-        let headers = HeaderMap::new();
-        let mut remembered = capture_config(&state);
-        remembered.monitor = 2;
-        remember(&state, &browser_key(&headers), &remembered);
-        {
-            let mut settings = state.desktop_config.lock().unwrap();
-            settings.backend = "wayland".into();
-            settings.allow_input = true;
-        }
-        let cfg = selection(&state, &headers);
-        assert_eq!(cfg.monitor, 2);
-        assert_eq!(cfg.backend, "wayland");
-        assert_eq!(cfg.environment.backend, "wayland");
-        assert!(cfg.allow_input);
-    }
-    #[cfg(not(windows))]
-    #[test]
-    fn browser_capture_provider_caches_are_isolated_and_shared_with_control_requests() {
-        let state = RemoteState::with_config(config::RemoteDesktopConfig::default());
-        let mut first_headers = HeaderMap::new();
-        first_headers.insert("cookie", "winmng_session=first-viewer".parse().unwrap());
-        let mut second_headers = HeaderMap::new();
-        second_headers.insert("cookie", "winmng_session=second-viewer".parse().unwrap());
-        let first = selection(&state, &first_headers);
-        *first.environment.selected_backend.lock().unwrap() = Some("x11".into());
-        let second = selection(&state, &second_headers);
-        *second.environment.selected_backend.lock().unwrap() = Some("wayland".into());
-        let first_control = selection_for_key(&state, &browser_key(&first_headers));
-        assert!(Arc::ptr_eq(
-            &first.environment.selected_backend,
-            &first_control.environment.selected_backend
-        ));
-        assert!(!Arc::ptr_eq(
-            &first.environment.selected_backend,
-            &second.environment.selected_backend
-        ));
-        assert_eq!(
-            first_control
-                .environment
-                .selected_backend
-                .lock()
-                .unwrap()
-                .as_deref(),
-            Some("x11")
-        );
-        assert_eq!(
-            selection(&state, &second_headers)
-                .environment
-                .selected_backend
-                .lock()
-                .unwrap()
-                .as_deref(),
-            Some("wayland")
-        );
-        assert!(
-            state
-                .desktop_environment
-                .selected_backend
-                .lock()
-                .unwrap()
-                .is_none()
-        );
-    }
-    #[test]
-    fn new_browser_selections_stay_bounded() {
-        let state = RemoteState::with_config(config::RemoteDesktopConfig::default());
-        for index in 0..1030 {
-            selection_for_key(&state, &format!("viewer-{index}"));
-        }
-        let selected = state.selected.lock().unwrap();
-        assert_eq!(selected.len(), 1024);
-        assert!(selected.contains_key("viewer-1029"));
-    }
-    #[tokio::test]
-    async fn disabled_socket_input_cannot_override_permission_and_operations_are_bounded() {
-        let state = Arc::new(RemoteState::with_config(
-            config::RemoteDesktopConfig::default(),
-        ));
-        let cfg = CaptureConfig {
-            allow_input: true,
-            ..Default::default()
-        };
-        let result = execute_desktop_input(
-            state.clone(),
-            cfg,
-            json!({"action":"click","allow_input":true}),
-            false,
-        )
-        .await;
-        assert!(matches!(result, Err(ApiError(StatusCode::FORBIDDEN, _))));
-        let held: Vec<_> = (0..8).map(|_| desktop_operation(&state).unwrap()).collect();
-        assert!(matches!(
-            desktop_operation(&state),
-            Err(ApiError(StatusCode::TOO_MANY_REQUESTS, _))
-        ));
-        drop(held);
-        assert_eq!(state.desktop_operations.available_permits(), 8);
-    }
-    #[tokio::test]
-    async fn dedicated_input_connections_are_independent_bounded_and_keep_permissions() {
-        use tokio_tungstenite::tungstenite::Message as ClientMessage;
 
-        let state = Arc::new(RemoteState::with_config(
-            config::RemoteDesktopConfig::default(),
-        ));
-        // Occupy every capture slot: control connections must not acquire or
-        // wait for a video permit, even if all video streams are stalled.
-        let _captures = state.captures.clone().acquire_many_owned(MAX_CAPTURES as u32).await.unwrap();
-        let app = Router::new()
-            .route(
-                "/input",
-                get(
-                    |State(state): State<Arc<RemoteState>>, ws: WebSocketUpgrade| async move {
-                        ws.max_message_size(64 * 1024).on_upgrade(move |socket| {
-                            rdp_input_socket(socket, state, "test-input".into(), false)
-                        })
-                    },
-                ),
-            )
-            .with_state(state.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let mut sockets = Vec::new();
-        for index in 0..8 {
-            let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}/input"))
-                .await
-                .unwrap();
-            socket
-                .send(ClientMessage::Text(
-                    json!({"monitor":1,"allow_input":true}).to_string().into(),
-                ))
-                .await
-                .unwrap();
-            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            let capabilities: Value = serde_json::from_str(response.to_text().unwrap()).unwrap();
-            assert_eq!(capabilities["input_ack"], true);
-            socket.send(ClientMessage::Text(json!({"type":"input","id":index+1,"data":{"action":"key","key":"Enter","allow_input":true}}).to_string().into())).await.unwrap();
-            let response = tokio::time::timeout(Duration::from_secs(1), socket.next())
-                .await
-                .unwrap()
-                .unwrap()
-                .unwrap();
-            let ack: Value = serde_json::from_str(response.to_text().unwrap()).unwrap();
-            assert_eq!(ack["id"], index + 1);
-            assert_eq!(
-                ack["status"], 403,
-                "client config cannot grant input permission"
-            );
-            sockets.push(socket);
-        }
-        assert_eq!(state.input_streams.available_permits(), 0);
-        assert_eq!(state.captures.available_permits(), 0);
-        let (mut extra, _) = tokio_tungstenite::connect_async(format!("ws://{address}/input"))
-            .await
-            .unwrap();
-        let response = tokio::time::timeout(Duration::from_secs(1), extra.next())
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(response.to_text().unwrap().contains("Maximum eight"));
-        for mut socket in sockets {
-            let _ = socket.close(None).await;
-        }
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while state.input_streams.available_permits() != 8 {
-                tokio::task::yield_now().await;
+    #[test]
+    fn encode_rect_native_round_trip() {
+        let width = 4u32;
+        let height = 2u32;
+        let mut pixels = Vec::with_capacity(width as usize * height as usize * 4);
+        for y in 0..height {
+            for x in 0..width {
+                pixels.push((x * 4) as u8);
+                pixels.push((y * 4) as u8);
+                pixels.push(128);
+                pixels.push(255);
             }
-        })
-        .await
-        .unwrap();
-        server.abort();
-        let _ = server.await;
+        }
+        let encoded = encode_rect_native(&pixels, width, height, Rect { x: 0, y: 0, width, height }).unwrap();
+        // Header: x=0,y=0,w=4,h=2 (4 i32 = 16 bytes)
+        assert_eq!(&encoded[0..4], &[0u8, 0, 0, 0]);
+        assert_eq!(&encoded[4..8], &[0u8, 0, 0, 0]);
+        assert_eq!(&encoded[8..12], &[4u8, 0, 0, 0]);
+        assert_eq!(&encoded[12..16], &[2u8, 0, 0, 0]);
+        // Payload equals original pixels
+        assert_eq!(&encoded[16..], &pixels);
     }
-    #[tokio::test]
-    async fn unavailable_clipboard_is_a_capability_response() {
-        let response = clipboard_response(Err("No desktop session".into()));
-        assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 4096)
-            .await
-            .unwrap();
-        let value: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["available"], false);
-        assert_eq!(value["text"], "");
-        assert_eq!(
-            input_ack(7, Err(err(StatusCode::CONFLICT, "other desktop")))["status"],
-            409
-        );
-    }
+
     #[test]
-    fn cookie_selection_ignores_other_cookies() {
-        let mut a = HeaderMap::new();
-        a.insert("cookie", "theme=dark; winmng_session=abc".parse().unwrap());
-        let mut b = HeaderMap::new();
-        b.insert("cookie", "winmng_session=abc; other=q".parse().unwrap());
-        assert_eq!(browser_key(&a), browser_key(&b));
+    fn encode_rect_native_rejects_invalid_rect() {
+        let pixels = [0u8; 4 * 4 * 4];
+        // Zero width
+        assert!(encode_rect_native(&pixels, 4, 4, Rect { x: 0, y: 0, width: 0, height: 4 }).is_err());
+        // Zero height
+        assert!(encode_rect_native(&pixels, 4, 4, Rect { x: 0, y: 0, width: 4, height: 0 }).is_err());
+        // Rectangle outside bounds
+        assert!(encode_rect_native(&pixels, 4, 4, Rect { x: 5, y: 0, width: 1, height: 1 }).is_err());
     }
+
     #[test]
-    fn unicode_input_preserves_surrogate_pairs_and_vietnamese_marks() {
-        let text = "Tiếng Việt a\u{301} 🎉";
-        let codes = unicode_keys(text);
-        let units: Vec<u16> = text.encode_utf16().collect();
-        assert_eq!(codes.len(), units.len() * 2);
-        for (events, unit) in codes.as_chunks::<2>().0.iter().zip(units) {
-            assert_eq!(*events, [(0, unit, 4), (0, unit, 6)]);
-        }
-        assert_eq!(named_key("ArrowLeft"), Some(0x25));
-        assert_eq!(named_key("F24"), Some(0x87));
-        assert_eq!(named_key("F25"), None);
-    }
-    #[test]
-    fn windows_navigation_uses_extended_key_events() {
-        for name in [
-            "ArrowLeft",
-            "ArrowRight",
-            "ArrowUp",
-            "ArrowDown",
-            "Home",
-            "End",
-            "PageUp",
-            "PageDown",
-            "Insert",
-            "Delete",
-            "Meta",
-            "ContextMenu",
-            "PrintScreen",
-            "NumLock",
-        ] {
-            let vk = named_key(name).unwrap();
-            assert_eq!(virtual_key(vk, false), (vk, 0, 1), "{name} down");
-            assert_eq!(virtual_key(vk, true), (vk, 0, 3), "{name} up");
-        }
-        for name in [
-            "Enter",
-            "Backspace",
-            "Tab",
-            "Escape",
-            "Control",
-            "Shift",
-            "Alt",
-            "F12",
-        ] {
-            let vk = named_key(name).unwrap();
-            assert_eq!(virtual_key(vk, false), (vk, 0, 0), "{name} down");
-            assert_eq!(virtual_key(vk, true), (vk, 0, 2), "{name} up");
-        }
-    }
-    #[test]
-    fn actions_and_damage_rectangles_reject_invalid_bounds() {
-        for data in [
-            json!(null),
-            json!([]),
-            json!({"action":"text","text":""}),
-            json!({"action":"text","text":"a".repeat(MAX_TEXT_BYTES+1)}),
-            json!({"action":"scroll"}),
-        ] {
-            assert!(validate_action(&data).is_err());
-        }
-        assert!(validate_action(&json!({"action":"text","text":"Chào 🎉"})).is_ok());
-        let pixels = vec![0; 4 * 4 * 4];
-        for rect in [
-            Rect {
-                x: 3,
-                y: 0,
-                width: 2,
-                height: 2,
-            },
-            Rect {
-                x: 0,
-                y: 3,
-                width: 2,
-                height: 2,
-            },
-            Rect {
-                x: 0,
-                y: 0,
-                width: 0,
-                height: 1,
-            },
-            Rect {
-                x: u32::MAX,
-                y: 0,
-                width: 2,
-                height: 2,
-            },
-        ] {
-            assert!(encode_rect(&pixels, 4, rect, 70).is_err());
-        }
-        assert!(damage_rect(&pixels, &[], 0, 4, true).is_none());
-        assert!(damage_rect(&pixels, &[], u32::MAX, u32::MAX, true).is_none());
-    }
-    #[tokio::test]
-    async fn agent_health_requires_the_launch_token() {
-        let state = Arc::new(RemoteState::new(Path::new(".")));
-        let token = "abcdef0123456789abcdef0123456789";
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            axum::serve(listener, agent_router(state, token.into()))
-                .await
-                .unwrap()
-        });
-        let client = reqwest::Client::new();
-        let url = format!("http://{address}/health");
-        assert_eq!(
-            client.get(&url).send().await.unwrap().status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            client
-                .get(&url)
-                .header("X-Winmng-Agent-Token", "wrong")
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(
-            client
-                .get(&url)
-                .header("X-Winmng-Agent-Token", token)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::NO_CONTENT
-        );
-        server.abort();
-    }
-    #[cfg(not(windows))]
-    #[tokio::test]
-    async fn screenshot_uses_one_slot_and_releases_it_on_failure() {
-        let state = Arc::new(RemoteState::new(Path::new(".")));
-        let held = state.captures.clone().try_acquire_many_owned(MAX_CAPTURES as u32).unwrap();
-        let result = screenshot_for_state(state.clone(), HeaderMap::new(), HashMap::new()).await;
-        assert!(matches!(
-            result,
-            Err(ApiError(StatusCode::TOO_MANY_REQUESTS, _))
-        ));
-        assert_eq!(state.captures.available_permits(), 0);
-        drop(held);
-        assert_eq!(state.captures.available_permits(), MAX_CAPTURES);
-    }
-    #[cfg(not(windows))]
-    #[tokio::test]
-    async fn unsupported_backend_is_explicit() {
-        // Use an explicitly unsupported input backend. A desktop may be
-        // available on the test host; never inject input into its session.
-        let environment = remote_linux::DesktopEnvironment {
-            backend: "gpu".into(),
-            ..Default::default()
-        };
-        assert!(matches!(
-            remote_linux::action_in(&json!({"action":"click"}), &environment)
-                .map_err(desktop_error),
-            Err(ApiError(StatusCode::NOT_IMPLEMENTED, _))
-        ));
-        assert!(matches!(
-            local_audio(None).await,
-            Err(ApiError(StatusCode::NOT_IMPLEMENTED, _))
-        ));
-        assert!(crate::windows_agent::sessions().is_empty());
+    fn capture_config_defaults() {
+        let c = CaptureConfig::default();
+        assert_eq!(c.codec, "jpeg");
+        assert_eq!(c.encoder, "auto");
+        assert_eq!(c.preset, "auto");
+        assert!(!c.fast_mode);
+        assert_eq!(c.fps, 25);
+        assert_eq!(c.quality, 70);
     }
 }

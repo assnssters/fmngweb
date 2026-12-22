@@ -256,7 +256,6 @@ fn fresh(environment: &DesktopEnvironment, backend: &str) -> DesktopEnvironment 
         display: None,
         wayland_display: None,
         runtime_dir: None,
-        gpu_card: None,
         selected_backend: Arc::new(Mutex::new(Some(backend.into()))),
         ..environment.clone()
     }
@@ -359,23 +358,11 @@ fn candidates(environment: &DesktopEnvironment) -> Vec<Candidate> {
             });
         }
     }
-    let gpu: Vec<_> = super::super::remote_gpu::device_candidates()
-        .into_iter()
-        .take(MAX_CANDIDATES)
-        .map(|card| {
-            let mut selected = fresh(environment, "gpu");
-            selected.gpu_card = Some(card);
-            Candidate {
-                environment: selected,
-                authorities: Vec::new(),
-            }
-        })
-        .collect();
     // Probe every family even if a different family contains several stale sockets.
     let mut families: Vec<_> = if environment.wayland() {
-        vec![wayland.into_iter(), x11.into_iter(), gpu.into_iter()]
+        vec![wayland.into_iter(), x11.into_iter()]
     } else {
-        vec![x11.into_iter(), wayland.into_iter(), gpu.into_iter()]
+        vec![x11.into_iter(), wayland.into_iter()]
     };
     let mut result = Vec::new();
     loop {
@@ -464,29 +451,6 @@ fn probe(candidate: Candidate, timeout: Duration) -> Vec<DisplaySource> {
                 .join(environment.wayland_display.as_deref().unwrap_or(""))
                 .to_string_lossy()
                 .into_owned();
-            vec![source(
-                environment,
-                display,
-                vec![Monitor {
-                    left: 0,
-                    top: 0,
-                    width,
-                    height,
-                }],
-            )]
-        }
-        "gpu" => {
-            let card = environment.gpu_card.as_deref().unwrap_or("");
-            let Ok((width, height)) = super::super::remote_gpu::probe_card(card, timeout) else {
-                return Vec::new();
-            };
-            let display = format!(
-                "/dev/dri/{}",
-                Path::new(card)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-            );
             vec![source(
                 environment,
                 display,

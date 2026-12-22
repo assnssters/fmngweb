@@ -166,23 +166,23 @@ pub(super) fn probe_card(card: &str, timeout: Duration) -> Result<(u32, u32), St
     }
 }
 
-/// Capture one JPEG frame from the selected DRM card.
+/// Capture one native RGBA frame from the selected DRM card.
 pub fn capture_jpeg(config: &GpuCaptureConfig) -> Result<Vec<u8>, String> {
     let (pixels, width, height) = capture_bgra(config, None)?;
-    let mut jpeg = super::encode_rect(
+    let mut frame = super::encode_rect_native(
         &pixels,
         width,
+        height,
         super::Rect {
             x: 0,
             y: 0,
             width,
             height,
         },
-        config.quality,
     )?;
-    // HTTP serves JPEG bytes without the desktop protocol's rectangle header.
-    jpeg.drain(..16);
-    Ok(jpeg)
+    // HTTP serves raw bytes without the desktop protocol's rectangle header.
+    frame.drain(..16);
+    Ok(frame)
 }
 
 /// Capture one GPU frame as BGRA pixels for the existing damage/JPEG encoder.
