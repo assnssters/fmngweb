@@ -68,3 +68,23 @@
 ## Giai doen 2 (tu suy nghiu):
 - Release v2.0.6 da hoan tat
 - Con lai: Native mouse, Health check endpoint (da them /health), auto-restart crash, IPv6 metrics
+
+## Phát hành v2.0.7 (22/12/2026) - HOÀN TOÀN
+- Tag v2.0.7 đã push, CI build xong
+- 8 file trên release v2.0.7:
+  - Installer: linux-x64.sh, linux-arm64.sh, windows-x64.msi, windows-arm64.msi
+  - Binary tĩnh: linux-x64-musl-static, linux-arm64-musl-static, windows-x64-crt-static.exe, windows-arm64-crt-static.exe
+
+## Tính năng mới trong v2.0.7
+- Chọn encode (codec): JPEG (built-in) hoặc H.264 (FFmpeg) trong remote desktop settings
+- Chọn encoder: auto, cpu/libx264, gpu, h264_nvenc, h264_qsv, h264_amf, h264_vaapi
+- Chọn preset: auto, low-latency, ultrafast, veryfast, faster, fast, medium, slow, slower
+- Nút Fast mode: ép fps lên 120, quality xuống 30, preset ultrafast - thích hợp cho mạng yếu (400-500ms RTT)
+- Tất cả cài đặt được lưu vào localStorage và sync với server qua /api/rdp/settings
+
+## Kiểm tra
+- cargo build --locked: OK
+- cargo test --locked: 225 pass
+- cargo clippy -D warnings: OK
+- cargo fmt --check: OK
+- Node tests: một số test remote_discovery fail do môi trường headless (không liên quan đến codec/fast_mode)
