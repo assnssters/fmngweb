@@ -103,7 +103,11 @@ async function main() {
         socket.send('cd>"%WINMNG_SHELL_PROBE_ROOT%\\terminal-cwd.txt"\r');
         const cwd = await until(() => read('terminal-cwd.txt', temporary), 'CMD reports its working directory');
         const normalize = value => path.win32.normalize(value.trim().replace(/^\\\\\?\\/, '')).toLowerCase();
-        assert.equal(normalize(cwd), normalize(root), 'CMD starts in the configured Unicode terminal_home');
+        assert.doesNotMatch(cwd, /^\\\\[?.]\\/, 'CMD receives an ordinary drive-letter directory');
+        // os.tmpdir() can contain RUNNER~1 while Rust canonicalization expands
+        // it to runneradmin. Compare resolved directories, not DOS 8.3 aliases.
+        assert.equal(normalize(await fs.realpath(cwd.trim())), normalize(await fs.realpath(root)),
+            'CMD starts in the configured Unicode terminal_home');
         socket.send('echo Tiếng Việt 🎉>unicode.txt\r');
         await until(async () => (await read('unicode.txt')).trim() === 'Tiếng Việt 🎉', 'Unicode input and redirection');
         socket.send('echo ba\x7fá\x7fash>telex.txt\r');

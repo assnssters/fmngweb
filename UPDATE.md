@@ -1,5 +1,25 @@
 # Nhật ký cập nhật
 
+## Phát hiện khi kiểm tra phát hành Windows — chuẩn bị v2.0.10
+
+- Chưa công bố release `v2.0.9`. CI kiểm tra lại chính binary của tag bằng
+  harness có chẩn đoán (`51112450416`) xác nhận CMD đã dùng code page 65001,
+  nhưng từ chối `terminal_home` dạng `\\?\C:\...`, coi đây là UNC và tự về
+  `C:\Windows`. Đây là lỗi thư mục làm việc thật, không phải chỉ timeout test.
+- Sửa đường dẫn khởi động shell Windows và nâng patch lên `2.0.10`; không
+  ghi đè tag `v2.0.9` đã push. Giữ đầy đủ test Unicode/Telex/resize để CI
+  xác nhận native Windows x64/ARM64 trước khi công bố.
+- `src/features/shell/backend.rs`: bỏ tiền tố extended chỉ cho đường dẫn ổ
+  đĩa CMD, giữ UTF-16 không mất dữ liệu và xác nhận vẫn là cùng thư mục.
+  UNC/device thật được báo lỗi rõ ràng, không tự map ổ đĩa hoặc chạy nhầm
+  thư mục. Custom COMSPEC không bị đổi đường dẫn.
+- Test Windows chờ prompt thực thay vì dấu `>` trong OSC title, trả lời truy
+  vấn ConPTY và kiểm tra riêng code page/cwd/Unicode/Telex/resize; log thất bại
+  có VT escape và byte file tạm. So sánh cwd đã resolve để không nhầm alias 8.3.
+- Kiểm tra cục bộ trước CI: 3 regression Rust CMD và 340 test Node đạt (2 skip);
+  formatting, Windows GNU all-target check và build debug đạt. Debug 2.0.10
+  đã chạy với cùng dữ liệu tạm, không thay dữ liệu thật. CI Windows còn chờ.
+
 ## Chuẩn bị phát hành v2.0.9 — 2026-12-22
 
 - Theo yêu cầu phát hành mới sau lượt sửa: tăng phiên bản lên `2.0.9`, không

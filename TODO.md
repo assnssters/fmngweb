@@ -45,4 +45,5 @@ tạm: `http://127.0.0.1:28765` (`/login` HTTP 200). Windows thật vẫn chưa 
 - [ ] Đánh giá tiếp cold start và thông tin IPv6.
 
 Không có mốc dừng tự động. Lượt sửa lỗi đã kết thúc; người dùng sau đó yêu cầu
-phát hành mới 2.0.9. Đang kiểm tra build/CI và đủ tài sản trước khi báo hoàn tất.
+phát hành mới. Bản 2.0.9 vẫn ở nháp vì CI phát hiện CMD không nhận đường dẫn
+terminal_home dạng extended; đang sửa và kiểm tra 2.0.10 trước khi công bố.

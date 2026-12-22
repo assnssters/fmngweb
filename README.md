@@ -177,6 +177,10 @@ gõ riêng lẻ của nhiều người vẫn có thể xen nhau trên cùng dòn
 tab riêng nếu cần chạy lệnh độc lập. Đã bỏ trần 8 kết nối mỗi tab. Để giới
 hạn RAM, máy chủ cho phép tổng cộng 128 kết nối Shell và 32 phiên terminal.
 
+CMD trên Windows nhận đường dẫn ổ đĩa bản địa (kể cả tên Unicode), không nhận
+`terminal_home` UNC/device. Cấu hình UNC với CMD sẽ báo lỗi rõ ràng thay vì
+âm thầm chuyển sang `C:\Windows`; có thể chọn shell hỗ trợ UNC qua `COMSPEC`.
+
 Mở **Các tab** rồi chọn **Tham gia** để vào phiên vừa tạo ở máy khác hoặc
 quay lại phiên đã rời. **Vừa với máy này** đặt kích thước terminal theo thiết
 bị hiện tại. Máy giữ kích thước có thể **Kết thúc cho tất cả** sau khi xác

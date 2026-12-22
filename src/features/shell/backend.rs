@@ -176,10 +176,61 @@ fn terminal_shell_candidates() -> Vec<OsString> {
 }
 
 #[cfg(any(windows, test))]
-fn configure_windows_shell(command: &mut CommandBuilder, shell: &std::ffi::OsStr) {
+fn is_windows_cmd(shell: &std::ffi::OsStr) -> bool {
     let path = shell.to_string_lossy();
     let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
-    if name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd") {
+    name.eq_ignore_ascii_case("cmd.exe") || name.eq_ignore_ascii_case("cmd")
+}
+
+/// CMD treats even a verbatim local drive (`\\?\C:\...`) as an unsupported
+/// UNC working directory and silently switches to C:\Windows. Only remove the
+/// verbatim prefix when what remains is an absolute drive-letter path. Real
+/// UNC (`\\server\share` / `\\?\UNC\server\share`) and device paths cannot be
+/// represented as a CMD working directory; do not turn them into relative paths
+/// or implicitly map network drives. UTF-16 slicing preserves Unicode exactly.
+#[cfg(any(windows, test))]
+fn windows_cmd_cwd(path: &[u16]) -> Result<&[u16], &'static str> {
+    let path = path.strip_prefix(&[92, 92, 63, 92]).unwrap_or(path);
+    if path.len() >= 3
+        && ((65..=90).contains(&path[0]) || (97..=122).contains(&path[0]))
+        && path[1] == 58
+        && matches!(path[2], 47 | 92)
+    {
+        Ok(path)
+    } else {
+        Err(
+            "CMD requires a local drive-letter terminal_home; UNC and device paths are not supported (use a COMSPEC shell supporting UNC)",
+        )
+    }
+}
+
+#[cfg(windows)]
+fn windows_shell_directory(root: &Path, shell: &std::ffi::OsStr) -> Result<OsString, ApiError> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    if !is_windows_cmd(shell) {
+        // A custom COMSPEC may support UNC or verbatim paths natively.
+        return Ok(root.as_os_str().to_owned());
+    }
+    let wide: Vec<_> = root.as_os_str().encode_wide().collect();
+    let native =
+        windows_cmd_cwd(&wide).map_err(|message| error(StatusCode::BAD_REQUEST, message))?;
+    let native = OsString::from_wide(native);
+    if native != root.as_os_str() && std::fs::canonicalize(&native)? != std::fs::canonicalize(root)?
+    {
+        // Win32 normalization can change names with trailing spaces/dots. Do
+        // not start CMD in a different directory just to avoid its UNC check.
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "terminal_home cannot be represented as a CMD-compatible drive path",
+        ));
+    }
+    Ok(native)
+}
+
+#[cfg(any(windows, test))]
+fn configure_windows_shell(command: &mut CommandBuilder, shell: &std::ffi::OsStr) {
+    if is_windows_cmd(shell) {
         // ConPTY's transport is UTF-8, but CMD and child programs still inherit
         // the OEM code page for byte-oriented input/output and redirection.
         // Configure this console only; leave custom COMSPEC shells untouched.
@@ -219,6 +270,10 @@ fn spawn_terminal_shell(
     for shell in candidates {
         let mut command = CommandBuilder::new(&shell);
         #[cfg(windows)]
+        let cwd = windows_shell_directory(root, &shell)?;
+        #[cfg(not(windows))]
+        let cwd = root;
+        #[cfg(windows)]
         configure_windows_shell(&mut command, &shell);
         #[cfg(not(windows))]
         {
@@ -234,7 +289,7 @@ fn spawn_terminal_shell(
                 command.env("LC_CTYPE", "C.UTF-8");
             }
         }
-        command.cwd(root);
+        command.cwd(cwd);
         command.env("TERM", "xterm-256color");
         match slave.spawn_command(command) {
             Ok(child) => return Ok(child),
@@ -1157,6 +1212,66 @@ async fn shell_exec(State(state): State<AppState>, Json(data): Json<ExecRequest>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_cmd_cwd_preserves_unicode_and_drive_path_characters() {
+        for (path, expected) in [
+            (
+                r"\\?\C:\Tiếng Việt\Đường dẫn ' & ! %PATH% 🎉",
+                r"C:\Tiếng Việt\Đường dẫn ' & ! %PATH% 🎉",
+            ),
+            (r"\\?\d:\", r"d:\"),
+            (r"C:\Tiếng Việt", r"C:\Tiếng Việt"),
+            ("D:/folder with spaces", "D:/folder with spaces"),
+        ] {
+            let wide: Vec<_> = path.encode_utf16().collect();
+            assert_eq!(
+                windows_cmd_cwd(&wide).unwrap(),
+                expected.encode_utf16().collect::<Vec<_>>()
+            );
+        }
+        // Windows permits unpaired UTF-16 surrogates in names. Conversion must
+        // neither replace them nor round-trip through a lossy UTF-8 string.
+        let mut wide: Vec<_> = r"\\?\C:\name-".encode_utf16().collect();
+        wide.push(0xd800);
+        assert_eq!(windows_cmd_cwd(&wide).unwrap(), &wide[4..]);
+    }
+
+    #[test]
+    fn windows_cmd_cwd_rejects_true_unc_device_and_relative_paths() {
+        for path in [
+            r"\\server\share\Tiếng Việt",
+            r"\\?\UNC\server\share\Tiếng Việt",
+            r"\\?\unc\server\share",
+            r"\\.\C:\folder",
+            r"\\?\Volume{volume-id}\folder",
+            r"\\?\C:relative",
+            r"C:relative",
+            r"\root-relative",
+            "relative",
+            "",
+        ] {
+            let wide: Vec<_> = path.encode_utf16().collect();
+            assert!(windows_cmd_cwd(&wide).is_err(), "must reject {path:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cmd_directory_is_the_same_native_directory_and_custom_shells_are_unchanged() {
+        let root = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let cwd = windows_shell_directory(&root, std::ffi::OsStr::new("cmd.exe")).unwrap();
+        assert!(!cwd.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(std::fs::canonicalize(cwd).unwrap(), root);
+        let unc = Path::new(r"\\?\UNC\server\share\Tiếng Việt");
+        assert_eq!(
+            windows_shell_directory(unc, std::ffi::OsStr::new("pwsh.exe")).unwrap(),
+            unc.as_os_str()
+        );
+        let error = windows_shell_directory(unc, std::ffi::OsStr::new("cmd.exe")).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(error.1.contains("UNC"));
+    }
 
     #[test]
     fn windows_cmd_configures_console_utf8_without_changing_other_shells() {

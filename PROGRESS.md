@@ -4,7 +4,8 @@
 
 - Đây là ghi chép lịch sử; trạng thái hiện tại theo `TODO.md` và `UPDATE.md`.
 - Không có mốc dừng tự động. Lượt sửa trước giữ phiên bản 2.0.8 và chưa
-  commit/push/phát hành; sau đó người dùng đã yêu cầu phát hành mới 2.0.9.
+  commit/push/phát hành; sau đó người dùng yêu cầu phát hành mới. Bản 2.0.9
+  chưa công bố vì CI phát hiện lỗi cwd CMD; đang sửa và kiểm tra 2.0.10.
 - Các tuyên bố CI/artifact/phát hành bên dưới chưa được kiểm chứng lại trong
   lượt này. Không suy ra độ trễ thực tế từ thay đổi buffer hoặc Fast mode.
 - Các test Node remote từng lỗi không được chứng minh là lỗi môi trường;
