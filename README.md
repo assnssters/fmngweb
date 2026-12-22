@@ -205,8 +205,10 @@ bàn rê chuột, chạm để click, hai ngón để cuộn/zoom; PC hỗ trợ
 và Ctrl+wheel để zoom. Keyboard mở/ẩn bàn phím; thanh bên có phím tắt và Fit.
 
 Chọn **Tiết kiệm**, **Cân bằng** hoặc **Mượt** để đặt nhanh tốc độ, tỷ lệ
-và chất lượng. Có thể điều chỉnh từ 1 đến 120 FPS. Số FPS cạnh tên màn hình
-là số khung trình duyệt đã vẽ mỗi giây, có thể về 0 khi ảnh đứng yên.
+và chất lượng. Có thể điều chỉnh từ 1 đến 120 FPS. Bật **Show FPS / Hiện FPS**
+trong Settings để hiện bộ đếm nhỏ ở góc màn hình (mặc định ẩn, lưu riêng trên
+trình duyệt). Bộ đếm chỉ tính khung đã vẽ, về 0 khi ảnh đứng yên hoặc ngừng vẽ;
+không lấy số FPS cấu hình làm FPS thực.
 Tốc độ thực tế phụ thuộc máy chủ, thiết bị xem và mạng. **Độ phân giải tối đa**
 giữ tỷ lệ màn hình gốc và không phóng lớn ảnh nguồn. Chọn **Tự động** để dùng
 thanh tỷ lệ. Nút ↻ tìm lại màn hình khi đổi thiết bị hiển thị.
@@ -225,17 +227,26 @@ WebCodecs khi chạy qua HTTPS hoặc localhost; nếu không hỗ trợ sẽ b�
 JPEG mà không xoá lựa chọn đã lưu. Các lựa chọn codec/encoder/preset/Fast
 được lưu trên trình duyệt và qua `/api/rdp/settings` vào `config.json`.
 Lựa chọn hợp lệ đã lưu riêng ở trình duyệt được ưu tiên; trường chưa có dùng
-giá trị máy chủ. Fast mode chỉ đặt mục tiêu cấu hình, không bảo đảm 120 FPS.
+giá trị máy chủ. Fast mode dùng preset nhanh nhất, chất lượng 30 và mục tiêu
+120 FPS; không bảo đảm đạt 120 FPS. Kéo **Quality / Chất lượng** tự tắt Fast
+để mức vừa chọn có hiệu lực, kể cả H.264; các giá trị thủ công không bị mất.
 
 Client gửi `video_protocol: 1` có thể yêu cầu H.264 qua WebSocket `/ws/rdp`.
-Máy chủ chỉ bật H.264 khi có `WINMNG_FFMPEG=1` và
-FFmpeg có encoder H.264 trong danh sách cho phép (`libx264`, `h264_nvenc`,
-`h264_qsv`, `h264_amf`, `h264_vaapi`); `encoder: "auto"` dùng CPU `libx264`,
+H.264 CPU tích hợp dùng `oxideav-h264` 0.2.1 **thuần Rust**, không gọi FFmpeg
+hoặc wrapper encoder C/C++. `encoder: "auto"`, `"cpu"` và `"rust"` dùng encoder
+này với phiên nén I/P liên tục, không B-frame/lookahead. Quality 10–100 điều
+khiển QP 40–12; thay chất lượng tạo phiên mới bắt đầu bằng IDR, ngay cả khi
+desktop đứng yên. Preset CPU được quy về `ultrafast`, `veryfast` hoặc `fast`
+(effort 0–2) để giới hạn CPU; metadata báo preset thực tế. Đây không phải cam
+kết nhanh hơn libx264 hoặc đạt FPS mục tiêu ở mọi độ phân giải.
+
+Chỉ lựa chọn tường minh `"libx264"` hoặc GPU (`"gpu"`, `"h264_nvenc"`,
+`"h264_qsv"`, `"h264_amf"`, `"h264_vaapi"`) cần FFmpeg tùy chọn.
 `"gpu"` thử NVENC/QSV/AMF/VAAPI và không tự hạ xuống CPU. Mỗi khung là một
 access unit Annex B đầy đủ sau header 16 byte `[0,0,width,height]`, có
 `desktop_format` ngay trước và SPS/PPS lặp lại cùng IDR. Nếu encoder không
 khởi động hoặc lỗi, máy chủ gửi `codec_fallback` rồi tiếp tục JPEG; không có
-cấu hình hay client cũ nào bị đổi giao thức. Bật bằng cách chạy server với
+cấu hình hay client cũ nào bị đổi giao thức. Chỉ bật FFmpeg tùy chọn bằng
 `WINMNG_FFMPEG=1` (có thể đặt `WINMNG_FFMPEG_PATH`); `WINMNG_H264_GPU_ENCODER`
 chọn encoder GPU khi muốn giới hạn thử nghiệm.
 
@@ -322,7 +333,7 @@ ký; đây là artifact riêng, không thay đổi binary server.
 
 ## Build từ source
 
-Build cần Rust stable hỗ trợ edition 2024, C compiler, CMake và Make hoặc
+Build cần Rust stable **1.95 trở lên**, C compiler, CMake và Make hoặc
 Ninja. JPEG dùng crate `turbojpeg` với `default-features = false` và hai
 feature `cmake`, `require-simd`: Cargo biên dịch libjpeg-turbo từ source đi
 kèm `turbojpeg-sys`, liên kết tĩnh và dùng binding có sẵn. Không cần cài
@@ -419,8 +430,14 @@ NATIVE_REMOTE_RELAY=1 node tests/remote_connection_browser_smoke.cjs ./target/de
 node tests/native_remote_smoke.cjs ./target/debug/winmng
 NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs ./target/debug/winmng
 NATIVE_REMOTE_RESIZE=1 node tests/native_remote_smoke.cjs ./target/debug/winmng
-# H.264 CPU thực cần FFmpeg có libx264; có thể kết hợp NATIVE_REMOTE_RELAY=1:
+# H.264 Rust thực; FFmpeg chỉ làm oracle giải mã của test, không bật trên server:
 NATIVE_REMOTE_H264=1 node tests/native_remote_smoke.cjs ./target/debug/winmng
+NATIVE_REMOTE_H264=1 node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
+NATIVE_REMOTE_H264=1 NATIVE_REMOTE_RELAY=1 node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
+# Kiểm tra riêng đường FFmpeg/libx264 tùy chọn:
+NATIVE_REMOTE_H264=ffmpeg node tests/native_remote_smoke.cjs ./target/debug/winmng
+# FPS/Quality với Chromium giải mã thật; peer HTTP/WebSocket giả, không test backend:
+node tests/remote_fps_overlay_browser_smoke.cjs
 SHELL_FLOW_RELAY=1 node tests/shell_backpressure_smoke.cjs ./target/debug/winmng
 # Chạy trên Windows thật, không dùng cross-check thay runtime:
 node tests/shell_windows_smoke.cjs ./target/debug/winmng.exe

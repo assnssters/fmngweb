@@ -1,8 +1,9 @@
 // Linux end-to-end Remote regression: embedded HTML, cookie login, real browser
-// WebSockets, native X11 capture and the page's JPEG decoder. No fetch, socket,
+// WebSockets, native X11 capture and the page's real decoder. No fetch, socket,
 // display-list or renderer stubs. Requires Xvfb, xsetroot and Chromium (Node 22+).
 // node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
 // NATIVE_REMOTE_RELAY=1 runs the same browser checks through an outbound relay.
+// NATIVE_REMOTE_H264=1 verifies the built-in Rust H.264 path without FFmpeg.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -52,6 +53,8 @@ async function main() {
     await fs.mkdir(temporaryBase, { recursive: true });
     const temporary = await fs.mkdtemp(path.join(temporaryBase, 'winmng-remote-connection-'));
     const viaRelay = process.env.NATIVE_REMOTE_RELAY === '1';
+    const nativeH264 = process.env.NATIVE_REMOTE_H264 === '1';
+    const expectedCodec = nativeH264 ? 'h264' : 'jpeg';
     let xvfb, server, relay, chrome, socket, evaluate;
     let xvfbOutput = '', serverOutput = '', relayOutput = '', chromeOutput = '';
     const exceptions = [], consoleErrors = [], networkSockets = new Map(), pending = new Map();
@@ -166,7 +169,8 @@ async function main() {
                     } else if (frame.opcode === 2 && received) {
                         const packet = Buffer.from(frame.payloadData, 'base64');
                         if (record.binary.length < 256) record.binary.push({ at: params.timestamp, bytes: packet.length,
-                            jpeg: packet.length > 20 && packet.readUInt16BE(16) === 0xffd8,
+                             jpeg: packet.length > 20 && packet.readUInt16BE(16) === 0xffd8,
+                             annexb: packet.length > 20 && (packet.subarray(16, 20).equals(Buffer.from([0, 0, 0, 1])) || packet.subarray(16, 19).equals(Buffer.from([0, 0, 1]))),
                             rect: packet.length >= 16 ? [0, 4, 8, 12].map(offset => packet.readInt32LE(offset)) : [] });
                     } else if (frame.opcode === 8) {
                         const packet = Buffer.from(frame.payloadData, 'base64');
@@ -208,14 +212,15 @@ async function main() {
         assert.ok(cookies.cookies.some(cookie => cookie.name === 'winmng_session' && cookie.httpOnly), 'real HttpOnly login cookie');
         // Shared server defaults intentionally override local scale/FPS. Set
         // those through the authenticated real API, not a fetch interception.
+        const streamChoices = { codec: expectedCodec, encoder: nativeH264 ? 'rust' : 'auto', preset: 'low-latency', fast_mode: false };
         const settings = await evaluate(`(async()=>{
             const response=await fetch(${JSON.stringify(base + '/api/rdp/settings')},{method:'PUT',headers:{'content-type':'application/json'},
-                body:JSON.stringify({allow_input:false,codec:'jpeg',encoder:'auto',preset:'auto',fps:10,scale:1,quality:80,fast_mode:false})});
+                body:JSON.stringify({allow_input:false,...${JSON.stringify(streamChoices)},fps:10,scale:1,quality:80})});
             if(!response.ok)throw new Error('Isolated Remote settings: '+response.status+' '+await response.text());
             return response.json();
         })()`);
-        assert.equal(settings.scale, 1, 'isolated server uses native-size JPEG defaults');
-        await evaluate(`localStorage.setItem('rdp_config_v2',JSON.stringify({codec:'jpeg',encoder:'auto',preset:'auto',fps:'10',scale:'100',quality:'80',resolution:'auto',clipC2S:false,clipS2C:false}));true`);
+        assert.equal(settings.scale, 1, 'isolated server uses native-size stream defaults');
+        await evaluate(`localStorage.setItem('rdp_config_v2',JSON.stringify({...${JSON.stringify(streamChoices)},fps:'10',scale:'100',quality:'80',resolution:'auto',clipC2S:false,clipS2C:false}));true`);
         await call('Page.navigate', { url: base + '/monitor' });
         await until(() => evaluate('typeof getCurrentCfg==="function" && !!document.getElementById("screen-canvas")'), 'embedded /monitor');
         const videos = () => [...networkSockets.values()].filter(record => /\/ws\/rdp$/.test(new URL(record.url).pathname));
@@ -238,13 +243,25 @@ async function main() {
         assert.equal(videos().length, 1, 'first frame does not enter a reconnect loop');
         const first = videos()[0], monitor = state.monitor;
         assert.equal(first.status, 101, 'real browser WebSocket handshake');
-        assert.ok(first.binary.length && first.binary.every(frame => frame.jpeg), 'real JPEG rectangle payloads reach Chromium');
-        assert.ok(first.received.some(frame => frame.value.type === 'desktop_format' && frame.value.codec === 'jpeg'), 'native JPEG metadata');
-        await until(() => first.sent.some(frame => frame.value.type === 'frame_ack'), 'browser acknowledges a successfully decoded JPEG');
+        assert.ok(first.binary.length && first.binary.every(frame => nativeH264 ? frame.annexb && !frame.jpeg : frame.jpeg), 'real negotiated codec payloads reach Chromium');
+        assert.ok(first.received.some(frame => frame.value.type === 'desktop_format' && frame.value.codec === expectedCodec
+            && (!nativeH264 || frame.value.encoder === 'rust')), 'truthful native codec/encoder metadata');
+        assert.ok(!first.received.some(frame => frame.value.type === 'codec_fallback'), 'the requested encoder must work, not silently fall back');
+        await until(() => first.sent.some(frame => frame.value.type === 'frame_ack'), 'browser acknowledges a successfully decoded image');
         await evaluate('window.__originalDesktopSocket=wsConn;true');
+        assert.deepEqual(await evaluate(`(() => {
+            const output=document.getElementById('remote-fps-overlay'),toggle=document.getElementById('setting-show-fps');
+            return [output.hidden,toggle.checked,output.textContent];
+        })()`), [true, false, '0 FPS'], 'small FPS display is opt-in, not the configured FPS');
+        await evaluate(`document.getElementById('setting-show-fps').checked=true;document.getElementById('setting-show-fps').dispatchEvent(new Event('change',{bubbles:true}));true`);
+        assert.deepEqual(await evaluate(`(() => {
+            const output=document.getElementById('remote-fps-overlay'),style=getComputedStyle(output);
+            return [output.hidden,style.pointerEvents,parseFloat(style.fontSize),JSON.parse(localStorage.getItem('rdp_config_v2')).showFps];
+        })()`), [false, 'none', 11, true], 'FPS preference persists locally and cannot intercept desktop input');
         await paint('#0000ff');
         await visibleColor(2);
         await until(() => first.binary.length >= 2, 'real changed blue frame');
+        await until(() => evaluate(`/^[1-9]\\d* FPS$/.test(document.getElementById('remote-fps-overlay').textContent)`), 'FPS counts a decoded, drawn changed frame');
         const beforeIdle = first.binary.length;
         // Exceeds the five-second backend frame-stall threshold. An unchanged,
         // acknowledged desktop is idle, not broken, and must retain its socket.
@@ -253,8 +270,23 @@ async function main() {
         assert.ok(isColor(state, 2) && !state.loadingVisible, `idle desktop stays visible: ${JSON.stringify(state)}`);
         assert.equal(state.readyState, 1);
         assert.equal(videos().length, 1, 'idle desktop survives >5 seconds without reconnecting');
-        assert.equal(first.binary.length, beforeIdle, 'idle capture does not manufacture repeat JPEG frames');
+        assert.equal(first.binary.length, beforeIdle, 'idle capture does not manufacture repeat frames');
+        assert.equal(await evaluate('document.getElementById("remote-fps-overlay").textContent'), '0 FPS', 'idle FPS expires instead of showing the requested 10 FPS');
         assert.equal(await evaluate('wsConn===window.__originalDesktopSocket'), true);
+
+        if (nativeH264) {
+            const latestFormat = () => first.received.filter(frame => frame.value.type === 'desktop_format').at(-1)?.value;
+            let streamId = latestFormat().stream_id;
+            for (const quality of [10, 100, 80]) {
+                await evaluate(`document.getElementById('setting-quality').value=${quality};document.getElementById('setting-quality').dispatchEvent(new Event('change',{bubbles:true}));true`);
+                await until(() => latestFormat().stream_id > streamId && latestFormat().key, 'quality-only update restarts with an independently decodable image');
+                streamId = latestFormat().stream_id;
+                await visibleColor(2);
+                assert.equal(first.sent.at(-1).value.type === 'frame_ack' || first.sent.at(-1).value.quality === quality, true);
+                assert.ok(first.sent.some(frame => frame.value.quality === quality && frame.value.fast_mode === false), 'actual quality slider value is sent on the existing stream');
+            }
+            assert.equal(videos().length, 1, 'quality changes do not reconnect the browser');
+        }
 
         // Exercise actual scale/dimension changes before choosing a fixed
         // resolution ceiling; both controls must update the existing stream.
@@ -280,9 +312,10 @@ async function main() {
         state = await visibleColor(1);
         await until(() => recovered.binary.length && recovered.sent.some(frame => frame.value.type === 'frame_ack'), 'fresh first frame is decoded and acknowledged after reconnect');
         assert.deepEqual(recovered.binary[0].rect, [0, 0, 640, 480], 'reconnect starts with a complete first frame');
-        assert.equal(recovered.binary[0].jpeg, true);
+        assert.equal(nativeH264 ? recovered.binary[0].annexb : recovered.binary[0].jpeg, true);
         assert.deepEqual([state.width, state.height], [640, 480]);
         assert.equal((await snapshot()).monitor, monitor);
+        assert.deepEqual(await evaluate(`[document.getElementById('setting-show-fps').checked,document.getElementById('remote-fps-overlay').hidden]`), [true, false], 'FPS setting survives stream reconnect');
         assert.equal(await evaluate('wsConn!==window.__originalDesktopSocket && getCurrentCfg().resolution==="854x480"'), true, 'reconnect retains stream settings');
         await pause(2250);
         assert.equal(videos().length, 2, 'recovered first frame does not trigger another reconnect');
@@ -291,7 +324,8 @@ async function main() {
         assert.deepEqual(videos().flatMap(record => record.errors), [], 'no native WebSocket transport errors');
         const closeEvents = await evaluate('__remoteConnectionEvents.filter(event=>event.type==="close")');
         assert.equal(closeEvents.length, 1, `only the explicit disconnect closes the viewer: ${JSON.stringify(closeEvents)}`);
-        console.log(`Remote connection Chromium smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}: embedded cookie-authenticated /monitor, real X11 JPEG green→blue pixels, 6.25 s idle without reconnect, live scale/resolution on the same socket, and fresh green first frame after ${Math.round(reconnectMs)} ms reconnect. Close events: ${JSON.stringify(closeEvents)}`);
+        assert.ok(videos().every(record => !record.received.some(frame => frame.value.type === 'codec_fallback')), 'no codec fallback during scale/resolution/reconnect');
+        console.log(`Remote connection Chromium smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}: embedded cookie-authenticated /monitor, real X11 ${nativeH264 ? 'Rust H.264 without FFmpeg' : 'JPEG'} green→blue pixels, 6.25 s idle without reconnect, live scale/resolution on the same socket, and fresh green first frame after ${Math.round(reconnectMs)} ms reconnect. Close events: ${JSON.stringify(closeEvents)}`);
     } catch (error) {
         let page;
         if (evaluate) page = await evaluate(`({url:location.href,loading:document.getElementById('loading-txt')?.textContent,

@@ -1,7 +1,8 @@
 [package]
 name = "winmng"
-version = "2.0.10"
+version = "2.0.11"
 edition = "2024"
+rust-version = "1.95"
 description = "Lightweight native Rust server manager and forwarding relay"
 license = "MIT"
 
@@ -32,6 +33,7 @@ subtle = "2"
 url = "2"
 libc = "0.2"
 turbojpeg = { version = "1.6", default-features = false, features = ["cmake", "require-simd"] }
+oxideav-h264 = { version = "=0.2.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

@@ -15,6 +15,8 @@ window.WinMNGSettings?.registerTranslations({
         "Move or hide remote controls": "Kéo hoặc ẩn thanh điều khiển",
         "Keyboard": "Bàn phím",
         "Show shortcut keys": "Hiện hàng phím tắt",
+        "Show FPS": "Hiện FPS",
+        "Displayed frames per second": "Số khung hình thực hiển thị mỗi giây",
         "Full screen": "Toàn màn hình",
         "Toggle audio": "Bật/tắt âm thanh",
         "Connecting to WebSocket...": "Kết nối WebSocket...",
@@ -30,6 +32,8 @@ window.WinMNGSettings?.registerTranslations({
         "Stream limit": "Độ phân giải tối đa",
         "Scale": "Tỷ lệ",
         "JPEG quality": "Chất lượng JPEG",
+        "Video quality": "Chất lượng video",
+        "Changing quality turns off Fast mode.": "Đổi chất lượng sẽ tắt Chế độ nhanh.",
         "Stream profile": "Chế độ truyền",
         "No displays found": "Chưa tìm thấy màn hình",
         "Low data": "Tiết kiệm",
@@ -56,6 +60,10 @@ window.WinMNGSettings?.registerTranslations({
         "Saved.": "Đã lưu.",
         "Codec": "Bộ mã hóa",
         "Encoder": "Trình mã hóa",
+        "Auto (Rust CPU, built-in)": "Tự động (Rust CPU, tích hợp)",
+        "CPU (Rust, built-in)": "CPU (Rust, tích hợp)",
+        "Rust (CPU, built-in)": "Rust (CPU, tích hợp)",
+        "FFmpeg / libx264 (optional)": "FFmpeg / libx264 (tùy chọn)",
         "Preset": "Thiết lập mã hóa",
         "Fast mode": "Chế độ nhanh",
         "On": "Bật",
@@ -146,6 +154,24 @@ window.WinMNGSettings?.registerTranslations({
         overflow-wrap: anywhere;
         pointer-events: none;
     }
+
+    #remote-fps-overlay {
+        position: absolute;
+        top: max(8px, env(safe-area-inset-top));
+        left: max(8px, env(safe-area-inset-left));
+        z-index: 30;
+        padding: 2px 5px;
+        border-radius: 3px;
+        background: #0009;
+        color: #fff;
+        font: 11px/1.4 ui-monospace, monospace;
+        font-variant-numeric: tabular-nums;
+        white-space: nowrap;
+        pointer-events: none;
+        user-select: none;
+        -webkit-user-select: none;
+    }
+    #remote-fps-overlay[hidden] { display: none; }
 
     #remote-controls {
         position: absolute;
@@ -458,6 +484,7 @@ window.WinMNGSettings?.registerTranslations({
         </div>
     </div>
     <div id="loading-txt" role="status"></div>
+    <div id="remote-fps-overlay" hidden title="Displayed frames per second" data-i18n-title="Displayed frames per second" aria-live="off">0 FPS</div>
     <div id="remote-viewport">
         <div id="monitor-box">
             <div id="interaction-layer"
@@ -482,6 +509,10 @@ window.WinMNGSettings?.registerTranslations({
                     <label class="rdp-toggle">
                         <span data-i18n="Show shortcut keys">Show shortcut keys</span>
                         <input id="setting-show-keybar" type="checkbox" checked>
+                    </label>
+                    <label class="rdp-toggle">
+                        <span data-i18n="Show FPS">Show FPS</span>
+                        <input id="setting-show-fps" type="checkbox" role="switch" onchange="toggleDesktopFps()">
                     </label>
                     <label class="rdp-toggle">
                         <span data-i18n="Toggle audio">Toggle audio</span>
@@ -522,22 +553,25 @@ window.WinMNGSettings?.registerTranslations({
                         <input type="range" id="setting-scale" min="10" max="100" value="70" oninput="document.getElementById('val-scale').innerText=this.value" onchange="updateRDPConfig()">
                     </div>
                     <div class="rdp-setting">
-                        <label for="setting-quality" class="rdp-label"><span data-i18n="JPEG quality">JPEG quality</span>: <b id="val-quality">70</b>%</label>
-                        <input type="range" id="setting-quality" min="10" max="100" value="70" oninput="document.getElementById('val-quality').innerText=this.value" onchange="updateRDPConfig()">
+                        <label for="setting-quality" class="rdp-label"><span id="rdp-quality-label" data-i18n="JPEG quality">JPEG quality</span>: <b id="val-quality">70</b>%</label>
+                        <input type="range" id="setting-quality" min="10" max="100" value="70" oninput="document.getElementById('val-quality').innerText=this.value" onchange="updateRDPQuality()">
+                        <p id="rdp-quality-hint" class="rdp-status" hidden data-i18n="Changing quality turns off Fast mode.">Changing quality turns off Fast mode.</p>
                     </div>
                     <div class="rdp-setting">
                         <label for="setting-codec" class="rdp-label" data-i18n="Codec">Codec</label>
                         <select id="setting-codec" class="rdp-field" onchange="updateRDPConfig('codec')">
                             <option value="jpeg">JPEG (built-in)</option>
-                            <option value="h264">H.264 (FFmpeg)</option>
+                            <option value="h264">H.264</option>
                         </select>
                         <p id="rdp-codec-status" class="rdp-status" role="status" aria-live="polite"></p>
                     </div>
                     <div class="rdp-setting" id="setting-encoder-group" style="display:none;">
                         <label for="setting-encoder" class="rdp-label" data-i18n="Encoder">Encoder</label>
                         <select id="setting-encoder" class="rdp-field" onchange="updateRDPConfig('encoder')">
-                            <option value="auto">Auto</option>
-                            <option value="cpu">CPU libx264</option>
+                            <option value="auto" data-i18n="Auto (Rust CPU, built-in)">Auto (Rust CPU, built-in)</option>
+                            <option value="cpu" data-i18n="CPU (Rust, built-in)">CPU (Rust, built-in)</option>
+                            <option value="rust" data-i18n="Rust (CPU, built-in)">Rust (CPU, built-in)</option>
+                            <option value="libx264" data-i18n="FFmpeg / libx264 (optional)">FFmpeg / libx264 (optional)</option>
                             <option value="gpu">Auto GPU</option>
                             <option value="h264_nvenc">NVIDIA NVENC</option>
                             <option value="h264_qsv">Intel QSV</option>
@@ -1060,15 +1094,87 @@ window.WinMNGSettings?.registerTranslations({
     let desktopMonitorPreference = '';
     let desktopVideoFallback = '';
     let localStreamChoices = {};
+    let desktopFpsMeter = null;
+    function syncDesktopFpsOverlay() {
+        const output = document.getElementById('remote-fps-overlay');
+        if (output) output.hidden = !document.getElementById('setting-show-fps')?.checked;
+        desktopFpsMeter?.sync();
+    }
+    function toggleDesktopFps() {
+        syncDesktopFpsOverlay();
+        // This is a browser-only display preference. Do not pin inherited
+        // stream defaults or send an unsupported field to the settings API.
+        let cfg = {};
+        try {
+            const saved = JSON.parse(localStorage.getItem(RDP_STORAGE_KEY) || '{}');
+            if (saved && typeof saved === 'object' && !Array.isArray(saved)) cfg = saved;
+        } catch (_) {}
+        if (document.getElementById('setting-show-fps').checked) cfg.showFps = true;
+        else delete cfg.showFps;
+        try { localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(cfg)); } catch (_) {}
+    }
+    function createDesktopFpsMeter(output, isCurrent) {
+        if (!output) return { rendered() {}, reset() {}, sync() {}, stop() {} };
+        // A fixed one-second rolling window stays bounded even after bursts.
+        const buckets = new Array(20).fill(null), bucketMs = 50;
+        let timer = null, presentation = null, stopped = false;
+        const active = () => !stopped && isCurrent() && !output.hidden && document.visibilityState !== 'hidden';
+        function publish(frames) {
+            const text = `${frames} FPS`;
+            if (output.textContent !== text) output.textContent = text;
+        }
+        function reset() {
+            if (presentation !== null) cancelAnimationFrame(presentation);
+            presentation = null;
+            buckets.fill(null);
+            publish(0);
+        }
+        function pause() {
+            if (timer !== null) clearInterval(timer);
+            timer = null;
+            reset();
+        }
+        function refresh() {
+            if (!active()) { pause(); return; }
+            const tick = Math.floor(performance.now() / bucketMs);
+            publish(buckets.reduce((sum, bucket) => sum + (bucket && tick >= bucket.tick
+                && tick - bucket.tick < buckets.length ? bucket.frames : 0), 0));
+        }
+        function sync() {
+            pause();
+            if (active()) timer = setInterval(refresh, 250);
+        }
+        function count() {
+            if (!active()) return;
+            const tick = Math.floor(performance.now() / bucketMs), index = tick % buckets.length;
+            if (buckets[index]?.tick !== tick) buckets[index] = { tick, frames: 0 };
+            buckets[index].frames++;
+        }
+        function rendered() {
+            if (!active()) return;
+            // JPEG tiles and rapid H.264 outputs can overwrite the same canvas
+            // before repaint. Count at most once per browser presentation;
+            // decode completion and ACKs remain immediate for both codecs.
+            if (presentation === null) presentation = requestAnimationFrame(() => {
+                presentation = null;
+                count();
+            });
+        }
+        function stop() {
+            if (stopped) return;
+            stopped = true;
+            pause();
+        }
+        return { rendered, reset, sync, stop };
+    }
     function normalizeStreamChoices(cfg) {
-        const encoders = ['auto', 'cpu', 'gpu', 'h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi'];
+        const encoders = ['auto', 'cpu', 'rust', 'libx264', 'gpu', 'h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi'];
         const presets = ['auto', 'low-latency', 'ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium',
             'slow', 'slower', 'veryslow', 'fastest', 'slowest', 'speed', 'balanced', 'quality',
             'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'];
-        const encoder = cfg.encoder === 'libx264' ? 'cpu' : cfg.encoder;
         return {
             codec: cfg.codec === 'h264' ? 'h264' : 'jpeg',
-            encoder: encoders.includes(encoder) ? encoder : 'auto',
+            encoder: encoders.includes(cfg.encoder) ? cfg.encoder : 'auto',
             preset: presets.includes(cfg.preset) ? cfg.preset : 'auto',
             fast_mode: cfg.fast_mode === true
         };
@@ -1084,8 +1190,7 @@ window.WinMNGSettings?.registerTranslations({
     function validSavedStreamChoices(cfg) {
         const normalized = normalizeStreamChoices(cfg), choices = {};
         for (const name of ['codec', 'encoder', 'preset']) {
-            if (cfg[name] === normalized[name] || (name === 'encoder' && cfg[name] === 'libx264'))
-                choices[name] = normalized[name];
+            if (cfg[name] === normalized[name]) choices[name] = normalized[name];
         }
         if (typeof cfg.fast_mode === 'boolean') choices.fast_mode = cfg.fast_mode;
         return choices;
@@ -1099,6 +1204,14 @@ window.WinMNGSettings?.registerTranslations({
         document.getElementById('setting-encoder-group').style.display = video ? '' : 'none';
         document.getElementById('setting-preset-group').style.display = video ? '' : 'none';
         document.getElementById('val-fast-mode').textContent = remoteText(cfg.fast_mode ? 'On' : 'Off');
+        const qualityLabel = document.getElementById('rdp-quality-label');
+        if (qualityLabel) {
+            qualityLabel.dataset.i18n = video ? 'Video quality' : 'JPEG quality';
+            qualityLabel.textContent = remoteText(qualityLabel.dataset.i18n);
+        }
+        document.getElementById('setting-quality').disabled = false;
+        const qualityHint = document.getElementById('rdp-quality-hint');
+        if (qualityHint) qualityHint.hidden = !cfg.fast_mode;
         const reason = desktopVideoFallback || (!desktopVideoAvailable()
             ? 'H.264 needs WebCodecs on HTTPS or localhost. Using JPEG for this connection.' : '');
         document.getElementById('rdp-codec-status').textContent = video && reason ? remoteText(reason) : '';
@@ -1131,7 +1244,8 @@ window.WinMNGSettings?.registerTranslations({
             monitorKey: desktopMonitorPreference,
             resolution: document.getElementById('setting-resolution').value,
             clipC2S: document.getElementById('setting-clip-c2s').checked,
-            clipS2C: document.getElementById('setting-clip-s2c').checked
+            clipS2C: document.getElementById('setting-clip-s2c').checked,
+            ...(document.getElementById('setting-show-fps')?.checked ? { showFps: true } : {})
         };
         try { localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(cfg)); } catch (_) {}
     }
@@ -1141,6 +1255,9 @@ window.WinMNGSettings?.registerTranslations({
             if (!saved) return;
             const cfg = JSON.parse(saved);
             if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return;
+            const showFps = document.getElementById('setting-show-fps');
+            if (showFps) showFps.checked = cfg.showFps === true;
+            syncDesktopFpsOverlay();
             localStreamChoices = validSavedStreamChoices(cfg);
             restoreStreamChoices(localStreamChoices);
             if (cfg.fps) { document.getElementById('setting-fps').value = cfg.fps; document.getElementById('val-fps').innerText = cfg.fps; }
@@ -1162,6 +1279,7 @@ window.WinMNGSettings?.registerTranslations({
                 if (!(name in localStreamChoices)) delete migrated[name];
             }
             delete migrated.decoder;
+            if ('showFps' in migrated && typeof migrated.showFps !== 'boolean') delete migrated.showFps;
             if (JSON.stringify(migrated) !== JSON.stringify(cfg)) {
                 try { localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(migrated)); } catch (_) {}
             }
@@ -1206,6 +1324,12 @@ window.WinMNGSettings?.registerTranslations({
             document.getElementById('val-' + name).textContent = values[i];
         }
         document.getElementById('setting-resolution').value = 'auto';
+        return updateRDPConfig();
+    }
+    function updateRDPQuality() {
+        // An explicit quality choice must not be silently replaced by Fast's
+        // speed/quality override. Persist both changes through the usual path.
+        document.getElementById('setting-fast-mode').checked = false;
         return updateRDPConfig();
     }
     async function updateRDPConfig(change) {
@@ -1271,6 +1395,9 @@ window.WinMNGSettings?.registerTranslations({
         let acknowledgeFrames = false;
         let recoverFrame = false, streamError = '', ended = false, renderedCodec = 'JPEG';
         const isCurrent = () => !ended && switchToken === rdpSwitchToken;
+        const fpsMeter = createDesktopFpsMeter(document.getElementById('remote-fps-overlay'), isCurrent);
+        desktopFpsMeter = fpsMeter;
+        fpsMeter.sync();
         const stats = document.getElementById('rdp-stream-stats');
         let started = 0, frames = 0, bytes = 0;
         let statsTimer;
@@ -1290,10 +1417,12 @@ window.WinMNGSettings?.registerTranslations({
                     syncCodecControls();
                 }
                 recoverFrame = true;
+                fpsMeter.reset();
                 connection.close(1000, 'Request a fresh desktop frame');
             },
             (codec = 'jpeg') => {
                 if (connection.readyState !== 1 || !isCurrent() || recoverFrame) return;
+                fpsMeter.rendered(codec);
                 renderedCodec = codec === 'h264' ? 'H.264' : 'JPEG';
                 if (streamError) {
                     streamError = '';
@@ -1308,7 +1437,7 @@ window.WinMNGSettings?.registerTranslations({
                     bytes = 0;
                 } else frames++;
             }, () => connection.desktopVideoNegotiated === true, () => !acknowledgeFrames);
-        stopDesktopRenderer = () => { if (statsTimer) clearInterval(statsTimer); renderer.stop(); };
+        stopDesktopRenderer = () => { if (statsTimer) clearInterval(statsTimer); renderer.stop(); fpsMeter.stop(); };
 
         connection.onmessage = (ev) => {
             if (!isCurrent() || recoverFrame) return;
@@ -1330,6 +1459,7 @@ window.WinMNGSettings?.registerTranslations({
                     return;
                 }
                 if (message.error) {
+                    fpsMeter.reset();
                     const error = String(message.error).slice(0, 512);
                     streamError = remoteText(error);
                     showStreamStatus(error);
@@ -1354,6 +1484,7 @@ window.WinMNGSettings?.registerTranslations({
             ended = true;
             if (statsTimer) clearInterval(statsTimer);
             renderer.stop();
+            fpsMeter.stop();
             clearDesktopInputSocket(connection);
             if (switchToken !== rdpSwitchToken) return;
             if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
@@ -1444,6 +1575,15 @@ window.WinMNGSettings?.registerTranslations({
             stop();
             onFailure(codec);
         }
+        function validVideoColorSpace(color) {
+            if (color === undefined) return true; // Legacy/optional encoders keep their bitstream defaults.
+            const fields = ['primaries', 'transfer', 'matrix', 'fullRange'];
+            return color !== null && typeof color === 'object' && !Array.isArray(color)
+                && Object.keys(color).length === fields.length
+                && fields.every(key => Object.prototype.hasOwnProperty.call(color, key))
+                && color.primaries === 'smpte170m' && color.transfer === 'smpte170m'
+                && color.matrix === 'smpte170m' && color.fullRange === false;
+        }
         function videoFormat(value) {
             return value.video_protocol === 1 && value.bitstream === 'annexb'
                 && /^avc1\.[\da-f]{6}$/i.test(value.codec_string)
@@ -1452,7 +1592,8 @@ window.WinMNGSettings?.registerTranslations({
                 && value.coded_width === value.width + value.width % 2
                 && value.coded_height === value.height + value.height % 2
                 && ['stream_id', 'sequence', 'timestamp', 'packet_bytes'].every(key => Number.isSafeInteger(value[key]) && value[key] >= 0)
-                && value.packet_bytes >= 17 && value.packet_bytes <= maxJpegBytes && typeof value.key === 'boolean';
+                && value.packet_bytes >= 17 && value.packet_bytes <= maxJpegBytes && typeof value.key === 'boolean'
+                && validVideoColorSpace(value.color_space);
         }
         function validAccessUnit(data, meta) {
             const bytes = new Uint8Array(data, 16);
@@ -1479,7 +1620,7 @@ window.WinMNGSettings?.registerTranslations({
         }
         async function decodeVideo(item) {
             const meta = item.video;
-            const key = `${meta.stream_id}:${meta.codec_string}:${meta.coded_width}:${meta.coded_height}`;
+            const key = `${meta.stream_id}:${meta.codec_string}:${meta.coded_width}:${meta.coded_height}:${meta.color_space ? 'smpte170m-limited' : 'bitstream'}`;
             if (key !== decoderKey) {
                 if (!meta.key) { fail('h264'); return; }
                 closeVideo();
@@ -1491,7 +1632,7 @@ window.WinMNGSettings?.registerTranslations({
             try {
                 if (!decoder) {
                     const config = { codec: meta.codec_string, codedWidth: meta.coded_width, codedHeight: meta.coded_height,
-                        optimizeForLatency: true };
+                        optimizeForLatency: true, ...(meta.color_space ? { colorSpace: { ...meta.color_space } } : {}) };
                     // No description: protocol 1 carries Annex B SPS/PPS with IDRs.
                     const support = await VideoDecoder.isConfigSupported(config);
                     if (!current()) return;
@@ -1577,7 +1718,12 @@ window.WinMNGSettings?.registerTranslations({
                 if (data.codec === 'jpeg') { format = null; wireCodec = 'jpeg'; return; }
                 if (data.codec !== 'h264' || !allowVideo() || !videoFormat(data)) { fail(data.codec); return; }
                 if (format) { fail('h264'); return; }
-                format = { ...data };
+                // Native Rust sessions use limited-range BT.601 without SPS
+                // VUI. Copy only the validated WebCodecs fields, never arbitrary
+                // wire properties or a mutable object retained by the sender.
+                format = { ...data, ...(data.color_space ? { color_space: {
+                    primaries: 'smpte170m', transfer: 'smpte170m', matrix: 'smpte170m', fullRange: false
+                } } : {}) };
                 wireCodec = 'h264';
                 return;
             }
@@ -2788,6 +2934,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function startClipS2C(retry = false) { clipboardSync.refresh(retry); }
     document.addEventListener('visibilitychange', () => startClipS2C());
+    document.addEventListener('visibilitychange', () => desktopFpsMeter?.sync());
     window.addEventListener('focus', () => startClipS2C(true));
     window.addEventListener('blur', () => startClipS2C());
 

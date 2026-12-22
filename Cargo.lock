@@ -910,6 +910,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "oxideav-h264"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2e181447b06eaf0400b4dfe7a8d1d74f4b9df5b13da987f3be040f2ce33c180"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pbkdf2"
 version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2154,7 +2163,7 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "winmng"
-version = "2.0.10"
+version = "2.0.11"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -2165,6 +2174,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "minijinja",
+ "oxideav-h264",
  "pbkdf2",
  "portable-pty",
  "reqwest",

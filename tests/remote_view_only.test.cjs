@@ -18,7 +18,7 @@ function fixture() {
         if (!fields.has(id)) {
             const classes = new Set();
             fields.set(id, {
-                checked: false, disabled: false, value: '', textContent: '', style: {},
+                checked: false, disabled: false, value: '', textContent: '', style: {}, dataset: {},
                 classList: { toggle(name, value) { value ? classes.add(name) : classes.delete(name); }, contains: name => classes.has(name) },
                 setAttribute(name, value) { this[name] = String(value); },
                 removeAttribute(name) { delete this[name]; },
@@ -98,13 +98,13 @@ test('server codec choices restore and save independently of input permission', 
     const f = fixture();
     f.sandbox.applyRemoteControls({ allow_input: false, codec: 'h264', encoder: 'libx264', preset: 'veryfast', fast_mode: true }, true);
     assert.equal(f.element('setting-codec').value, 'h264');
-    assert.equal(f.element('setting-encoder').value, 'cpu', 'legacy CPU name maps to the actual selector value');
+    assert.equal(f.element('setting-encoder').value, 'libx264', 'an explicit optional FFmpeg encoder is preserved');
     assert.equal(f.element('setting-preset').value, 'veryfast');
     assert.equal(f.element('setting-fast-mode').checked, true);
     assert.equal(f.element('setting-encoder-group').style.display, '');
     const saving = f.sandbox.saveRemoteControls(false); await tick();
-    assert.deepEqual(f.saves[0].patch, { fps: 25, quality: 70, scale: 0.7, codec: 'h264', encoder: 'cpu', preset: 'veryfast', fast_mode: true });
-    f.saves.shift().resolve({ codec: 'h264', encoder: 'cpu', preset: 'veryfast', fast_mode: true });
+    assert.deepEqual(f.saves[0].patch, { fps: 25, quality: 70, scale: 0.7, codec: 'h264', encoder: 'libx264', preset: 'veryfast', fast_mode: true });
+    f.saves.shift().resolve({ codec: 'h264', encoder: 'libx264', preset: 'veryfast', fast_mode: true });
     await saving;
     assert.equal(f.state().enabled, false, 'saving codec settings never enables remote input');
 });

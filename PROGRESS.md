@@ -1,5 +1,15 @@
 # PROGRESS - Nhật ký tiến độ (UNIVERSAL AUTONOMOUS ENGINEER)
 
+## Hiện tại — chuẩn bị v2.0.11
+
+- v2.0.10 đã phát hành đủ tám tài sản; CI binary và installer đều đạt, kể cả
+  installer tự thay sau công bố. v2.0.9 giữ nguyên nháp/tag cũ.
+- Đã tích hợp H.264 CPU thuần Rust, tối ưu damage/JPEG, Quality tắt Fast khi
+  chỉnh thủ công và FPS nhỏ tùy chọn. 265 test Rust, 368 Node đạt (2 skip).
+- Debug/standalone, Chromium capture JPEG/H.264 direct/relay và native Quality
+  direct/relay đã đạt; reconnect 2.007–2.018 ms. Native resize lẻ cũng đạt.
+- Đang push/tag v2.0.11; vẫn phải chờ CI bốn target, xác minh tài sản và công bố.
+
 ## Đính chính — 2026-12-22
 
 - Đây là ghi chép lịch sử; trạng thái hiện tại theo `TODO.md` và `UPDATE.md`.

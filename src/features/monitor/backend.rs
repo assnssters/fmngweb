@@ -1,5 +1,5 @@
 //! Desktop streaming with built-in JPEG damage rectangles and explicitly
-//! negotiated optional FFmpeg H.264 full frames. Both use the same capture API.
+//! negotiated H.264 full frames. Both use the same capture API.
 use crate::config;
 use crate::{ApiError, AppState};
 use axum::{
@@ -193,10 +193,10 @@ struct CaptureConfig {
     frame_ack: bool,
     frame_window: usize,
     h264: Option<remote_h264::EncoderChoice>,
-    // Client-selected codec: "jpeg" (built-in TurboJPEG) or "h264" (FFmpeg
-    // Annex B, protocol 1). Unknown values fall back to JPEG.
+    // Client-selected codec: "jpeg" (built-in TurboJPEG) or "h264" (Annex B,
+    // protocol 1). Unknown values fall back to JPEG.
     codec: String,
-    // Client-selected H.264 encoder alias ("auto", "cpu"/"libx264", "gpu",
+    // H.264 "auto"/"cpu"/"rust" use built-in Rust; explicit "libx264"/"gpu",
     // "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi"). Ignored for JPEG.
     encoder: String,
     // Encoding preset: "auto" (server-chosen), "low-latency", "ultrafast",
@@ -319,7 +319,7 @@ impl CaptureConfig {
     }
     fn encoding_settings(&self) -> (u32, u8, &str) {
         if self.fast_mode {
-            (120, 30, "ultrafast")
+            (config::MAX_REMOTE_FPS, 30, "ultrafast")
         } else {
             (self.fps, self.quality, &self.preset)
         }
@@ -1299,11 +1299,19 @@ fn capture_loop(
         let mut force = previous.len() != pixels.len()
             || last_size != (width, height)
             || last_full.elapsed() >= Duration::from_secs(10);
-        if let Some(mut rect) = damage_rect(pixels, &previous, width, height, force) {
+        let h264 = cfg.h264.filter(|_| !video_failed);
+        // Video always encodes the entire image. Stop at the first changed RGB
+        // pixel instead of finding a tight JPEG rectangle across every row.
+        let damage = if h264.is_some() {
+            full_frame_damage(pixels, &previous, width, height, force)
+        } else {
+            damage_rect(pixels, &previous, width, height, force)
+        };
+        if let Some(mut rect) = damage {
             let mut fallback = None;
             let mut format = None;
             let mut video_packet = None;
-            if let Some(choice) = cfg.h264.filter(|_| !video_failed) {
+            if let Some(choice) = h264 {
                 if video.as_ref().is_some_and(|e| e.size() != (width, height)) {
                     video = None;
                     stream_id += 1;
@@ -1407,6 +1415,40 @@ struct Rect {
     width: u32,
     height: u32,
 }
+fn capture_rect(pixels: &[u8], width: u32, height: u32) -> Option<Rect> {
+    if width == 0
+        || height == 0
+        || width as u64 * height as u64 > MAX_CAPTURE_PIXELS
+        || pixels.len() as u64 != width as u64 * height as u64 * 4
+    {
+        return None;
+    }
+    Some(Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    })
+}
+fn full_frame_damage(
+    current: &[u8],
+    previous: &[u8],
+    width: u32,
+    height: u32,
+    full: bool,
+) -> Option<Rect> {
+    let rect = capture_rect(current, width, height)?;
+    (full
+        || current.len() != previous.len()
+        || current
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(previous.as_chunks::<4>().0)
+            // Capture providers may change the unused alpha/padding byte.
+            .any(|(a, b)| a[..3] != b[..3]))
+    .then_some(rect)
+}
 fn damage_rect(
     current: &[u8],
     previous: &[u8],
@@ -1414,20 +1456,9 @@ fn damage_rect(
     height: u32,
     full: bool,
 ) -> Option<Rect> {
-    if width == 0
-        || height == 0
-        || width as u64 * height as u64 > MAX_CAPTURE_PIXELS
-        || current.len() as u64 != width as u64 * height as u64 * 4
-    {
-        return None;
-    }
+    let rect = capture_rect(current, width, height)?;
     if full || current.len() != previous.len() {
-        return Some(Rect {
-            x: 0,
-            y: 0,
-            width,
-            height,
-        });
+        return Some(rect);
     }
     let (mut minx, mut miny, mut maxx, mut maxy) = (width, height, 0, 0);
     for y in 0..height {
@@ -1466,12 +1497,23 @@ fn damage_rect(
 struct JpegEncoder {
     compressor: turbojpeg::Compressor,
     buffer: Vec<u8>,
+    quality: Option<u8>,
+    buffer_limit: Option<JpegBufferLimit>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JpegBufferLimit {
+    width: u32,
+    height: u32,
+    subsamp: turbojpeg::Subsamp,
+    bytes: usize,
 }
 impl JpegEncoder {
     fn new() -> Result<Self, String> {
         Ok(Self {
             compressor: turbojpeg::Compressor::new().map_err(|e| e.to_string())?,
             buffer: Vec::new(),
+            quality: None,
+            buffer_limit: None,
         })
     }
 
@@ -1506,13 +1548,37 @@ impl JpegEncoder {
         } else {
             turbojpeg::Subsamp::None
         };
-        self.compressor
-            .set_quality(quality as i32)
-            .and_then(|()| self.compressor.set_subsamp(subsamp))
-            .map_err(|e| e.to_string())?;
-        let limit = turbojpeg::compressed_buf_len(r.width as usize, r.height as usize, subsamp)
-            .map_err(|e| e.to_string())?
-            .min(MAX_JPEG_BYTES - 16);
+        if self.quality != Some(quality) {
+            // Native settings persist on the worker-owned compressor. Invalidate
+            // the cache first so a partially failed update cannot leave it stale.
+            self.quality = None;
+            self.compressor
+                .set_quality(quality as i32)
+                .and_then(|()| self.compressor.set_subsamp(subsamp))
+                .map_err(|e| e.to_string())?;
+            self.quality = Some(quality);
+        }
+        let limit = match self.buffer_limit {
+            Some(cached)
+                if (cached.width, cached.height, cached.subsamp)
+                    == (r.width, r.height, subsamp) =>
+            {
+                cached.bytes
+            }
+            _ => {
+                let bytes =
+                    turbojpeg::compressed_buf_len(r.width as usize, r.height as usize, subsamp)
+                        .map_err(|e| e.to_string())?
+                        .min(MAX_JPEG_BYTES - 16);
+                self.buffer_limit = Some(JpegBufferLimit {
+                    width: r.width,
+                    height: r.height,
+                    subsamp,
+                    bytes,
+                });
+                bytes
+            }
+        };
         let start = r.y as usize * row_bytes + r.x as usize * 4;
         let jpeg = self.compress_bounded(
             turbojpeg::Image {
@@ -1537,6 +1603,9 @@ impl JpegEncoder {
         image: turbojpeg::Image<&[u8]>,
         limit: usize,
     ) -> Result<&[u8], String> {
+        if limit == 0 || limit > MAX_JPEG_BYTES - 16 {
+            return Err("Invalid JPEG frame buffer limit".into());
+        }
         let mut len = self
             .buffer
             .len()
@@ -1548,10 +1617,17 @@ impl JpegEncoder {
                     .try_reserve_exact(len - self.buffer.len())
                     .map_err(|e| e.to_string())?;
             }
-            self.buffer.resize(len, 0);
+            // Retain initialized scratch after a smaller damage rectangle, so
+            // returning to a larger frame does not zero the same memory again.
+            if self.buffer.len() < len {
+                self.buffer.resize(len, 0);
+            }
             // A borrowed output disables native reallocations, enforcing the
             // frame limit inside TurboJPEG rather than after compression.
-            match self.compressor.compress_to_slice(image, &mut self.buffer) {
+            match self
+                .compressor
+                .compress_to_slice(image, &mut self.buffer[..len])
+            {
                 Ok(written) => return Ok(&self.buffer[..written]),
                 Err(turbojpeg::Error::TurboJpegError(message))
                     if message == "Buffer passed to JPEG library is too small" =>
@@ -2042,7 +2118,7 @@ async fn rdp_capabilities(
         value["h264"] = video;
         value["video_protocol"] = json!(1);
         value["max_frame_bytes"] = json!(MAX_JPEG_BYTES);
-        value["video_framing"] = json!({"header_bytes":16,"rectangle":"four signed int32 little-endian x,y,width,height","h264":"one full-frame Annex B access unit per binary message; x=y=0; inline SPS/PPS on every IDR","metadata":"desktop_format immediately precedes its binary frame","timestamp_unit":"microseconds","encoder_aliases":{"auto":"CPU libx264","cpu":"libx264","gpu":"try NVENC, QSV, then platform AMF/VAAPI; never CPU"},"fallback":"codec_fallback JSON then desktop_format codec=jpeg and existing JPEG rectangle protocol"});
+        value["video_framing"] = json!({"header_bytes":16,"rectangle":"four signed int32 little-endian x,y,width,height","h264":"one full-frame Annex B access unit per binary message; x=y=0; inline SPS/PPS on every IDR","metadata":"desktop_format immediately precedes its binary frame","timestamp_unit":"microseconds","encoder_aliases":{"auto":"rust","cpu":"rust","rust":"built-in pure-Rust CPU","libx264":"optional FFmpeg CPU","gpu":"try NVENC, QSV, then platform AMF/VAAPI; never CPU"},"fallback":"codec_fallback JSON then desktop_format codec=jpeg and existing JPEG rectangle protocol"});
         value
     }).await.map_err(|e| desktop_error(e.to_string()))?;
     Ok(Json(value))
@@ -3623,7 +3699,10 @@ mod tests {
             assert_eq!(cfg.encoder_identity().quality, fast.quality);
             cfg.update(&json!({"fast_mode":true}));
             let forced_fast = cfg.encoder_identity();
-            assert_eq!((forced_fast.fps, forced_fast.quality), (120, 30));
+            assert_eq!(
+                (forced_fast.fps, forced_fast.quality),
+                (config::MAX_REMOTE_FPS, 30)
+            );
             assert_eq!(forced_fast.preset, fast.preset);
             cfg.update(&json!({"preset":"slow"}));
             assert_eq!(
@@ -3638,6 +3717,52 @@ mod tests {
         let initial = jpeg.encoder_identity();
         jpeg.update(&json!({"preset":"slow"}));
         assert_eq!(jpeg.encoder_identity(), initial, "JPEG has no video preset");
+    }
+    #[test]
+    fn fast_mode_uses_the_fps_cap_without_overwriting_saved_encoding_preferences() {
+        let mut cfg = CaptureConfig::default();
+        cfg.update(&json!({
+            "codec":"h264","video_protocol":1,"encoder":"cpu",
+            "fps":37,"quality":91,"preset":"medium"
+        }));
+        assert_eq!(cfg.encoding_settings(), (37, 91, "medium"));
+        cfg.update(&json!({"fast_mode":true}));
+        let fast = cfg.encoder_identity();
+        assert_eq!(
+            cfg.encoding_settings(),
+            (config::MAX_REMOTE_FPS, 30, "ultrafast")
+        );
+        assert_eq!(
+            (cfg.fps, cfg.quality, cfg.preset.as_str()),
+            (37, 91, "medium")
+        );
+        let mut forwarded = CaptureConfig::default();
+        forwarded.update(&cfg.json());
+        assert_eq!(forwarded.encoder_identity(), fast);
+        assert_eq!((forwarded.fps, forwarded.quality), (37, 91));
+        assert!(!forwarded.allow_input);
+
+        cfg.update(&json!({"fps":0,"quality":95,"preset":"slow"}));
+        assert_eq!(cfg.encoder_identity(), fast);
+        cfg.update(&json!({"fast_mode":false}));
+        assert_eq!(cfg.encoding_settings(), (1, 95, "slow"));
+        assert!(!cfg.allow_input);
+
+        for requested in [-1., 0., 1., 59.9, config::MAX_REMOTE_FPS as f64 + 1., 1e15] {
+            cfg.update(&json!({"fps":requested}));
+            let bounded = requested.clamp(1., config::MAX_REMOTE_FPS as f64) as u32;
+            assert_eq!(cfg.encoding_settings().0, bounded);
+            cfg.update(&json!({"fast_mode":true}));
+            assert_eq!(cfg.encoding_settings().0, config::MAX_REMOTE_FPS);
+            assert_eq!(cfg.fps, bounded);
+            cfg.update(&json!({"fast_mode":false}));
+            assert_eq!(cfg.encoding_settings().0, bounded);
+        }
+        let fps = cfg.fps;
+        for invalid in ["NaN", "inf", "-inf", "not-a-number"] {
+            cfg.update(&json!({"fps":invalid}));
+            assert_eq!(cfg.fps, fps);
+        }
     }
     #[test]
     fn unknown_preset_preferences_are_bounded_and_safe_when_forwarded_to_agents() {
@@ -3677,6 +3802,84 @@ mod tests {
                 height: 4
             })
         );
+    }
+    #[test]
+    fn whole_frame_damage_agrees_with_jpeg_rgb_detection_and_ignores_padding() {
+        for (width, height) in [(1, 1), (3, 5), (17, 3)] {
+            let base = [7, 11, 19, 0].repeat((width * height) as usize);
+            let mut now = base.clone();
+            let full = Rect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            for alpha in now.iter_mut().skip(3).step_by(4) {
+                *alpha = 255;
+            }
+            assert_eq!(full_frame_damage(&now, &base, width, height, false), None);
+            assert_eq!(damage_rect(&now, &base, width, height, false), None);
+            for pixel in 0..width * height {
+                for channel in 0..3 {
+                    let at = pixel as usize * 4 + channel;
+                    now[at] ^= 1;
+                    assert_eq!(
+                        full_frame_damage(&now, &base, width, height, false),
+                        Some(full)
+                    );
+                    assert_eq!(
+                        damage_rect(&now, &base, width, height, false),
+                        Some(Rect {
+                            x: pixel % width,
+                            y: pixel / width,
+                            width: 1,
+                            height: 1,
+                        })
+                    );
+                    now[at] ^= 1;
+                }
+            }
+            assert_eq!(full_frame_damage(&now, &base, width, height, false), None);
+            for previous in [base.as_slice(), &[], &base[..base.len() - 1]] {
+                assert_eq!(
+                    full_frame_damage(&now, previous, width, height, true),
+                    Some(full),
+                    "configuration/periodic refresh always sends a full frame"
+                );
+                assert_eq!(
+                    full_frame_damage(&now, previous, width, height, false),
+                    (previous.len() != now.len()).then_some(full)
+                );
+            }
+        }
+    }
+    #[test]
+    fn both_damage_scans_reject_invalid_frames_even_for_forced_refreshes() {
+        let pixels = [0; 65];
+        for (width, height, len) in [
+            (0, 4, 64),
+            (4, 0, 64),
+            (4, 4, 63),
+            (4, 4, 65),
+            (2, 2, 15),
+            (1, 1, 0),
+            (1, 1, 5),
+            (4096, 4096, 64),
+            (u32::MAX, u32::MAX, 64),
+        ] {
+            for full in [false, true] {
+                for previous in [&pixels[..], &pixels[..9], &[]] {
+                    assert_eq!(
+                        full_frame_damage(&pixels[..len], previous, width, height, full),
+                        None
+                    );
+                    assert_eq!(
+                        damage_rect(&pixels[..len], previous, width, height, full),
+                        None
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn jpeg_frame_matches_existing_browser_protocol() {
@@ -3798,6 +4001,81 @@ mod tests {
                     .encode_rect(&image.pixels, stride, rect, clamped)
                     .unwrap()
             );
+        }
+    }
+    #[test]
+    fn turbojpeg_retains_scratch_and_cached_settings_across_small_damage_rectangles() {
+        let image = turbojpeg::Image::mandelbrot(128, 96, turbojpeg::PixelFormat::BGRA);
+        let full = Rect {
+            x: 0,
+            y: 0,
+            width: 128,
+            height: 96,
+        };
+        let mut encoder = JpegEncoder::new().unwrap();
+        let packet = encoder.encode_rect(&image.pixels, 128, full, 70).unwrap();
+        let (len, capacity, ptr) = (
+            encoder.buffer.len(),
+            encoder.buffer.capacity(),
+            encoder.buffer.as_ptr(),
+        );
+        let full_limit = encoder.buffer_limit;
+        assert_eq!(encoder.quality, Some(70));
+        assert_eq!(
+            encoder.encode_rect(&image.pixels, 128, full, 70).unwrap(),
+            packet
+        );
+        assert_eq!(encoder.buffer_limit, full_limit);
+
+        let tiny = Rect {
+            x: 127,
+            y: 95,
+            width: 1,
+            height: 1,
+        };
+        let tiny_packet = encoder.encode_rect(&image.pixels, 128, tiny, 70).unwrap();
+        let tiny_limit = encoder.buffer_limit.unwrap();
+        assert!(tiny_limit.bytes < len, "exercise a smaller output slice");
+        assert!(tiny_packet.len() <= tiny_limit.bytes + 16);
+        assert_eq!(encoder.buffer.len(), len);
+        assert_eq!(encoder.buffer.capacity(), capacity);
+        assert_eq!(encoder.buffer.as_ptr(), ptr);
+        encoder.encode_rect(&image.pixels, 128, tiny, 89).unwrap();
+        assert_eq!(encoder.quality, Some(89));
+        assert_eq!(encoder.buffer_limit, Some(tiny_limit));
+        encoder.encode_rect(&image.pixels, 128, tiny, 90).unwrap();
+        assert_eq!(encoder.quality, Some(90));
+        assert_eq!(
+            encoder.buffer_limit.unwrap().subsamp,
+            turbojpeg::Subsamp::None
+        );
+        assert_eq!(
+            encoder.encode_rect(&image.pixels, 128, full, 70).unwrap(),
+            packet
+        );
+        assert_eq!(encoder.buffer_limit, full_limit);
+        assert_eq!(encoder.buffer.len(), len);
+        assert_eq!(encoder.buffer.capacity(), capacity);
+        assert_eq!(encoder.buffer.as_ptr(), ptr);
+    }
+    #[test]
+    fn turbojpeg_rejects_invalid_output_limits_before_allocating_scratch() {
+        let pixels = [0; 4 * 4 * 4];
+        let image = turbojpeg::Image {
+            pixels: &pixels[..],
+            width: 4,
+            pitch: 16,
+            height: 4,
+            format: turbojpeg::PixelFormat::BGRA,
+        };
+        let mut encoder = JpegEncoder::new().unwrap();
+        for limit in [0, MAX_JPEG_BYTES - 15, usize::MAX] {
+            let error = encoder.compress_bounded(image, limit).unwrap_err();
+            assert!(error.contains("Invalid JPEG frame buffer limit"));
+            assert_eq!(encoder.buffer.capacity(), 0);
+            assert!(encoder.buffer.is_empty());
+            assert_eq!(encoder.quality, None);
+            assert_eq!(encoder.buffer_limit, None);
         }
     }
     #[test]

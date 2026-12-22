@@ -253,6 +253,9 @@ jobs:
           }
           if ($sharedJpeg) { throw "Shared JPEG library imports found: $sharedJpeg" }
 
+      - name: Test built-in Rust H.264 on the native target
+        run: cargo test --locked --target ${{ matrix.target }} monitor::backend::remote_h264::
+
       - name: Upload executable artifact before smoke tests
         uses: actions/upload-artifact@v4
         with:

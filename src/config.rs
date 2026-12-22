@@ -73,7 +73,7 @@ pub struct RemoteDesktopConfig {
     pub scale: f64,
     /// Preferred codec. H.264 still requires per-connection protocol negotiation.
     pub codec: String,
-    /// Preferred H.264 encoder; `libx264` is a supported alias for `cpu`.
+    /// H.264 CPU is built-in Rust; explicit `libx264`/GPU need optional FFmpeg.
     pub encoder: String,
     /// Allowlisted speed preset, mapped to the selected encoder's native name.
     pub preset: String,
@@ -104,6 +104,7 @@ pub const REMOTE_CODECS: &[&str] = &["jpeg", "h264"];
 pub const REMOTE_ENCODERS: &[&str] = &[
     "auto",
     "cpu",
+    "rust",
     "libx264",
     "gpu",
     "h264_nvenc",

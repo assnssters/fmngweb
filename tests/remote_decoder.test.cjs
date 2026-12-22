@@ -21,7 +21,7 @@ function packet(key = true, overrides = {}) {
         timestamp: key ? 1000 : 2000, key, packet_bytes: data.byteLength, ...overrides };
     return { data, meta };
 }
-function fixture({ supported = true, allowVideo = true } = {}) {
+function fixture({ supported = true, allowVideo = true, probeError = false, configureError = false } = {}) {
     const timers = new Map(), images = [], decoders = [], probes = [], draws = [], rendered = [], failures = [], frames = [];
     let current = true;
     const target = { width: 0, height: 0 };
@@ -33,9 +33,9 @@ function fixture({ supported = true, allowVideo = true } = {}) {
         },
         EncodedVideoChunk: class { constructor(value) { Object.assign(this, value); } },
         VideoDecoder: class {
-            static async isConfigSupported(config) { probes.push(config); return { supported }; }
+            static async isConfigSupported(config) { probes.push(config); if (probeError) throw new Error('unsupported color config'); return { supported }; }
             constructor(callbacks) { this.callbacks = callbacks; this.chunks = []; this.closed = false; decoders.push(this); }
-            configure(config) { this.config = config; }
+            configure(config) { this.config = config; if (configureError) throw new Error('decoder configuration failed'); }
             decode(chunk) { assert.equal(this.closed, false); this.chunks.push(chunk); }
             close() { this.closed = true; }
             emit(overrides = {}) {
@@ -171,5 +171,79 @@ test('ACK-controlled JPEG streams cannot discard outstanding full frames and str
     for (let i = 0; i < 5; i++) f.images[i].complete(17, 19);
     assert.equal(f.rendered.length, 5);
     assert.deepEqual(f.failures, []);
+});
+
+const nativeColor = { primaries: 'smpte170m', transfer: 'smpte170m', matrix: 'smpte170m', fullRange: false };
+const plain = value => JSON.parse(JSON.stringify(value));
+
+test('native Rust color metadata is copied into both the support probe and decoder configuration', async () => {
+    const f = fixture(), color = { ...nativeColor };
+    // The fixed Annex B fixture above tests decoding/framing; encoder behavior
+    // itself belongs to the native capture/encoder integration smoke.
+    const frame = packet(true, { encoder: 'rust', preset: 'ultrafast', color_space: color });
+    f.renderer.push(frame.meta);
+    color.matrix = 'bt709'; color.fullRange = true; color.untrusted = 'must not be forwarded';
+    f.renderer.push(frame.data); await tick();
+    assert.deepEqual(plain(f.probes[0].colorSpace), nativeColor, 'only validated fields are retained, not a mutable wire object');
+    assert.deepEqual(plain(f.decoders[0].config.colorSpace), nativeColor);
+    assert.equal('color_space' in f.decoders[0].config, false, 'WebCodecs uses colorSpace, not the wire field name');
+    assert.equal(f.rendered.length, 0);
+    assert.equal(f.decoders[0].emit().closed, 1);
+    assert.deepEqual(f.rendered, ['h264']);
+    f.send(packet(false, { encoder: 'rust', color_space: nativeColor })); await tick(); f.decoders[0].emit();
+    assert.equal(f.probes.length, 1, 'matching native color metadata reuses the decoder');
+    assert.deepEqual(f.rendered, ['h264', 'h264']);
+});
+
+test('untrusted native color metadata rejects missing, extra or non-allowlisted fields before any decoder call', async () => {
+    const missing = { ...nativeColor }; delete missing.fullRange;
+    for (const color_space of [null, false, 601, 'bt601', [], missing,
+        { ...nativeColor, fullRange: true }, { ...nativeColor, fullRange: 'false' },
+        { ...nativeColor, primaries: 'bt709' }, { ...nativeColor, transfer: 'bt709' }, { ...nativeColor, matrix: 'bt709' },
+        { ...nativeColor, primaries: {} }, { ...nativeColor, full_range: false },
+        { ...nativeColor, hardwareAcceleration: 'prefer-hardware' }, Object.create(nativeColor)]) {
+        const f = fixture();
+        assert.doesNotThrow(() => f.send(packet(true, { encoder: 'rust', color_space })));
+        await tick();
+        assert.deepEqual(f.failures, ['h264']);
+        assert.equal(f.probes.length, 0);
+        assert.equal(f.decoders.length, 0);
+        assert.equal(f.images.length, 0);
+        assert.equal(f.rendered.length, 0);
+        assert.equal(f.timers.size, 0);
+    }
+});
+
+test('color-space changes are decoder identity changes, require a key frame and preserve legacy defaults', async () => {
+    const f = fixture(); f.send(); await tick(); f.decoders[0].emit();
+    assert.equal('colorSpace' in f.probes[0], false, 'legacy H264 has no forced color configuration');
+    f.send(packet(true, { encoder: 'rust', sequence: 3, timestamp: 3000, color_space: nativeColor })); await tick();
+    assert.equal(f.decoders[0].closed, true);
+    assert.equal(f.decoders.length, 2);
+    assert.deepEqual(plain(f.probes[1].colorSpace), nativeColor);
+    f.decoders[1].emit();
+    f.send(packet(true, { encoder: 'libx264', sequence: 4, timestamp: 4000 })); await tick();
+    assert.equal(f.decoders[1].closed, true);
+    assert.equal(f.decoders.length, 3);
+    assert.equal('colorSpace' in f.probes[2], false, 'returning to a legacy encoder restores its bitstream defaults');
+    f.decoders[2].emit();
+    assert.deepEqual(f.failures, []);
+    const delta = fixture(); delta.send(); await tick(); delta.decoders[0].emit();
+    delta.send(packet(false, { encoder: 'rust', color_space: nativeColor })); await tick();
+    assert.deepEqual(delta.failures, ['h264'], 'a color-changing delta cannot reuse old decoder state');
+    assert.equal(delta.rendered.length, 1);
+});
+
+test('native color configuration failures remain controlled H264 fallback and release resources', async () => {
+    for (const options of [{ supported: false }, { probeError: true }, { configureError: true }]) {
+        const f = fixture(options);
+        assert.doesNotThrow(() => f.send(packet(true, { encoder: 'rust', color_space: nativeColor })));
+        await tick();
+        assert.deepEqual(f.failures, ['h264']);
+        assert.equal(f.rendered.length, 0);
+        assert.equal(f.images.length, 0);
+        assert.equal(f.timers.size, 0);
+        assert.ok(f.decoders.every(decoder => decoder.closed));
+    }
 });
 });

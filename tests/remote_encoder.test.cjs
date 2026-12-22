@@ -134,7 +134,7 @@ test('missing and obsolete local fields inherit server settings while each valid
         const f = fixture(saved, server); f.sandbox.loadRDPConfig();
         await f.sandbox.loadRemoteControls(true);
         const expected = saved?.codec === 'jpeg'
-            ? { codec: 'jpeg', encoder: 'cpu', preset: 'balanced', fast_mode: false }
+            ? { codec: 'jpeg', encoder: 'libx264', preset: 'balanced', fast_mode: false }
             : { codec: 'h264', encoder: 'h264_qsv', preset: 'balanced', fast_mode: true };
         assert.deepEqual(choicesOf(f), expected);
         assert.equal(f.saves.length, 0);

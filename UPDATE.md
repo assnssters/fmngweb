@@ -1,5 +1,51 @@
 # Nhật ký cập nhật
 
+## Remote Desktop: encoder trong tiến trình, FPS góc màn và Quality — chuẩn bị v2.0.11
+
+- H.264 CPU mặc định dùng `oxideav-h264 =0.2.1`, tắt default features: encoder
+  thuần Rust trong tiến trình, nén I/P và QP thật, không wrapper C/C++/FFmpeg.
+  `auto`/`cpu`/`rust` dùng native; `libx264` tường minh và GPU vẫn qua FFmpeg
+  tùy chọn. Giữ lựa chọn `libx264` cũ thay vì tự đổi thành CPU Rust.
+- Chuyển BGRA → I420 BT.601 limited bằng scratch tái sử dụng, lặp mép ảnh lẻ,
+  giữ trần 8 MP/24 MiB và tối đa hai worker mỗi encoder. SPS level tính cả FPS
+  và macroblock rate; WebCodecs nhận color space đã kiểm tra chặt. Preset Rust
+  quy về effort 0–2 và báo tên thực; không hứa nhanh hơn libx264.
+- `src/features/monitor/backend.rs`: H.264 chỉ tìm pixel RGB thay đổi đầu tiên,
+  không tính bounding rectangle JPEG rồi bỏ đi. JPEG tái sử dụng cài đặt nén,
+  giới hạn output và scratch đã khởi tạo qua các damage rectangle nhỏ/lớn.
+  Giữ nguyên trần bộ đệm, slot capture và cửa sổ ACK.
+- FPS nhỏ tùy chọn ở góc màn hình mặc định ẩn, lưu riêng trên trình duyệt;
+  không tính frame nhận/đích FPS. Manual Quality tự tắt Fast, tạo IDR/session
+  mới trên cùng socket khi mức chất lượng đổi, kể cả khi ảnh đứng yên.
+- Kiểm chứng hợp nhất: formatting, diff whitespace và Clippy `-D warnings` đạt;
+  **265 test Rust**, **368 test Node đạt, 2 skip**, build debug/standalone đạt.
+  Chromium capture thật H.264 Rust và JPEG đạt cả trực tiếp/relay: pixel đúng,
+  idle 6,25 giây không ngắt, FPS tùy chọn, Quality/scale/resolution trên cùng
+  socket và reconnect đo được **2.007–2.018 ms**. Source smoke kiểm tra thêm
+  mobile/ẩn tab/cleanup và WebCodecs color, không thay native integration.
+- Native protocol/Quality smoke đạt trực tiếp và relay, không có child FFmpeg:
+  I/P nén thật, IDR định kỳ giải mã độc lập, giữ ACK/slot và các alias. Cùng ảnh
+  SCROLL: Q10/Q55/Q100 lần lượt **48.997/101.482/179.107 byte**; luma MSE
+  **247,194/43,609/13,796**. Sau Fast, Q55 trở lại đúng 101.482 byte. Resize
+  native 64→65→64, crop mép lẻ, giữ P-frame cùng cỡ và lỗi capture đều đạt.
+- CI bổ sung chạy unit native H.264 trên cả bốn target, không chỉ cross-build.
+  Chưa xác minh mọi GPU/capture Windows/Android thật. Native encode đồng bộ
+  trên capture worker có giới hạn: timeout/disconnect không ngắt giữa một lần
+  encode; trần output không phải trần peak RAM bên trong codec.
+- Phiên bản dự kiến `2.0.11`; chưa công bố release. Các kiểm chứng v2.0.10 bên
+  dưới không được coi là kết quả của mã đang phát triển này.
+
+## Hoàn tất phát hành v2.0.10
+
+- Commit `7d3fa4a` đã push `main` và phát hành `v2.0.10` với đủ bốn binary
+  Linux/Windows x64/ARM64 cùng bốn installer tương ứng.
+- CI binary `51187586353`, installer `51187926384` và installer tự chạy lại
+  sau công bố `51189695586` đều đạt. Đã tải lại installer cuối, kiểm tra digest,
+  checksum payload Linux, kiến trúc/static-link và phiên bản MSI; ARM64 Linux
+  chỉ kiểm tra cấu trúc tại máy x64, không coi là runtime test.
+- Binary Linux x64 thực đã qua standalone, Chromium desktop/mobile/IME và
+  capture JPEG/H.264 trực tiếp/qua relay. Giữ nguyên draft/tag v2.0.9.
+
 ## Phát hiện khi kiểm tra phát hành Windows — chuẩn bị v2.0.10
 
 - Chưa công bố release `v2.0.9`. CI kiểm tra lại chính binary của tag bằng

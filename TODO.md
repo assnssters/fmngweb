@@ -1,5 +1,17 @@
 # WinMNG — công việc và kiểm chứng còn lại
 
+## Chuẩn bị v2.0.11
+
+- [x] Encoder H.264 CPU thuần Rust; `auto`/`cpu`/`rust` không cần FFmpeg.
+- [x] Quality H.264 điều khiển QP thật; chỉnh thủ công tắt Fast.
+- [x] Tối ưu RGB damage/JPEG scratch và FPS nhỏ tùy chọn.
+- [x] Kiểm tra debug binary mới, capture/browser thật và direct/relay.
+- [ ] Đo Fast bằng cùng fixture; không suy ra hiệu năng từ thay codec.
+- [ ] Push bản mới, CI bốn target, xác minh binary/installer và công bố release.
+
+v2.0.10 đã phát hành và xác minh đủ tám tài sản; các ghi chép bên dưới là
+lịch sử của lượt sửa trước, không phải trạng thái phát hành hiện tại.
+
 ## Đang sửa: terminal / remote desktop — 2026-12-22
 
 - [x] Khôi phục JPEG/TurboJPEG và H.264 qua FFmpeg tùy chọn; bỏ bản thử

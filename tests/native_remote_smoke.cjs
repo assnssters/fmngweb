@@ -1,12 +1,15 @@
 // Linux runtime smoke against an isolated X server. Requires Xvfb, ss and a C
 // compiler with Xlib and libjpeg headers. Never controls the user's X server.
-// node tests/native_remote_smoke.cjs ./target/release/winmng
+// node tests/native_remote_smoke.cjs ./target/debug/winmng
 // NATIVE_REMOTE_RELAY=1 repeats the same native checks through an outbound tunnel.
 // NATIVE_REMOTE_CODECS_ONLY=1 runs only JPEG, legacy request and frame window checks.
-// NATIVE_REMOTE_H264=1 opts into real CPU FFmpeg protocol-1 checks instead.
+// NATIVE_REMOTE_H264=1 tests built-in Rust protocol-1 with FFmpeg disabled.
+// An absolute installed FFmpeg is used only by this test as a decoding oracle.
+// NATIVE_REMOTE_H264=ffmpeg opts into explicit FFmpeg/libx264 legacy checks.
 // Combine either codec mode with NATIVE_REMOTE_RELAY=1 to test the outbound tunnel.
 // NATIVE_REMOTE_RESIZE=1 tests live even/odd/even capture using a fake grim source.
-// NATIVE_REMOTE_BENCH=1 measures JPEG delivery on a scrolling text fixture.
+// Combine resize with NATIVE_REMOTE_H264=1 for native H.264 padding/cropping.
+// NATIVE_REMOTE_BENCH=1 measures JPEG, or Rust H.264 Fast off/on, scrolling.
 // NATIVE_REMOTE_BENCH=ack measures recovery after a 200 ms pause per step.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -16,6 +19,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { annexBUnits, sliceTypes, imageError, assertQualityInfluence } = require('./native_remote_h264_helpers.cjs');
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check, label, timeout = 20000) {
@@ -32,7 +36,10 @@ async function stop(child) {
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     child.kill('SIGTERM');
     await until(() => child.exitCode !== null || child.signalCode !== null, 'process shutdown', 5000)
-        .catch(() => child.kill('SIGKILL'));
+        .catch(async () => {
+            child.kill('SIGKILL');
+            await until(() => child.exitCode !== null || child.signalCode !== null, 'forced process shutdown', 5000);
+        });
 }
 async function run(program, args, options = {}) {
     const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'], ...options });
@@ -200,6 +207,26 @@ int main(void) {
                 }
                 XPutImage(d,w,DefaultGC(d,DefaultScreen(d)),image,0,0,0,0,640,480);
                 XDestroyImage(image); XSync(d,False); puts("{\"kind\":\"noise\"}");
+            } else if (!strncmp(line,"SNAPSHOT",8)) {
+                // Read only this fixture's window on our private X server.
+                // This lossless oracle is independent of the server capture
+                // and encoder, and is never read from a real user's display.
+                const char *filename=getenv("WINMNG_NATIVE_SNAPSHOT");
+                XImage *image=XGetImage(d,w,0,0,640,480,AllPlanes,ZPixmap);
+                if(!filename || !image) return 7;
+                if(image->red_mask!=0xff0000 || image->green_mask!=0xff00 || image->blue_mask!=0xff) { XDestroyImage(image); return 8; }
+                FILE *output=fopen(filename,"wb"); if(!output) { XDestroyImage(image); return 9; }
+                unsigned char row[640*3]; int failed=0;
+                for(int y=0;y<480;++y) {
+                    for(int x=0;x<640;++x) {
+                        unsigned long pixel=XGetPixel(image,x,y);
+                        row[x*3]=(pixel>>16)&255; row[x*3+1]=(pixel>>8)&255; row[x*3+2]=pixel&255;
+                    }
+                    if(fwrite(row,1,sizeof(row),output)!=sizeof(row)) { failed=1; break; }
+                }
+                if(fclose(output)) failed=1;
+                XDestroyImage(image); if(failed) return 10;
+                puts("{\"kind\":\"snapshot\"}");
             } else if (!strncmp(line,"QUIT",4)) break;
         }
     }
@@ -261,8 +288,20 @@ async function desktopSocket(base, cookie, config, endpoint = '/ws/rdp') {
 }
 
 function verifyJpegCapabilities(capabilities) {
-    assert.deepEqual(capabilities.codecs, [{ codec: 'jpeg', encoder: 'builtin', codec_string: '',
+    assert.ok(Array.isArray(capabilities.codecs));
+    assert.deepEqual(capabilities.codecs.filter(item => item.codec === 'jpeg'), [{ codec: 'jpeg', encoder: 'builtin', codec_string: '',
         hardware: false, device: 'cpu', presets: [], default_preset: 'auto' }]);
+    const extra = capabilities.codecs.filter(item => item.codec !== 'jpeg');
+    assert.ok(extra.length <= 1, 'without FFmpeg only JPEG and built-in Rust H.264 may be advertised');
+    if (extra.length) verifyRustCodec(extra[0]);
+}
+
+function verifyRustCodec(codec) {
+    assert.deepEqual([codec?.codec, codec?.encoder, codec?.hardware, codec?.device, codec?.video_protocol, codec?.bitstream],
+        ['h264', 'rust', false, 'cpu', 1, 'annexb'], 'built-in capability truthfully describes Rust H.264');
+    assert.match(codec.codec_string, /^avc1\.[0-9A-Fa-f]{6}$/);
+    assert.ok(Array.isArray(codec.presets) && codec.presets.includes('ultrafast'), 'Rust advertises its fastest effective preset');
+    assert.ok(typeof codec.default_preset === 'string' && codec.presets.includes(codec.default_preset), 'Rust default preset is supported');
 }
 
 function jpegRect(packet) {
@@ -502,25 +541,7 @@ async function verifyJpeg(base, cookie, paint, frameColor) {
     }
 }
 
-function annexBUnits(bytes) {
-    const starts = [];
-    for (let at = 0; at + 3 < bytes.length; at++) {
-        let prefix = 0;
-        if (bytes[at] === 0 && bytes[at + 1] === 0) {
-            if (bytes[at + 2] === 1) prefix = 3;
-            else if (bytes[at + 2] === 0 && bytes[at + 3] === 1) prefix = 4;
-        }
-        if (prefix) { starts.push({ at, payload: at + prefix }); at += prefix - 1; }
-    }
-    assert.equal(starts[0]?.at, 0, 'H.264 starts with an Annex B start code');
-    return starts.map((start, index) => {
-        const data = bytes.subarray(start.payload, starts[index + 1]?.at ?? bytes.length);
-        assert.ok(data.length && !(data[0] & 0x80), 'complete H.264 NAL header');
-        return { type: data[0] & 31, data };
-    });
-}
-
-function videoFrames(viewer) {
+function videoFrames(viewer, expectedEncoder = 'libx264') {
     if (viewer.errors.length) throw viewer.errors[0];
     const frames = [];
     let pending, size, previous;
@@ -537,11 +558,16 @@ function videoFrames(viewer) {
             pending = undefined;
             if (format.codec === 'jpeg') {
                 assert.deepEqual([format.encoder, format.preset], ['builtin', 'auto']);
-                frames.push({ format, packet, rect: jpegRect(packet) });
+                frames.push({ format, packet, rect: jpegRect(packet), received: message.received });
                 continue;
             }
             assert.deepEqual([format.codec, format.video_protocol, format.encoder, format.bitstream],
-                ['h264', 1, 'libx264', 'annexb']);
+                ['h264', 1, expectedEncoder, 'annexb']);
+            if (expectedEncoder === 'rust') {
+                assert.deepEqual(format.color_space, { primaries: 'smpte170m', transfer: 'smpte170m', matrix: 'smpte170m', fullRange: false },
+                    'Rust explicitly declares its actual BT.601 limited-range conversion');
+                assert.ok(Number.isInteger(format.quality) && format.quality >= 10 && format.quality <= 100, 'native metadata gives the effective Quality');
+            }
             assert.ok(size, 'H.264 follows the announced desktop size');
             const rect = [0, 4, 8, 12].map(offset => packet.readInt32LE(offset));
             assert.deepEqual(rect, [0, 0, size.width, size.height], 'H.264 is one full desktop frame');
@@ -568,22 +594,38 @@ function videoFrames(viewer) {
                 assert.equal(format.codec_string, 'avc1.' + sps.data.subarray(1, 4).toString('hex').toUpperCase(), 'codec string comes from the actual SPS');
             }
             previous = format;
-            frames.push({ format, packet, rect });
+            frames.push({ format, packet, rect, received: message.received });
         }
     }
     return frames;
 }
 
-function verifyDecodedColors(ffmpeg, frames, expected) {
-    assert.equal(frames.length, expected.length);
+function decodeVideoFrames(ffmpeg, frames) {
+    assert.ok(path.isAbsolute(ffmpeg), 'independent decoder uses the installed absolute FFmpeg, never the server PATH stub');
+    assert.ok(frames.length > 0 && frames.every(frame => frame.format.codec === 'h264'));
     const [width, height] = frames[0].rect.slice(2);
-    const rgb = execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-xerror', '-threads', '1',
-        '-f', 'h264', '-i', 'pipe:0', '-map', '0:v:0', '-an', '-fps_mode', 'passthrough',
-        '-threads', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], {
+    assert.ok(frames.every(frame => frame.rect[2] === width && frame.rect[3] === height));
+    // Native CQP does not include colour VUI. Configure the independent decoder
+    // from the strictly checked wire colour space, just as WebCodecs must do.
+    const color = frames[0].format.encoder === 'rust'
+        ? ['-colorspace', 'smpte170m', '-color_primaries', 'smpte170m', '-color_trc', 'smpte170m', '-color_range', 'tv'] : [];
+    // 4:2:0 encoders repeat/pad odd visible edges to even. Crop the same visible
+    // rectangle as the browser after RGB conversion, without chroma rounding.
+    const crop = width % 2 || height % 2 ? ['-vf', `format=rgb24,crop=${width}:${height}:0:0:exact=1`] : [];
+    const rgb = execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-xerror', '-threads', '1', '-filter_threads', '1',
+        ...color, '-f', 'h264', '-i', 'pipe:0', '-map', '0:v:0', '-an', '-fps_mode', 'passthrough',
+        ...crop, '-threads', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], {
         input: Buffer.concat(frames.map(frame => frame.packet.subarray(16))), timeout: 15000,
         maxBuffer: (frames.length + 1) * width * height * 3
     });
     assert.equal(rgb.length, frames.length * width * height * 3, 'real decoder produces exactly one visible image per packet');
+    return rgb;
+}
+
+function verifyDecodedColors(ffmpeg, frames, expected) {
+    assert.equal(frames.length, expected.length);
+    const [width, height] = frames[0].rect.slice(2);
+    const rgb = decodeVideoFrames(ffmpeg, frames);
     for (const [index, color] of expected.entries()) {
         const want = [color >> 16 & 255, color >> 8 & 255, color & 255];
         // Stay away from the synthetic desktop's cursor, but inspect three
@@ -597,7 +639,7 @@ function verifyDecodedColors(ffmpeg, frames, expected) {
     }
 }
 
-async function encoderChildren(server, ffmpeg) {
+async function serverChildren(server) {
     // Only inspect children of this smoke's private manager, never unrelated
     // FFmpeg processes. PPid is the thread-group parent even for Tokio workers.
     const children = await Promise.all((await fs.readdir('/proc')).filter(name => /^\d+$/.test(name)).map(async name => {
@@ -605,10 +647,14 @@ async function encoderChildren(server, ffmpeg) {
             const status = await fs.readFile(`/proc/${name}/status`, 'utf8');
             if (Number(status.match(/^PPid:\s*(\d+)/m)?.[1]) !== server.pid) return undefined;
             const command = (await fs.readFile(`/proc/${name}/cmdline`, 'utf8')).split('\0');
-            return command[0] === ffmpeg ? Number(name) : undefined;
+            return { pid: Number(name), program: command[0], args: command.slice(1).filter(Boolean) };
         } catch (error) { if (['ENOENT', 'ESRCH'].includes(error.code)) return undefined; throw error; }
     }));
-    return children.filter(pid => pid !== undefined);
+    return children.filter(child => child !== undefined).sort((a, b) => a.pid - b.pid);
+}
+
+async function encoderChildren(server, ffmpeg) {
+    return (await serverChildren(server)).filter(child => child.program === ffmpeg).map(child => child.pid);
 }
 
 async function processGone(pid) {
@@ -616,7 +662,233 @@ async function processGone(pid) {
     catch (error) { if (error.code === 'ENOENT') return true; throw error; }
 }
 
-async function verifyH264(base, cookie, capabilities, paint, frameColor, server, ffmpeg) {
+function assertViewerOpen(viewer, label) {
+    assert.deepEqual(viewer.errors.map(error => error.message), [], `${label}: healthy socket`);
+    assert.equal(viewer.messages.some(message => message.opcode === 8), false, `${label}: no WebSocket close/reconnect`);
+    assert.equal(viewer.socket.destroyed || viewer.socket.readableEnded, false, `${label}: original socket remains open`);
+}
+
+async function closeViewer(viewer) {
+    if (!viewer.socket.destroyed) {
+        const closed = once(viewer.socket, 'close');
+        viewer.socket.destroy();
+        await closed;
+    }
+    // Let the remote peer observe FIN/RST and release its capture worker. This
+    // is not a retry on capture_busy: leaking a slot still fails cycle five.
+    await pause(100);
+}
+
+async function benchmarkNativeH264(base, cookie, paint, ffmpeg, preset, holdAck) {
+    const count = 24, seed = 0x5eed, reports = [];
+    for (const fast of [false, true]) {
+        await paint(seed, 'SCROLL');
+        const viewer = await desktopSocket(base, cookie, { backend: 'x11', codec: 'h264', video_protocol: 1,
+            encoder: 'rust', preset, fast_mode: fast, fps: 60, quality: 70, scale: 1, monitor: 1,
+            frame_ack: true, frame_window: 1 });
+        try {
+            const frames = () => videoFrames(viewer, 'rust');
+            const next = index => until(() => frames()[index], 'Fast scrolling H.264 ' + index);
+            const first = await next(0), elapsed = [], sizes = [];
+            for (let i = 1; i <= count; i++) {
+                if (holdAck) {
+                    await paint(seed + i, 'SCROLL'); await pause(200);
+                    assert.equal(frames().length, i, 'native scrolling waits for ACK');
+                }
+                const began = performance.now();
+                viewer.send({ type: 'frame_ack' });
+                if (!holdAck) await paint(seed + i, 'SCROLL');
+                const frame = await next(i);
+                elapsed.push(frame.received - began); sizes.push(frame.packet.length - 16);
+            }
+            const all = frames(), rgb = decodeVideoFrames(ffmpeg, all), frameBytes = 640 * 480 * 3;
+            for (let i = 0; i < all.length; i++) {
+                const at = i * frameBytes + (32 * 640 + 616) * 3;
+                const pixel = [...rgb.subarray(at, at + 3)], red = (seed + i) % 2;
+                assert.ok(pixel[red ? 0 : 2] > 180 && pixel[red ? 2 : 0] < 60, `fresh native scroll marker ${i}: ${pixel}`);
+            }
+            assertViewerOpen(viewer, 'Fast scrolling');
+            elapsed.sort((a, b) => a - b);
+            reports.push({ fast, updates: count, fixtureFps: Number((count * 1000 / (all.at(-1).received - first.received)).toFixed(1)),
+                meanBytes: Math.round(sizes.reduce((a, b) => a + b, 0) / count),
+                p50Ms: Number(elapsed[Math.floor(count * .5)].toFixed(1)), p95Ms: Number(elapsed[Math.floor(count * .95)].toFixed(1)) });
+        } finally { await closeViewer(viewer); }
+    }
+    console.log(`Rust H.264 equal 640x480 SCROLL fixture, Fast off/on (${holdAck ? '200 ms ACK delay' : 'paint/ACK paced'}, not an encoder FPS guarantee): ${JSON.stringify(reports)}.`);
+}
+
+async function verifyNativeH264(base, cookie, capabilities, paint, snapshot, frameColor, server, ffmpeg) {
+    verifyJpegCapabilities(capabilities);
+    assert.equal(capabilities.video_protocol, 1);
+    assert.equal(capabilities.h264?.available, true, 'built-in H.264 works without enabling FFmpeg');
+    assert.equal(capabilities.video_framing.encoder_aliases.auto, 'rust');
+    assert.equal(capabilities.video_framing.encoder_aliases.cpu, 'rust');
+    assert.equal(capabilities.video_framing?.header_bytes, 16);
+    const cpu = capabilities.codecs.find(item => item.codec === 'h264' && item.encoder === 'rust');
+    assert.ok(cpu, 'Rust CPU H.264 is advertised without an external encoder');
+    verifyRustCodec(cpu);
+    // Only request actual advertised native presets; do not assume Rust
+    // implements libx264's many speed/quality levels. Two effective speeds are
+    // needed to test a real preset-only restart and Fast preference restoration.
+    const manualPreset = ['veryfast', 'fast'].find(preset => cpu.presets.includes(preset));
+    assert.ok(manualPreset, 'Rust advertises a distinct manual preset as well as ultrafast');
+    const config = { backend: 'x11', fps: 6, quality: 70, scale: 1, monitor: 1,
+        frame_ack: true, frame_window: 1, codec: 'h264', video_protocol: 1,
+        encoder: 'rust', preset: 'ultrafast', fast_mode: false };
+    const viewers = [], frames = viewer => videoFrames(viewer, 'rust');
+    const text = viewer => viewer.messages.filter(message => message.opcode === 1).map(message => JSON.parse(message.payload));
+    const noChildren = async label => assert.deepEqual(await serverChildren(server), [], `${label}: Rust H.264 starts no child process`);
+    const open = async patch => {
+        const viewer = await desktopSocket(base, cookie, { ...config, ...patch });
+        viewers.push(viewer); return viewer;
+    };
+    const next = (viewer, index) => until(() => {
+        assertViewerOpen(viewer, 'protocol-1 frame ' + index);
+        return frames(viewer)[index];
+    }, 'native protocol-1 frame ' + index);
+    const updateBlocked = async (viewer, patch, label) => {
+        const before = frames(viewer), last = before.at(-1);
+        assert.ok(last, 'a previous image still owns the single ACK credit');
+        viewer.send(patch);
+        await pause(350);
+        assertViewerOpen(viewer, label);
+        assert.equal(frames(viewer).length, before.length, `${label} preserves the outstanding ACK`);
+        await noChildren(label);
+        viewer.send({ type: 'frame_ack' });
+        const frame = await next(viewer, before.length);
+        assert.equal(frame.format.codec, 'h264', `${label} does not silently fall back to JPEG`);
+        assert.equal(frame.format.key, true, `${label} starts on an independent IDR`);
+        assert.ok(frame.format.stream_id > last.format.stream_id, `${label} restarts the stream`);
+        await pause(200);
+        assert.equal(frames(viewer).length, before.length + 1, `${label} consumes exactly one ACK credit`);
+        assertViewerOpen(viewer, label);
+        return frame;
+    };
+    try {
+        await noChildren('capability discovery');
+        await paint(0x00ff00);
+        const viewer = await open({}), first = await next(viewer, 0), expected = [0x00ff00];
+        assert.equal(first.format.preset, 'ultrafast');
+        assert.equal(text(viewer).find(value => value.type === 'capabilities').frame_window, 1);
+        await noChildren('first real native IDR');
+        await paint(0xffff00); await pause(250); await paint(0x0000ff); await pause(250);
+        assert.equal(frames(viewer).length, 1, 'native encoder waits for decode ACK instead of queuing old paints');
+        const acknowledgedAt = performance.now();
+        viewer.send({ type: 'frame_ack' });
+        const fresh = await next(viewer, 1); expected.push(0x0000ff);
+        assert.ok(fresh.received - acknowledgedAt < 3000, 'native current frame resumes promptly after delayed ACK');
+        // Permit up to 60 changed pictures rather than assuming libx264's GOP
+        // implementation. Every picture still uses this one encoder/stream.
+        for (let i = 0; i < 60; i++) {
+            const color = i % 2 ? 0x00ff00 : 0xff0000;
+            await paint(color); viewer.send({ type: 'frame_ack' });
+            await next(viewer, expected.length); expected.push(color);
+            if (expected.length >= 15 && frames(viewer).filter(frame => frame.format.key).length >= 2) break;
+        }
+        const original = frames(viewer), deltas = original.filter(frame => !frame.format.key);
+        assert.ok(deltas.length > 0, 'persistent Rust encoder emits real delta pictures');
+        assert.ok(deltas.some(frame => sliceTypes(frame.packet.subarray(16)).includes(0)), 'delta access units contain actual inter-predicted P slices, not only non-IDR intra pictures');
+        assert.ok(original.every(frame => frame.packet.length - 16 < frame.rect[2] * frame.rect[3] * 3 / 8),
+            'IDR and delta pictures genuinely compress the desktop instead of sending raw H.264 PCM payloads');
+        assert.ok(original.filter(frame => frame.format.key).length >= 2, 'periodic IDR arrives without restarting the native stream');
+        assert.ok(original.every(frame => frame.format.stream_id === first.format.stream_id));
+        await noChildren('persistent delta/GOP stream');
+        verifyDecodedColors(ffmpeg, original, expected);
+        const periodicIndex = original.findIndex((frame, index) => index > 0 && frame.format.key);
+        verifyDecodedColors(ffmpeg, [original[periodicIndex]], [expected[periodicIndex]]);
+
+        const presetRestart = await updateBlocked(viewer, { preset: manualPreset }, 'preset-only update');
+        assert.equal(presetRestart.format.preset, manualPreset, 'metadata names the actual advertised native preset');
+        verifyDecodedColors(ffmpeg, [presetRestart], [expected.at(-1)]);
+        await closeViewer(viewer);
+
+        // The exact same detailed page is encoded as the first IDR at each
+        // quality. A lossless XGetImage of our own fixture is the source oracle;
+        // checking JSON or different pictures would miss an ignored slider.
+        const seed = 0x51f00d;
+        await paint(seed, 'SCROLL');
+        const reference = await snapshot();
+        const detailed = await open({ quality: 10, preset: manualPreset });
+        const sample = (frame, quality) => {
+            assert.equal(frame.format.key, true);
+            assert.equal(frame.format.quality, quality, 'native metadata reports the effective requested/forced Quality');
+            const decoded = decodeVideoFrames(ffmpeg, [frame]);
+            const error = imageError(reference, decoded, 640, 480, { x: 8, y: 0, width: 584, height: 480 });
+            return { quality, bytes: frame.packet.length - 16, error };
+        };
+        const q10 = await next(detailed, 0);
+        const q55 = await updateBlocked(detailed, { quality: 55 }, 'quality-only Q10→Q55');
+        const q100 = await updateBlocked(detailed, { quality: 100 }, 'quality-only Q55→Q100');
+        const quality = [sample(q10, 10), sample(q55, 55), sample(q100, 100)];
+        assertQualityInfluence(quality);
+        assert.deepEqual(await snapshot(), reference, 'quality comparisons use an unchanged fixed-seed SCROLL source');
+
+        const forcedFast = await updateBlocked(detailed, { fast_mode: true }, 'Fast enable');
+        assert.equal(forcedFast.format.preset, 'ultrafast', 'Fast uses the fastest native preset');
+        const fastSample = sample(forcedFast, 30);
+        assert.ok(quality[2].bytes > fastSample.bytes * 1.02 && quality[2].error.lumaMse < fastSample.error.lumaMse * .95,
+            'Fast has a real lower-quality, lower-bandwidth encoded result');
+        const manual = await updateBlocked(detailed, { quality: 55, fast_mode: false }, 'manual Quality after Fast');
+        assert.equal(manual.format.preset, manualPreset, 'manual Quality disables Fast without losing the chosen preset');
+        const restored = sample(manual, 55), middle = quality[1];
+        assert.ok(Math.abs(restored.bytes - middle.bytes) <= Math.max(128, middle.bytes * .10),
+            `manual Q55 restores its real IDR size after Fast: ${restored.bytes} vs ${middle.bytes} B`);
+        for (const metric of ['lumaMse', 'edgeMse']) {
+            assert.ok(Math.abs(restored.error[metric] - middle.error[metric]) <= Math.max(.1, middle.error[metric] * .10),
+                `manual Q55 restores its decoded ${metric} after Fast, not the forced Fast quality`);
+        }
+        assert.equal(text(detailed).some(value => value.type === 'codec_fallback'), false);
+        console.log(`Rust H.264 fixed-seed SCROLL first-IDR Quality regression (decoded lower MSE is better): ${JSON.stringify(quality.map(value => ({
+            quality: value.quality, bytes: value.bytes, lumaMse: Number(value.error.lumaMse.toFixed(3)), edgeMse: Number(value.error.edgeMse.toFixed(3)) })))}; Fast ${fastSample.bytes} B, restored manual Q55 ${restored.bytes} B.`);
+        await closeViewer(detailed);
+
+        // More cycles than available permits, with both default/CPU aliases.
+        await paint(0x00ff00);
+        for (const encoder of ['auto', 'cpu', 'rust', 'auto', 'cpu']) {
+            const replacement = await open({ encoder }), frame = await next(replacement, 0);
+            assert.equal(frame.format.encoder, 'rust', `${encoder} selects the native backend`);
+            assert.equal(frame.format.key, true);
+            verifyDecodedColors(ffmpeg, [frame], [0x00ff00]);
+            await noChildren('disconnect/slot cycle ' + encoder);
+            await closeViewer(replacement);
+        }
+        for (const request of [
+            { codec: 'h264', video_protocol: undefined }, { codec: 'h264', video_protocol: 2 },
+            { codec: 'h264', encoder: 'unsupported' }, { codec: 'h265', encoder: 'libx265' },
+            { codec: 'av1' }, { codec: 'unknown' }
+        ]) {
+            const legacy = await open(request);
+            const frame = await until(() => jpegFrames(legacy)[0], 'native legacy negotiation stays on JPEG');
+            const rgb = frameColor(frame.packet);
+            assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `legacy request gets current JPEG: ${rgb}`);
+            assert.equal(text(legacy).some(value => value.type === 'codec_fallback'), false, 'unnegotiated legacy requests never start an H.264 encoder');
+            await noChildren('legacy JPEG negotiation');
+            await closeViewer(legacy);
+        }
+        // Explicit external encoders stay optional, not aliases for Rust. With
+        // FFmpeg disabled they must announce JPEG fallback without invoking it.
+        for (const encoder of ['libx264', 'gpu']) {
+            const external = await open({ encoder }), frame = await next(external, 0);
+            assert.equal(frame.format.codec, 'jpeg', `disabled optional ${encoder} falls back to JPEG`);
+            const notice = text(external).find(value => value.type === 'codec_fallback');
+            assert.deepEqual([notice?.requested_codec, notice?.codec], ['h264', 'jpeg']);
+            assert.ok(typeof notice.reason === 'string' && notice.reason.length > 0);
+            const rgb = frameColor(frame.packet);
+            assert.ok(rgb[1] > 180 && rgb[0] < 60 && rgb[2] < 60, `disabled ${encoder} gets current JPEG: ${rgb}`);
+            await noChildren('disabled optional ' + encoder);
+            await closeViewer(external);
+        }
+        if (['1', 'ack'].includes(process.env.NATIVE_REMOTE_BENCH)) {
+            await benchmarkNativeH264(base, cookie, paint, ffmpeg, manualPreset, process.env.NATIVE_REMOTE_BENCH === 'ack');
+        }
+        await noChildren('native completion');
+        console.log(`Built-in Rust protocol-1 smoke passed: ${original.length} real decoded green/blue/red frames, compressed P slices, independent periodic IDR with inline SPS/PPS, delayed ACK freshness, preset/Quality-only restart with credit/socket preservation, measurable Q10/Q55/Q100 detail and Fast/manual restoration, five disconnect/auto/CPU slot cycles, and legacy/disabled-FFmpeg JPEG negotiation. GPU encoding is not tested.`);
+    } finally {
+        for (const viewer of viewers) viewer.socket.destroy();
+    }
+}
+
+async function verifyFfmpegH264(base, cookie, capabilities, paint, frameColor, server, ffmpeg) {
     assert.equal(capabilities.video_protocol, 1);
     assert.equal(capabilities.h264?.available, true, 'real FFmpeg has H.264 support');
     assert.equal(capabilities.video_framing?.header_bytes, 16);
@@ -626,7 +898,7 @@ async function verifyH264(base, cookie, capabilities, paint, frameColor, server,
     assert.ok(cpu.presets.includes('ultrafast') && cpu.presets.includes('veryfast'));
     assert.deepEqual(await encoderChildren(server, ffmpeg), [], 'capability probe has been reaped');
     const config = { backend: 'x11', fps: 6, quality: 70, scale: 1, monitor: 1,
-        frame_ack: true, frame_window: 1, codec: 'h264', video_protocol: 1, encoder: 'cpu', preset: 'ultrafast' };
+        frame_ack: true, frame_window: 1, codec: 'h264', video_protocol: 1, encoder: 'libx264', preset: 'ultrafast', fast_mode: false };
     const children = new Set(), viewers = [];
     const open = async patch => {
         const viewer = await desktopSocket(base, cookie, { ...config, ...patch });
@@ -708,7 +980,7 @@ async function verifyH264(base, cookie, capabilities, paint, frameColor, server,
 
         // Five independently opened/closed streams exceed the four-slot limit:
         // success proves disconnect returns both the child and capture permit.
-        for (const encoder of ['auto', 'libx264', 'cpu', 'auto', 'libx264']) {
+        for (const encoder of Array(5).fill('libx264')) {
             await paint(0x00ff00);
             const replacement = await open({ encoder });
             const frame = await next(replacement, 0), pid = await child();
@@ -739,10 +1011,20 @@ async function verifyH264(base, cookie, capabilities, paint, frameColor, server,
 }
 
 async function verifyLiveResize(binary) {
+    const nativeH264 = process.env.NATIVE_REMOTE_H264 === '1';
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-remote-resize-'));
     let server, viewer, serverOutput = '';
     try {
         const frameColor = makeFrameColor(temporary);
+        let ffmpeg;
+        if (nativeH264) {
+            for (const directory of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+                const candidate = path.resolve(directory, 'ffmpeg');
+                try { await fs.access(candidate, require('node:fs').constants.X_OK); ffmpeg = await fs.realpath(candidate); break; }
+                catch (error) { if (!['ENOENT', 'EACCES'].includes(error.code)) throw error; }
+            }
+            assert.ok(ffmpeg && path.isAbsolute(ffmpeg), 'native resize needs an independent absolute FFmpeg decoder');
+        }
         const home = path.join(temporary, 'home'), helpers = path.join(temporary, 'helpers');
         await fs.mkdir(home); await fs.mkdir(helpers);
         const dimensions = path.join(temporary, 'dimensions');
@@ -752,7 +1034,7 @@ async function verifyLiveResize(binary) {
         }
         await resize(64);
         // Supply deterministic capture bytes without accessing a real compositor
-        // or display. The server still runs its real JPEG encoder.
+        // or display. The server still runs its real JPEG/Rust H.264 encoder.
         await fs.writeFile(path.join(helpers, 'grim'), `#!${process.execPath}
 const fs = require('node:fs');
 const [width, height, green] = fs.readFileSync(process.env.WINMNG_RESIZE_DIMENSIONS, 'utf8').trim().split(/\\s+/).map(Number);
@@ -763,6 +1045,7 @@ process.stdout.write(Buffer.concat([Buffer.from('P6\\n' + width + ' ' + height +
         const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: helpers + path.delimiter + process.env.PATH,
             WAYLAND_DISPLAY: 'winmng-test-resize', XDG_RUNTIME_DIR: temporary, WINMNG_RESIZE_DIMENSIONS: dimensions };
         delete env.DISPLAY; delete env.HOST; delete env.PORT; delete env.WINMNG_REMOTE_BACKEND;
+        delete env.WINMNG_FFMPEG; delete env.WINMNG_FFMPEG_PATH;
         await run(binary, ['--setpass', 'resize-test-password'], { env });
         server = spawn(binary, ['--host', '127.0.0.1', '--port', '0', '--remote-backend', 'wayland'],
             { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -775,15 +1058,23 @@ process.stdout.write(Buffer.concat([Buffer.from('P6\\n' + width + ' ' + height +
         const cookie = login.headers.get('set-cookie').split(';')[0];
         const capabilities = await (await fetch(base + '/api/rdp/capabilities', { headers: { cookie } })).json();
         verifyJpegCapabilities(capabilities);
-        viewer = await desktopSocket(base, cookie, { backend: 'wayland', codec: 'jpeg',
+        const codec = nativeH264 ? { codec: 'h264', encoder: 'rust', video_protocol: 1, preset: 'ultrafast', fast_mode: false } : { codec: 'jpeg' };
+        viewer = await desktopSocket(base, cookie, { backend: 'wayland', ...codec,
             fps: 10, scale: 1, quality: 70, monitor: 1, frame_ack: true, frame_window: 1 });
         const acknowledge = () => viewer.send({ type: 'frame_ack' });
         for (const [index, width] of [64, 65, 64, 64, 64].entries()) {
             const green = index % 2 ? 80 : 255;
             if (index) { await resize(width, green); acknowledge(); }
-            const frame = await until(() => jpegFrames(viewer)[index], 'live resize JPEG ' + index);
-            assert.deepEqual(frame.rect, [0, 0, width, 64], 'JPEG keeps the visible capture dimensions');
-            const rgb = frameColor(frame.packet);
+            const frames = () => nativeH264 ? videoFrames(viewer, 'rust') : jpegFrames(viewer);
+            const frame = await until(() => frames()[index], 'live resize ' + (nativeH264 ? 'Rust H.264 ' : 'JPEG ') + index);
+            assert.deepEqual(frame.rect, [0, 0, width, 64], 'wire header keeps the visible capture dimensions');
+            let rgb;
+            if (nativeH264) {
+                const latest = frames(), start = latest.findLastIndex(value => value.format.stream_id !== frame.format.stream_id) + 1;
+                assert.equal(frame.format.key, index < 3, 'dimension change resets native prediction; same size retains it');
+                const decoded = decodeVideoFrames(ffmpeg, latest.slice(start));
+                rgb = [...decoded.subarray(decoded.length - width * 64 * 3 + (32 * width + 32) * 3)].slice(0, 3);
+            } else rgb = frameColor(frame.packet);
             assert.ok(Math.abs(rgb[1] - green) < 15 && rgb[0] < 15 && rgb[2] < 15, `current green fixture: ${rgb}`);
         }
         const sizes = viewer.messages.filter(message => message.opcode === 1).map(message => JSON.parse(message.payload))
@@ -794,7 +1085,7 @@ process.stdout.write(Buffer.concat([Buffer.from('P6\\n' + width + ' ' + height +
         const failure = await until(() => viewer.messages.filter(item => item.opcode === 1)
             .map(item => JSON.parse(item.payload)).find(message => message.error), 'capture interruption');
         assert.equal(failure.code, 'capture_error');
-        console.log('Live JPEG resize 64→65→64, same-size updates and capture error classification passed.');
+        console.log(`Live ${nativeH264 ? 'Rust H.264' : 'JPEG'} resize 64→65→64, same-size updates and capture error classification passed.`);
     } catch (error) {
         throw new Error(`${error.message}\nResize manager output:\n${serverOutput}`, { cause: error });
     } finally {
@@ -808,7 +1099,9 @@ async function main() {
     assert.ok(process.argv[2], 'provide a freshly built binary path');
     const binary = path.resolve(process.argv[2]);
     if (process.env.NATIVE_REMOTE_RESIZE === '1') return verifyLiveResize(binary);
-    const h264Only = process.env.NATIVE_REMOTE_H264 === '1';
+    const nativeH264 = process.env.NATIVE_REMOTE_H264 === '1';
+    const ffmpegH264 = process.env.NATIVE_REMOTE_H264 === 'ffmpeg';
+    const h264Only = nativeH264 || ffmpegH264;
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-native-remote-'));
     let xvfb, fixture, server, relay, desktop, control, secondDesktop, secondControl, blockedVideo;
     let serverOutput = '', relayOutput = '', fixtureErrors = '';
@@ -829,18 +1122,22 @@ async function main() {
                 try { await fs.access(candidate, require('node:fs').constants.X_OK); ffmpeg = await fs.realpath(candidate); break; }
                 catch (error) { if (!['ENOENT', 'EACCES'].includes(error.code)) throw error; }
             }
-            assert.ok(ffmpeg, 'NATIVE_REMOTE_H264 requires an installed FFmpeg');
-            assert.match(await run(ffmpeg, ['-hide_banner', '-encoders']), /\bV\S*\s+libx264\s/, 'installed FFmpeg includes the CPU libx264 encoder');
+            assert.ok(ffmpeg && path.isAbsolute(ffmpeg), 'NATIVE_REMOTE_H264 requires an absolute installed FFmpeg decoding oracle');
+            assert.match(await run(ffmpeg, ['-hide_banner', '-decoders']), /\bV\S*\s+h264\s/, 'independent installed FFmpeg includes an H.264 decoder');
+            if (ffmpegH264) {
+                assert.match(await run(ffmpeg, ['-hide_banner', '-encoders']), /\bV\S*\s+libx264\s/, 'optional FFmpeg mode requires the CPU libx264 encoder');
+            }
         }
-        for (const name of h264Only ? ['xdotool', 'xclip'] : ['xdotool', 'xclip', 'ffmpeg']) {
+        for (const name of ffmpegH264 ? ['xdotool', 'xclip'] : ['xdotool', 'xclip', 'ffmpeg']) {
             await fs.writeFile(path.join(stubs, name), '#!/bin/sh\nprintf "%s\\n" "$0" >> "$WINMNG_LEGACY_HELPER_LOG"\nexit 97\n', { mode: 0o755 });
         }
         let xvfbOutput = '';
         xvfb = spawn('Xvfb', ['-displayfd', '1', '-screen', '0', '640x480x24', '-nolisten', 'tcp', '-noreset', '-ac'], { stdio: ['ignore', 'pipe', 'pipe'] });
         xvfb.stdout.on('data', bytes => { xvfbOutput += bytes; });
         const display = ':' + await until(() => xvfbOutput.match(/^(\d+)\s/m)?.[1], 'isolated X server');
-        const env = { ...process.env, HOME: home, USERPROFILE: home, DISPLAY: display, XAUTHORITY: '', LC_ALL: 'C.utf8', PATH: stubs + path.delimiter + process.env.PATH, WINMNG_LEGACY_HELPER_LOG: trace, WINMNG_RELAY_TOKEN: crypto.randomBytes(24).toString('hex') };
-        if (h264Only) { env.WINMNG_FFMPEG = '1'; env.WINMNG_FFMPEG_PATH = ffmpeg; }
+        const snapshotPath = path.join(temporary, 'fixture-reference.rgb');
+        const env = { ...process.env, HOME: home, USERPROFILE: home, DISPLAY: display, XAUTHORITY: '', LC_ALL: 'C.utf8', PATH: stubs + path.delimiter + process.env.PATH, WINMNG_LEGACY_HELPER_LOG: trace, WINMNG_NATIVE_SNAPSHOT: snapshotPath, WINMNG_RELAY_TOKEN: crypto.randomBytes(24).toString('hex') };
+        if (ffmpegH264) { env.WINMNG_FFMPEG = '1'; env.WINMNG_FFMPEG_PATH = ffmpeg; }
         else { delete env.WINMNG_FFMPEG; delete env.WINMNG_FFMPEG_PATH; }
         delete env.WAYLAND_DISPLAY; delete env.XDG_SESSION_TYPE; delete env.HOST; delete env.PORT;
         env.WINMNG_REMOTE_BACKEND = 'auto';
@@ -903,10 +1200,20 @@ async function main() {
             fixture.stdin.write(operation + ' ' + color.toString(16).padStart(6, '0') + '\n');
             await until(() => events.slice(mark).some(event => event.kind === 'painted' && event.color === color), 'fixture desktop repaint');
         };
+        const snapshot = async () => {
+            const mark = events.length;
+            fixture.stdin.write('SNAPSHOT\n');
+            await until(() => events.slice(mark).some(event => event.kind === 'snapshot'), 'lossless snapshot of the private fixture');
+            const rgb = await fs.readFile(snapshotPath);
+            assert.equal(rgb.length, 640 * 480 * 3, 'lossless fixture has exact RGB24 dimensions');
+            return rgb;
+        };
         if (h264Only) {
-            await verifyH264(base, cookie, codecCapabilities, paint, frameColor, server, ffmpeg);
-            assert.equal(await fs.readFile(trace, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }), '', 'H.264 still uses native capture instead of external X11 helpers');
-            console.log(`Optional H.264 smoke passed ${viaRelay ? 'through outbound relay' : 'directly'} with isolated X11 and temporary data.`);
+            if (nativeH264) await verifyNativeH264(base, cookie, codecCapabilities, paint, snapshot, frameColor, server, ffmpeg);
+            else await verifyFfmpegH264(base, cookie, codecCapabilities, paint, frameColor, server, ffmpeg);
+            assert.equal(await fs.readFile(trace, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }), '',
+                nativeH264 ? 'native server never invokes FFmpeg, xdotool or xclip (including optional disabled encoder requests)' : 'optional FFmpeg encoding still uses native capture, not external X11 helpers');
+            console.log(`${nativeH264 ? 'Built-in Rust' : 'Optional FFmpeg/libx264'} H.264 smoke passed ${viaRelay ? 'through outbound relay' : 'directly'} with isolated X11 and temporary data.`);
             return;
         }
         if (['1', 'ack'].includes(process.env.NATIVE_REMOTE_BENCH)) {
