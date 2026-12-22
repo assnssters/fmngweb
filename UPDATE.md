@@ -10,6 +10,15 @@
   cấu hình thật, mật khẩu, ID client hoặc cache lên tài sản phát hành.
 - CI/phát hành đang được thực hiện; chưa coi artifact hoặc runtime của các
   target là đã kiểm chứng chỉ từ các test cục bộ của lượt sửa trước.
+- Tag `v2.0.9` trỏ đến `baa7fd9`; CI installer `51108779598` đã đạt cả bốn
+  target (gồm MSI install/repair/upgrade/uninstall/service smoke). Release
+  tiếp tục ở nháp vì test terminal Windows trong CI binary chưa đạt.
+- Binary Linux x64 musl tải từ chính CI của tag đã qua standalone và Chromium
+  capture thật qua relay; reconnect 2,015 giây. Đã kiểm tra cả bốn artifact chỉ
+  chứa executable đúng kiến trúc; Linux không có ELF interpreter/shared deps.
+- CI binary có thêm đầu vào `artifact_run_id` để kiểm tra lại đúng byte binary
+  từ run cũ khi chỉ sửa harness test/CI/docs. Guard bắt buộc mã ứng dụng,
+  tài nguyên nhúng và Cargo/build script không thay đổi; không cần dời tag.
 
 ## Sửa Remote Desktop không vào được, reconnect 2 giây — 2026-12-22
 

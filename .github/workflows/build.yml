@@ -4,9 +4,15 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: Recheck existing binary artifacts without rebuilding (application source must match)
+        type: string
+        required: false
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: static-build-${{ github.workflow }}-${{ github.ref }}
@@ -191,7 +197,28 @@ jobs:
           cache-on-failure: true
 
       - name: Build static release
+        if: github.event_name != 'workflow_dispatch' || inputs.artifact_run_id == ''
         run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Download exact binary artifact for verification
+        if: github.event_name == 'workflow_dispatch' && inputs.artifact_run_id != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_RUN_ID: ${{ inputs.artifact_run_id }}
+          ARTIFACT_NAME: ${{ matrix.artifact }}
+          ARTIFACT_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          [[ $ARTIFACT_RUN_ID =~ ^[0-9]+$ ]] || { echo '::error::Invalid artifact run ID'; exit 1; }
+          source_commit=$(gh run view "$ARTIFACT_RUN_ID" --json headSha --jq .headSha)
+          git fetch --no-tags origin "$source_commit"
+          # Only the test harness/CI/docs may change when rechecking a release.
+          git diff --exit-code "$source_commit" HEAD -- Cargo.toml Cargo.lock build.rs src static
+          destination="target/$ARTIFACT_TARGET/release"
+          mkdir -p "$destination"
+          gh run download "$ARTIFACT_RUN_ID" --name "$ARTIFACT_NAME" --dir "$destination"
+          echo "Rechecking $ARTIFACT_NAME from $source_commit (run $ARTIFACT_RUN_ID)"
 
       - name: Verify Linux static linking
         if: runner.os == 'Linux'
