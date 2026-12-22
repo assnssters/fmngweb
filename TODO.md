@@ -6,7 +6,7 @@
 - [x] Quality H.264 điều khiển QP thật; chỉnh thủ công tắt Fast.
 - [x] Tối ưu RGB damage/JPEG scratch và FPS nhỏ tùy chọn.
 - [x] Kiểm tra debug binary mới, capture/browser thật và direct/relay.
-- [ ] Đo Fast bằng cùng fixture; không suy ra hiệu năng từ thay codec.
+- [x] Đo Fast bằng cùng fixture; không suy ra hiệu năng từ thay codec.
 - [ ] Push bản mới, CI bốn target, xác minh binary/installer và công bố release.
 
 v2.0.10 đã phát hành và xác minh đủ tám tài sản; các ghi chép bên dưới là

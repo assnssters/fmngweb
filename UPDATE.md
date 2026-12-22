@@ -32,6 +32,14 @@
   Chưa xác minh mọi GPU/capture Windows/Android thật. Native encode đồng bộ
   trên capture worker có giới hạn: timeout/disconnect không ngắt giữa một lần
   encode; trần output không phải trần peak RAM bên trong codec.
+- Bản release musl x64 đã build, kiểm tra không có ELF interpreter/shared deps
+  và chạy standalone, Chromium H.264 qua relay, shell backpressure qua relay.
+  Cùng fixture SCROLL 640×480: Fast off/on đo được **7,5/11,4 update/giây**,
+  p50 **117,5/75,5 ms**, p95 **166,5/107,8 ms**; đây là phép đo cả pipeline
+  paint/capture/ACK trên máy thử, không phải FPS encoder hoặc cam kết 120 FPS.
+- Đường FFmpeg/libx264 tùy chọn và resize JPEG lẻ cũng đã chạy đạt. Workflow
+  đầu bị lỗi YAML do command kết thúc bằng `::`; đổi sang block scalar và
+  parse lại toàn bộ workflow trước khi push bản sửa CI.
 - Phiên bản dự kiến `2.0.11`; chưa công bố release. Các kiểm chứng v2.0.10 bên
   dưới không được coi là kết quả của mã đang phát triển này.
 
