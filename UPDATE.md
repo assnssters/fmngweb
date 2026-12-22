@@ -16,8 +16,9 @@
 - Chính binary musl x64 từ CI đã chạy standalone, native H.264 protocol/Quality
   và Chromium H.264 qua relay; reconnect **2.011 ms**. Debug `2.0.11` đã thay
   server phát triển cũ bằng cùng dữ liệu tạm; `/login` HTTP 200 tại cổng 28765.
-- Đang chờ lượt installer tự chạy sau công bố `51200940020`; phải tải và xác
-  minh lại tài sản cuối vì workflow có thể thay các bộ cài trên release.
+- Lượt installer tự chạy sau công bố `51200940020` đã đạt cả năm job. Đã tải
+  lại và xác minh tám tài sản cuối sau khi workflow thay MSI: digest, checksum
+  payload Linux, phiên bản/kiến trúc/static-link đều đúng. Hoàn tất phát hành.
 
 ## Remote Desktop: encoder trong tiến trình, FPS góc màn và Quality — chuẩn bị v2.0.11
 

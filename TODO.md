@@ -8,7 +8,7 @@
 - [x] Kiểm tra debug binary mới, capture/browser thật và direct/relay.
 - [x] Đo Fast bằng cùng fixture; không suy ra hiệu năng từ thay codec.
 - [x] Push bản mới, CI bốn target, xác minh binary/installer và công bố release.
-- [ ] Xác minh lại bộ cài cuối sau workflow tự chạy khi công bố release.
+- [x] Xác minh lại bộ cài cuối sau workflow tự chạy khi công bố release.
 
 v2.0.10 đã phát hành và xác minh đủ tám tài sản; các ghi chép bên dưới là
 lịch sử của lượt sửa trước, không phải trạng thái phát hành hiện tại.

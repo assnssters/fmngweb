@@ -10,7 +10,8 @@
   direct/relay đã đạt; reconnect 2.007–2.018 ms. Native resize lẻ cũng đạt.
 - Đã push/tag/công bố v2.0.11, đủ tám tài sản; CI binary `51198900995` và
   installer `51198900881` đều đạt, đã tải kiểm tra digest/kiến trúc/phiên bản.
-- Đang chờ xác minh lượt installer tự thay sau công bố `51200940020`.
+- Installer tự thay sau công bố `51200940020` cũng đạt; đã tải và xác minh
+  lại cả tám tài sản cuối. Hoàn tất phát hành, không còn chặn v2.0.11.
 
 ## Đính chính — 2026-12-22
 
