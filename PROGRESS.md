@@ -50,3 +50,21 @@
 - Them GET /health endpoint (commit 139aab5)
 - Toi uu terminal flow control (OUTPUT_WINDOW 512KiB, ring 64) (commit 06e5e9c)
 - Toi chuc nang con lai: build static binaries 3 con con lai, release v2.0.6 hoan toan
+
+## Trang thai cuoi cung (22/12/2026 ~23:40)
+- Release v2.0.6 HOAN TOAN: 8 file tai GitHub release
+  - 4 Installer: linux-x64.sh, linux-arm64.sh, windows-x64.msi, windows-arm64.msi
+  - 4 Binary tinh: linux-x64-musl-static, linux-arm64-musl-static, windows-x64-crt-static.exe, windows-arm64-crt-static.exe
+- Tat ca CI job da xong (installers + static binaries thanh cong sau khi fix cargo fmt)
+- Code da commit len main (tag v2.0.6)
+
+## Tat ca nhiem vu Giai doan 1 da hoan tinh:
+- A: Sua JSON proxy_error, thong he he thong API+dashboard, toi uu flow control/lag remote desktop
+- B: Native mouse - chua lam can Windows Raw Input/Linux uinput (con lai)
+- C: H.264 - da co san remote_h264.rs
+- D: Telegram/Discord log sender da hoan tat
+- E: Trang relay layout da co, them Log tab va admin
+
+## Giai doen 2 (tu suy nghiu):
+- Release v2.0.6 da hoan tat
+- Con lai: Native mouse, Health check endpoint (da them /health), auto-restart crash, IPv6 metrics
