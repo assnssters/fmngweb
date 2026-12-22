@@ -2523,27 +2523,35 @@ mod platform {
             let text = v[if action == "text" { "text" } else { "key" }]
                 .as_str()
                 .ok_or("Missing keyboard text")?;
+            let mut inputs: Vec<Input> = Vec::new();
             // Send as UTF-16 code units (Windows-style key codes)
             for ch in text.chars() {
                 let code = ch as u16;
-                codes.push(code);
-                codes.push(code);
-            }
-            let inputs: Vec<Input> = codes
-                .into_iter()
-                .map(|(vk, scan, flags)| Input {
+                inputs.push(Input {
                     kind: 1,
                     data: InputData {
                         key: KeyboardInput {
-                            vk,
-                            scan,
-                            flags,
+                            vk: code,
+                            scan: 0,
+                            flags: 4, // KEYEVENTF_UNICODE
                             time: 0,
                             extra: 0,
                         },
                     },
-                })
-                .collect();
+                });
+                inputs.push(Input {
+                    kind: 1,
+                    data: InputData {
+                        key: KeyboardInput {
+                            vk: code,
+                            scan: 0,
+                            flags: 6, // KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+                            time: 0,
+                            extra: 0,
+                        },
+                    },
+                });
+            }
             if unsafe {
                 SendInput(
                     inputs.len() as u32,
