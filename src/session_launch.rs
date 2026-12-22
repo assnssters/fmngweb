@@ -30,7 +30,7 @@ use windows_sys::Win32::{
     System::{
         Com::{
             CLSCTX_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
-            DISPATCH_METHOD, DISPPARAMS, EXCEPINFO,
+            DISPATCH_METHOD, DISPATCH_PROPERTYGET, DISPPARAMS, EXCEPINFO,
         },
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -1147,6 +1147,14 @@ impl ComPtr {
     /// Call a method. Arguments are in declaration order; IDispatch receives
     /// them reversed.
     fn call(&self, name: &str, args: &[VariantArg]) -> Result<VariantArg, String> {
+        self.invoke(name, args, DISPATCH_METHOD)
+    }
+
+    fn property(&self, name: &str) -> Result<VariantArg, String> {
+        self.invoke(name, &[], DISPATCH_PROPERTYGET)
+    }
+
+    fn invoke(&self, name: &str, args: &[VariantArg], flags: u16) -> Result<VariantArg, String> {
         let id = self.disp_id(name)?;
         // IDispatch receives arguments in reverse declaration order:
         // rgvarg[0] is the last parameter.
@@ -1166,7 +1174,7 @@ impl ComPtr {
                 id,
                 &IID_NULL,
                 LOCALE_USER_DEFAULT,
-                DISPATCH_METHOD,
+                flags,
                 &mut params,
                 &mut result,
                 &mut exception,
@@ -1543,7 +1551,10 @@ pub fn task_scheduler_agent_running(task_name: &str) -> bool {
     let Ok(task) = scheduler.task(task_name) else {
         return false;
     };
-    matches!(task.call("GetState", &[]), Ok(VariantArg::I32(4)))
+    // The automation member is the State property, not a GetState method.
+    // Querying a nonexistent method makes a healthy task look dead and causes
+    // ensure_agent to replace its live endpoint with the next proposed port.
+    matches!(task.property("State"), Ok(VariantArg::I32(4)))
 }
 
 /// Stop and delete a task registered by `launch_via_task_scheduler`.

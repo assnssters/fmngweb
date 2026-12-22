@@ -19,6 +19,13 @@
 - Kiểm tra cục bộ trước CI: 3 regression Rust CMD và 340 test Node đạt (2 skip);
   formatting, Windows GNU all-target check và build debug đạt. Debug 2.0.10
   đã chạy với cùng dữ liệu tạm, không thay dữ liệu thật. CI Windows còn chờ.
+- CI `51116004424`: terminal Unicode/Telex/cwd/resize đã đạt trên Windows
+  x64 và ARM64; cả bốn binary build/static-link đạt, nhưng smoke tái sử dụng
+  session agent x64 thất bại. `src/session_launch.rs` gọi nhầm method COM
+  `GetState` không tồn tại thay vì thuộc tính `State`, nên Task Scheduler agent
+  luôn bị coi đã chết và bị thay bằng cổng mới. Sửa dùng `DISPATCH_PROPERTYGET`,
+  giữ nguyên method dispatch, token và authenticated health. Thêm 3 regression
+  cấu trúc; vẫn phải chạy lại native CI với binary mới trước khi công bố.
 
 ## Chuẩn bị phát hành v2.0.9 — 2026-12-22
 
