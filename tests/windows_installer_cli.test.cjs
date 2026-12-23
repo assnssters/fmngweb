@@ -454,6 +454,8 @@ test('background MSI smoke parses as PowerShell without executing an install', {
 
 test('Shell bridge restores process credentials and rejects helper failures (mocked; no install)', { skip: !powershell }, () => {
   assert.ok(shellBridge, 'Shell bridge exists');
+  const resolveNode = smoke.match(/^    \$node = .*Get-Command node.*$/m)?.[0];
+  assert.ok(resolveNode, 'Shell smoke resolves the Node executable before installing the baseline');
   const tempRoot = process.platform !== 'win32' && fs.existsSync('/tmp/opencode') ? '/tmp/opencode' : os.tmpdir();
   const temporary = fs.mkdtempSync(path.join(tempRoot, 'winmng-shell-bridge-'));
   const script = `
@@ -467,7 +469,14 @@ $shellHelper = Join-Path $temporary 'helper with spaces.cjs'
 $Binary = Join-Path $temporary 'new binary.exe'
 $Msi = Join-Path $temporary 'new package.msi'
 $base = 'http://127.0.0.1:12345'
-$node = 'mock-node'
+function Get-Command {
+    param($Name, $CommandType, $ErrorAction)
+    if ($Name -cne 'node' -or $CommandType -cne 'Application' -or $ErrorAction -cne 'Stop') { throw 'Unexpected executable lookup.' }
+    [pscustomobject]@{ Source = 'first node.exe' }
+    [pscustomobject]@{ Source = 'another node.exe' }
+}
+${resolveNode}
+if ($node -isnot [string] -or $node -cne 'first node.exe') { throw 'Expected only the first Node application on PATH.' }
 $password = 'synthetic-fixture-password'
 function Start-Process {
     param($FilePath, [string[]]$ArgumentList, $WorkingDirectory, $RedirectStandardOutput, $RedirectStandardError, [switch]$PassThru)

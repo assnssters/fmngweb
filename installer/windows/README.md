@@ -1,8 +1,9 @@
 # Windows MSI
 
-Download the x64 or ARM64 MSI from the **Build installers** GitHub Actions
-workflow (`.github/workflows/installers.yml`). Installation requires
-administrator elevation.
+Download the x64 or ARM64 MSI from
+[GitHub Releases](https://github.com/assnssters/fmngweb/releases/latest).
+Installation requires administrator elevation. For a background update, also
+download the standalone `.exe` from the same release for the same architecture.
 
 ## Setup page
 
@@ -250,9 +251,10 @@ Both paths check staging ownership, terminal status, worker cleanup, the
 restarted service and authenticated login, unchanged saved MSI choices and
 byte-for-byte fixture preservation. The smoke uninstalls only its own MSI and
 removes its own temporary/staging directories after success; failure retains
-the installation and artifacts for diagnosis. **Neither new path, including
-`-FromShell`, has been run natively here**; parsing/source checks or cross-builds
-must not be reported as native Windows verification.
+the installation and artifacts for diagnosis. See the Windows x64 and ARM64
+jobs in [Build installers](https://github.com/assnssters/fmngweb/actions/workflows/installers.yml)
+for the native test results. These upgrade tests cover the MSI-installed service;
+console-only restart with an inherited handoff is a separate scenario.
 
 ## Version check
 

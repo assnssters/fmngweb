@@ -31,7 +31,9 @@ if ($FromShell) {
     # CMD if the native Shell helper is missing or cannot run.
     $shellHelper = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\tests\windows_msi_shell_smoke.cjs'))
     if (-not (Test-Path -LiteralPath $shellHelper -PathType Leaf)) { throw '-FromShell requires tests/windows_msi_shell_smoke.cjs.' }
-    $node = (Get-Command node -CommandType Application -ErrorAction Stop).Source
+    # Hosted runners can have both setup-node and the system Node on PATH.
+    # Match normal command resolution; Start-Process requires a single path.
+    $node = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 }
 
 function Get-PackageIdentity([string]$File) {

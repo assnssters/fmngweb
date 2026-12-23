@@ -41,6 +41,13 @@
   **328 Rust, 427 Node đạt/2 skip**, build/standalone, formatting, Linux strict
   all-target và Windows GNU production lint/cross-link đạt sau sửa; temp fallback
   của mock cũng đã kiểm trong môi trường không có `/tmp/opencode`.
+- Commit `c75b0f5`: [CI binary](https://github.com/assnssters/fmngweb/actions/runs/51359957915)
+  đạt cả 6 job. [CI bộ cài](https://github.com/assnssters/fmngweb/actions/runs/51360082321)
+  đạt Linux và hai bước Windows x64/ARM64: cài mới với root Unicode có khoảng
+  trắng và nâng cấp service từ v2.0.1 qua CMD. Bước `-FromShell` dừng trước khi
+  mở Shell vì PowerShell trả nhiều đường dẫn Node.js cho `Start-Process`.
+  Đã chọn ứng dụng đầu tiên theo PATH và kiểm thử bằng hai đường dẫn giả;
+  cả 35 kiểm thử installer cục bộ đạt. Vẫn yêu cầu đóng ConPTY khi đang cập nhật.
 
 ## Remote mobile: kéo hai-chạm không click nhầm trước khi kéo — 2026-12-23
 

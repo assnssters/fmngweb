@@ -7,8 +7,9 @@ hay file giao diện đi kèm. Module và dữ liệu người dùng được l�
 
 ## Chạy nhanh
 
-Lấy binary đúng hệ điều hành/kiến trúc từ artifact của
-[workflow build](.github/workflows/build.yml). Trên Linux:
+Tải binary đúng hệ điều hành và kiến trúc từ
+[GitHub Releases](https://github.com/assnssters/fmngweb/releases/latest) hoặc
+artifact của [workflow build](.github/workflows/build.yml). Trên Linux:
 
 ```sh
 chmod +x ./winmng
@@ -50,12 +51,12 @@ lý; màn hình thấp có thể cuộn xuống để dùng các nút mà không
 
 ### Cài bằng installer
 
-Chạy riêng [Build installers](.github/workflows/installers.yml) trong Actions,
-rồi tải artifact đúng x64/ARM64. Linux dùng `.sh` chứa sẵn binary musl tĩnh:
+Chọn bộ cài x64/ARM64 trong cùng bản phát hành với binary. Linux dùng `.sh`
+chứa sẵn binary musl tĩnh, ví dụ:
 
 ```sh
-sh winmng-2.0.0-linux-x64.sh --check
-sh winmng-2.0.0-linux-x64.sh --yes --prefix "$HOME/.local"
+sh winmng-2.0.13-linux-x64.sh --check
+sh winmng-2.0.13-linux-x64.sh --yes --prefix "$HOME/.local"
 ```
 
 Tải trọn file trước khi chạy; installer kiểm tra Linux/kiến trúc, checksum
@@ -79,14 +80,16 @@ Mở terminal mới sau khi đổi PATH. Chi tiết build/gỡ và tùy chọn n
 
 ### Cập nhật MSI im lặng từ CMD/Shell Windows
 
-Dùng **binary mới** trong Command Prompt admin hoặc Shell đã elevated/service
-của WinMNG; lệnh không mở UI và không tự gọi UAC:
+Tải **cả file `.exe` mới và `.msi`** cùng kiến trúc với bản đang cài. Chạy lệnh
+trong Command Prompt admin hoặc WinMNG Shell có quyền admin/LocalSystem. Ví dụ
+với bản x64, sau khi lưu cả hai file vào `C:\Downloads`:
 
 ```bat
-C:\Downloads\winmng.exe --install-msi "C:\Downloads\winmng-new.msi"
+C:\Downloads\winmng-2.0.13-windows-x64-crt-static.exe --install-msi "C:\Downloads\winmng-2.0.13-windows-x64.msi"
 ```
 
-Thêm `--msi-log "C:\Logs\winmng-msi-copy.log"` để lấy **bản sao log sau khi
+Lệnh không mở giao diện cài đặt và không tự gọi UAC. Thêm
+`--msi-log "C:\Logs\winmng-msi-copy.log"` để lấy **bản sao log sau khi
 xong**: phải là file mới trong thư mục đã có, ngoài thư mục cài/dữ liệu; không
 ghi đè file cũ. Log MSI gốc luôn ở thư mục staging riêng. Lệnh staging thường
 mất vài giây rồi trả về khi service worker LocalSystem riêng đã sẵn sàng; MSI chạy
@@ -103,8 +106,10 @@ khác root đó bị từ chối, không chuyển dữ liệu âm thầm. Root c
 dừng console thủ công trước khi dùng binary mới; exe v2.0.1 không hiểu cờ mới.
 Xem [mặc định, tương thích và theo dõi trạng thái](installer/windows/README.md#silent-background-msi-update).
 
-Smoke Windows cô lập có tùy chọn `-FromShell` để kiểm đóng PTY khi update còn
-chạy thay cho CMD; các nhánh smoke mới **chưa được chạy native Windows tại đây**.
+Trên Windows x64 và ARM64, [Build installers](.github/workflows/installers.yml)
+kiểm tra cài mới và nâng cấp từ gói v2.0.1 đã phát hành. Lượt qua CMD kiểm tra
+worker còn chạy sau khi CMD thoát. Lượt `-FromShell` đóng phiên ConPTY khi cập
+nhật đang chạy, rồi kiểm tra trạng thái hoàn tất, đăng nhập và dữ liệu lưu lại.
 
 ## Dữ liệu và cấu hình
 
