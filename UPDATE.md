@@ -1,5 +1,21 @@
 # Nhật ký cập nhật
 
+## Đã công bố v2.0.14 — 2026-12-24
+
+- [WinMNG v2.0.14](https://github.com/assnssters/fmngweb/releases/tag/v2.0.14)
+  là bản Latest, tag trỏ tới `68be2475076879dbf846f4c013635f3c059c0475`
+  (commit `fix: update Cargo.lock for version 2.0.14`).
+  Remote Desktop thêm giới hạn **6 giây** connect và **12 giây** first-frame,
+  reconnect sau 2 giây; độ trễ giữ phím Remote giảm từ 400 ms xuống 200 ms.
+  Đủ 8 tài sản: 4 binary (Linux/Windows x64/ARM64) và 4 bộ cài (Linux `.sh`,
+  Windows `.msi` x64/ARM64), tải công khai và khớp SHA-256 GitHub.
+- [CI static binaries](https://github.com/assnssters/fmngweb/actions/runs/51400139927)
+  và [CI installers](https://github.com/assnssters/fmngweb/actions/runs/51400139695)
+  đều đạt trên tag `v2.0.14`. Lượt `Native Rust client` riêng thất bại vì
+  `client/` đã bị bỏ ở `04c6af2`; không ảnh hưởng 8 tài sản phát hành.
+- Giữ nguyên v2.0.13 và các bản cũ không đổi. Chi tiết thay đổi xem mục
+  "Sửa thời gian chờ Remote Desktop và độ trễ giữ phím" bên dưới.
+
 ## Đã công bố v2.0.13 — 2026-12-23
 
 - [WinMNG v2.0.13](https://github.com/assnssters/fmngweb/releases/tag/v2.0.13)

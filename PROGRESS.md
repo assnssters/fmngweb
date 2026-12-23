@@ -1,21 +1,19 @@
 # PROGRESS - Nhật ký tiến độ (UNIVERSAL AUTONOMOUS ENGINEER)
 
-## Hiện tại — đã công bố v2.0.13
+## Hiện tại — đã công bố v2.0.14
 
-- [Latest v2.0.13](https://github.com/assnssters/fmngweb/releases/tag/v2.0.13)
-  tại `942e70e`: 4 binary, 4 bộ cài Linux/Windows x64/ARM64. CLI MSI chạy nền,
-  tự restart; Remote mobile kéo hai-chạm không click trước, cuộn hai ngón và
-  zoom 600%. Chạm đơn chờ 420 ms.
-- CI `51365352363` và `51365414676` đạt trên commit phát hành. Windows x64/ARM64:
-  cài mới và nâng cấp service từ MSI v2.0.1 thật qua CMD và WinMNG Shell đạt;
-  đã đóng ConPTY khi cập nhật còn chạy và kiểm tra đăng nhập, dữ liệu sau restart.
-- CI tag và sau công bố đạt. Đã xác minh lại cả 8 tệp tải công khai, gồm 4 bộ
-  cài khớp artifact `51369086172`; không thay đổi các tag và 12 release trước.
+- [Latest v2.0.14](https://github.com/assnssters/fmngweb/releases/tag/v2.0.14)
+  tại `68be247`: 4 binary, 4 bộ cài Linux/Windows x64/ARM64. Remote Desktop
+  thêm 6s connect và 12s first-frame timeout, reconnect 2s; độ trễ giữ phím
+  Remote giảm từ 400 ms xuống 200 ms. Remote mobile kéo hai-chạm không click
+  trước, cuộn hai ngón và zoom 600%. Chạm đơn chờ 420 ms.
+- CI static binaries `51400139927` và CI installers `51400139695` đạt trên
+  tag `v2.0.14`. 8 tệp tải công khai đã xác minh SHA-256 GitHub.
 - Cục bộ 328 Rust, 427 Node đạt / 2 skip. Chromium và X11 trực tiếp/relay đạt
   thao tác kéo không click thừa. Còn giới hạn stress video, console-only và thiết
   bị vật lý, workflow client native riêng thiếu mã nguồn; chi tiết trong `UPDATE.md`.
 
-## Đã công bố v2.0.12
+## Đã công bố v2.0.13
 
 - Đã thêm khóa đăng nhập 5 sai/120 giây cho manager và relay admin, đếm trong
   worker chống mất kết quả khi hủy request; countdown EN/VI, không tự retry.
