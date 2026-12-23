@@ -19,7 +19,8 @@ window.WinMNGSettings?.registerTranslations({
         "Displayed frames per second": "Số khung hình thực hiển thị mỗi giây",
         "Full screen": "Toàn màn hình",
         "Toggle audio": "Bật/tắt âm thanh",
-        "Connecting to WebSocket...": "Kết nối WebSocket...",
+        "Finding displays…": "Đang tìm màn hình…",
+        "Connecting to WebSocket...": "Đang kết nối WebSocket...",
         "Done": "Xong",
         "Touch controls": "Điều khiển cảm ứng",
         "Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the sidebar to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.": "Vuốt một ngón để di chuyển con trỏ; chạm để nhấp trái. Chạm hai ngón để nhấp phải, vuốt hai ngón lên/xuống để cuộn. Chụm hoặc tách hai ngón để thu phóng. Chạm hai lần rồi giữ để kéo thả. Dùng thanh bên để chỉnh mức phóng hoặc vừa màn hình. Ctrl + lăn chuột cũng thu phóng.",
@@ -42,6 +43,8 @@ window.WinMNGSettings?.registerTranslations({
         "Refresh displays": "Tìm lại màn hình",
         "Reconnecting…": "Đang kết nối lại…",
         "Waiting for first frame…": "Đang chờ hình ảnh đầu tiên…",
+        "Connection timed out. Reconnecting…": "Hết thời gian kết nối. Đang kết nối lại…",
+        "First frame timed out. Reconnecting…": "Hết thời gian chờ hình ảnh đầu tiên. Đang kết nối lại…",
         "All four desktop capture slots are in use": "Đã dùng hết 4 phiên chụp màn hình",
         "Audio unavailable.": "Không có âm thanh.",
         "Auto (Scale)": "Tự động (co giãn)",
@@ -692,7 +695,7 @@ window.WinMNGSettings?.registerTranslations({
         loading.textContent = remoteText(key);
         loading.style.display = '';
     }
-    showStreamStatus('Connecting to WebSocket...');
+    showStreamStatus('Finding displays…');
     window.WinMNGSettings?.subscribe(() => {
         if (loading.style.display !== 'none') loading.textContent = remoteText(loading.dataset.message);
         updateDisplayLabel();
@@ -1362,6 +1365,8 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     const DESKTOP_RECONNECT_MS = 2000;
+    const DESKTOP_CONNECT_TIMEOUT_MS = 6000;
+    const DESKTOP_FIRST_FRAME_TIMEOUT_MS = 12000;
     let wsConn = null, rdpRunning = false, stopDesktopRenderer = null, stopDesktopControl = null;
     let initialDiscovery = true;
     let rdpSwitchToken = 0;
@@ -1394,22 +1399,33 @@ window.WinMNGSettings?.registerTranslations({
             showStreamStatus(displayDiscoveryError ? 'Could not load displays.' : 'No displays available. Start a desktop on this machine.');
             return;
         }
-        showStreamStatus('Waiting for first frame…');
         rdpRunning = true;
         if (switchToken !== rdpSwitchToken) return;
         const connection = new WebSocket(buildWsUrl('/ws/rdp'));
         wsConn = connection;
         connection.binaryType = 'arraybuffer';
         let acknowledgeFrames = false;
-        let recoverFrame = false, streamError = '', ended = false, renderedCodec = 'JPEG';
+        let streamError = '', ended = false, renderedCodec = 'JPEG';
         const isCurrent = () => !ended && switchToken === rdpSwitchToken;
         const fpsMeter = createDesktopFpsMeter(document.getElementById('remote-fps-overlay'), isCurrent);
         desktopFpsMeter = fpsMeter;
         fpsMeter.sync();
         const stats = document.getElementById('rdp-stream-stats');
         let started = 0, frames = 0, bytes = 0;
-        let statsTimer;
-        if (stats) stats.textContent = loading.textContent;
+        let statsTimer, startupTimer = null, retryTimer = null;
+        function setStatus(key) {
+            showStreamStatus(key);
+            if (stats) stats.textContent = loading.textContent;
+        }
+        function waitForStream(status, timeout, timeoutStatus) {
+            setStatus(status);
+            clearTimeout(startupTimer);
+            const timer = setTimeout(() => {
+                if (startupTimer === timer) reconnect(timeoutStatus);
+            }, timeout);
+            startupTimer = timer;
+        }
+        waitForStream('Connecting to WebSocket...', DESKTOP_CONNECT_TIMEOUT_MS, 'Connection timed out. Reconnecting…');
         function refreshStats() {
             if (!isCurrent() || streamError) return;
             const now = performance.now(), elapsed = (now - started) / 1000;
@@ -1419,36 +1435,41 @@ window.WinMNGSettings?.registerTranslations({
         }
         const renderer = createDesktopFrameRenderer(canvas, ctx, isCurrent,
             (codec) => {
-                if (!isCurrent() || recoverFrame) return;
+                if (!isCurrent()) return;
                 if (codec === 'h264') {
                     desktopVideoFallback = 'H.264 could not be decoded. Using JPEG for this connection.';
                     syncCodecControls();
                 }
-                recoverFrame = true;
-                fpsMeter.reset();
-                connection.close(1000, 'Request a fresh desktop frame');
+                reconnect('Reconnecting…', 'Request a fresh desktop frame');
             },
             (codec = 'jpeg') => {
-                if (connection.readyState !== 1 || !isCurrent() || recoverFrame) return;
+                if (connection.readyState !== 1 || !isCurrent()) return;
                 fpsMeter.rendered(codec);
                 renderedCodec = codec === 'h264' ? 'H.264' : 'JPEG';
-                if (streamError) {
+                // Only a successful JPEG or H.264 draw completes startup.
+                if (startupTimer !== null || streamError) {
+                    clearTimeout(startupTimer); startupTimer = null;
                     streamError = '';
                     loading.style.display = 'none';
                 }
                 if (acknowledgeFrames) connection.send(JSON.stringify({ type: 'frame_ack' }));
                 if (stats && !statsTimer) {
-                    loading.style.display = 'none';
                     started = performance.now();
                     stats.textContent = `${canvas.width}×${canvas.height} · ${renderedCodec}`;
                     statsTimer = setInterval(refreshStats, 1000);
                     bytes = 0;
                 } else frames++;
             }, () => connection.desktopVideoNegotiated === true, () => !acknowledgeFrames);
-        stopDesktopRenderer = () => { if (statsTimer) clearInterval(statsTimer); renderer.stop(); fpsMeter.stop(); };
+        stopDesktopRenderer = () => {
+            clearTimeout(startupTimer);
+            clearTimeout(retryTimer);
+            if (statsTimer) clearInterval(statsTimer);
+            renderer.stop();
+            fpsMeter.stop();
+        };
 
         connection.onmessage = (ev) => {
-            if (!isCurrent() || recoverFrame) return;
+            if (!isCurrent()) return;
             if (typeof ev.data === 'string') {
                 let message;
                 try { message = JSON.parse(ev.data); } catch (_) { return; }
@@ -1468,10 +1489,8 @@ window.WinMNGSettings?.registerTranslations({
                 }
                 if (message.error) {
                     fpsMeter.reset();
-                    const error = String(message.error).slice(0, 512);
-                    streamError = remoteText(error);
-                    showStreamStatus(error);
-                    if (stats) stats.textContent = streamError;
+                    streamError = String(message.error).slice(0, 512);
+                    setStatus(streamError);
                     return;
                 }
                 renderer.push(message);
@@ -1481,32 +1500,29 @@ window.WinMNGSettings?.registerTranslations({
             }
         };
         connection.onopen = () => {
-            if (!isCurrent() || recoverFrame) return;
+            if (!isCurrent()) return;
+            waitForStream('Waiting for first frame…', DESKTOP_FIRST_FRAME_TIMEOUT_MS, 'First frame timed out. Reconnecting…');
             // Profile changes during the handshake can use this same socket.
             const latest = desktopWireConfig(getCurrentCfg());
             connection.desktopVideoNegotiated = latest.codec === 'h264';
             connection.send(JSON.stringify({ ...latest, source: latest.source || undefined, frame_ack: true, frame_window: 2 }));
         };
-        connection.onclose = () => {
-            if (ended) return;
+        connection.onclose = () => reconnect();
+        function reconnect(status = 'Reconnecting…', reason = status) {
+            if (!isCurrent()) return;
             ended = true;
-            if (statsTimer) clearInterval(statsTimer);
-            renderer.stop();
-            fpsMeter.stop();
+            stopDesktopRenderer();
             clearDesktopInputSocket(connection);
-            if (switchToken !== rdpSwitchToken) return;
             cancelRemoteTouchGesture();
             if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
-            if (stats && !streamError) {
-                stats.textContent = remoteText('Reconnecting…');
-                showStreamStatus('Reconnecting…');
-            }
-            // Use the same two-second wait for transport and decoder failures;
-            // malformed frames must not create a rapid reconnect loop.
-            if (rdpRunning) setTimeout(() => {
+            if (!streamError) setStatus(status);
+            // A stalled peer may never complete the close handshake. Start the
+            // retry delay now; a later close event is ignored by isCurrent().
+            if (connection.readyState < 2) connection.close(1000, reason);
+            if (rdpRunning) retryTimer = setTimeout(() => {
                 if (switchToken === rdpSwitchToken) startWebSocketRDP(getCurrentCfg());
             }, DESKTOP_RECONNECT_MS);
-        };
+        }
     }
 
     function createDesktopControlSocket(config, isCurrent, onDisconnect = () => {}) {
@@ -2742,7 +2758,7 @@ window.WinMNGSettings?.registerTranslations({
             button.setPointerCapture?.(pointer);
             if (repeatable) timer = setTimeout(function repeat() {
                 repeated = true; desktopInput.press(key); timer = setTimeout(repeat, 70);
-            }, 400);
+            }, 200);
         });
         button.addEventListener('pointermove', event => {
             if (event.pointerId === pointer && Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 10) stop();

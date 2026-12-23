@@ -56,6 +56,23 @@
   riêng thất bại trên tag vì `client/Cargo.toml` và `client/Cargo.lock` đã bị
   bỏ ở `04c6af2`. Không có APK hay ứng dụng native riêng trong 8 tệp phát hành.
 
+## Sửa thời gian chờ Remote Desktop và độ trễ giữ phím — 2026-12-24
+
+- `src/features/monitor/monitor.html`: thêm hai giới hạn thời gian cho luồng hình
+  Remote Desktop: **6 giây** từ khi mở WebSocket `/ws/rdp` đến khi bắt tay
+  (`onopen`), và **12 giây** từ `onopen` đến khi vẽ khung hình đầu tiên
+  (JPEG hoặc H.264). Hết thời gian nào cũng kết nối lại sau 2 giây như trước.
+  Đã thay `recoverFrame` bằng `streamError`, huỷ toàn bộ timer khi dừng/đóng
+  stream, và đóng socket ngay nếu tay giữa tay để tránh treo khi chối tay bàn tay.
+- Giảm độ trễ ban đầu khi giữ phím trên thanh điều khiển Remote từ 400 ms xuống
+  200 ms; lặp lại giữ nguyên 70 ms.
+- Kiểm chứng: `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
+  -D warnings`, `cargo test --locked` **328 đạt**; Node `tests/*.test.cjs`
+  **427 đạt, 2 bỏ qua**. Debug server `2.0.13` chạy lại với binary mới, HTTP
+  `/login` 200, `config.json` giữ nguyên.
+- Giới hạn: chưa kiểm Chromium thật sau sửa HTML (cần Xvfb/Chromium), chưa
+  kiểm điện thoại vật lý hoặc kéo desktop Windows.
+
 ## Chuẩn bị phát hành v2.0.13 — 2026-12-23
 
 - Theo yêu cầu phát hành mới, tăng package/lockfile lên `2.0.13`; sẽ push mã,

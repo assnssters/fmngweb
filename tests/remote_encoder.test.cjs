@@ -89,8 +89,12 @@ function fixture(saved, apiSettings) {
         return sockets.at(-1);
     };
     function retry(delay) {
-        assert.deepEqual([...timers.values()], [delay]);
-        const [fn] = timers.keys(); timers.delete(fn); fn();
+        let foundFn = null;
+        for (const [fn, ms] of timers) {
+            if (ms === delay) { foundFn = fn; break; }
+        }
+        assert.ok(foundFn, `expected a ${delay} ms timer among ${[...timers.values()].join(', ')}`);
+        timers.delete(foundFn); foundFn();
     }
     function tick() { now += 1000; for (const fn of intervals) fn(); }
     return { fields, buttons, sandbox, sockets, images, saves, draws, intervals, loading, tick, start, retry,
@@ -432,7 +436,8 @@ test('switching monitors supersedes a pending reconnect', async () => {
     const f = fixture(), socket = (await f.start()).open();
     socket.close();
     await f.sandbox.updateRDPConfig('monitor');
-    f.retry(2000);
+    // Monitor switch cancels the pending 2 s reconnect and starts a new 6 s connect timer.
+    f.retry(6000);
     assert.equal(f.sockets.length, 2);
 });
 });

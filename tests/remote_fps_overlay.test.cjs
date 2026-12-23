@@ -305,8 +305,8 @@ test('denied or malformed browser storage cannot prevent changing the visible FP
 });
 
 test('FPS lifecycle hooks are attached without changing ACK, reconnect or backend settings schemas', () => {
-    assert.match(html, /stopDesktopRenderer = \(\) => \{[^\n]*renderer\.stop\(\); fpsMeter\.stop\(\);/);
-    assert.match(section('        connection.onclose = () => {', '    function createDesktopControlSocket('), /renderer\.stop\(\);\s+fpsMeter\.stop\(\);/);
+    assert.match(html, /stopDesktopRenderer[\s\S]{0,200}renderer\.stop\(\);[\s\S]{0,200}fpsMeter\.stop\(\);/);
+    assert.match(section('        connection.onclose = () => reconnect();', '    function createDesktopControlSocket('), /reconnect\(\)/);
     assert.match(html, /document\.addEventListener\('visibilitychange', \(\) => desktopFpsMeter\?\.sync\(\)\)/);
     assert.match(html, /const DESKTOP_RECONNECT_MS = 2000/);
     assert.doesNotMatch(section('    function saveRemoteControls(', '    let desktopMonitorPreference ='), /showFps|show_fps|setting-show-fps/);
