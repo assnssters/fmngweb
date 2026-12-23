@@ -1,6 +1,6 @@
 # PROGRESS - Nhật ký tiến độ (UNIVERSAL AUTONOMOUS ENGINEER)
 
-## Hiện tại — gia cố bảo mật, chuẩn bị phát hành v2.0.12
+## Hiện tại — đã công bố v2.0.12
 
 - Đã thêm khóa đăng nhập 5 sai/120 giây cho manager và relay admin, đếm trong
   worker chống mất kết quả khi hủy request; countdown EN/VI, không tự retry.
@@ -18,8 +18,15 @@
 - Rủi ro cao chưa sửa: các manager và trang admin cùng origin relay. Chỉ dùng
   máy đáng tin; token đăng ký không thay xác thực truy cập web, cần TLS và
   firewall/proxy phù hợp. Chi tiết/các giới hạn khác trong `SECURITY.md`.
-- Đã nâng package/lockfile lên 2.0.12 theo yêu cầu phát hành; đang chuẩn bị
-  commit/push, CI và xác minh tám tài sản. Tag/release v2.0.11 giữ nguyên.
+- Đã push `main`/tag `v2.0.12` tại `76bb96e`, công bố latest với đủ tám tài sản
+  đã tải/xác minh; tag/release v2.0.11 giữ nguyên. CI binary `51277586749` và
+  bộ cài `51277586747` đạt, gồm terminal Windows x64/ARM64 và MSI runtime.
+- Chính musl x64 từ CI qua smoke bảo mật 120 giây thực, Chromium khóa,
+  standalone, relay, desktop/mobile/IME và H.264 Rust qua relay (reconnect
+  2012 ms). Debug 2.0.12 đang chạy cùng root tạm; HTTP login 200.
+- Bộ cài sau công bố `51282438432` đạt cả năm job. Đã tải/xác minh lại tám tài
+  sản cuối, đối chiếu bốn bộ cài với artifact CI; Linux x64 check/install/version/
+  standalone/uninstall đạt và giữ dữ liệu tạm. Hoàn tất phát hành v2.0.12.
 
 ## Mốc phát hành trước — đã công bố v2.0.11
 

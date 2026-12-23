@@ -1,5 +1,36 @@
 # Nhật ký cập nhật
 
+## Đã công bố v2.0.12 — 2026-12-23
+
+- Đã push `main` và tag `v2.0.12` tại commit `76bb96e`; release
+  [v2.0.12](https://github.com/assnssters/fmngweb/releases/tag/v2.0.12) đã công bố
+  và đặt latest. Giữ nguyên tag/release cũ, không kèm cấu hình/dữ liệu riêng.
+- Đủ bốn binary Linux/Windows x64/ARM64 và bốn bộ cài. CI binary `51277586749`
+  đạt cả sáu job; CI bộ cài `51277586747` đạt cả năm job. Static-link, H.264
+  Rust trên cả bốn target, terminal Unicode/resize Windows x64/ARM64, agent x64
+  dưới LocalSystem, Linux install/uninstall và MSI UI/install/repair/upgrade/
+  uninstall/service đều đạt. Không suy ra capture desktop vật lý từ các test này.
+- Đã tải lại tám tài sản trước và sau công bố: digest SHA-256 GitHub khớp,
+  binary đúng artifact CI, kiến trúc/phiên bản/static-link đúng; payload Linux
+  đúng checksum, MSI ProductVersion `2.0.12` và cả hai payload console/service
+  giống nhau. ARM64 Linux tại máy x64 chỉ chạy `--version` bằng QEMU.
+- Chính binary musl x64 từ CI đạt smoke bảo mật **120 giây thực**, Chromium
+  khóa manager/relay, standalone, relay HTTP/WS và desktop/mobile/IME. Capture
+  X11 H.264 Rust qua relay không FFmpeg đạt, reconnect frame mới **2012 ms**.
+  Native protocol/Quality/Fast và Chromium relay routing cũng đạt trên binary
+  này: Q10/Q55/Q100 lần lượt 48.997/101.482/179.107 byte; sau Fast chỉnh Q55
+  khôi phục đúng 101.482 byte, ACK/socket/capture slot vẫn đúng.
+- Debug `2.0.12` đã thay server phát triển bằng cùng dữ liệu tạm, xác nhận đúng
+  binary mới và cấu hình không đổi; `/login` HTTP 200 tại cổng 28765.
+- Workflow bộ cài sau công bố `51282438432` đạt cả năm job. Đã tải và xác minh
+  lại tám tài sản cuối; cả bốn bộ cài khớp chính xác artifact của lượt CI này.
+  Bốn binary và hai bộ cài Linux không đổi; MSI được build lại và đã kiểm tra
+  lại phiên bản/kiến trúc/static CRT cùng cả hai payload console/service.
+- Bộ cài Linux x64 cuối đạt check/install/version/standalone/uninstall cục bộ
+  trong prefix/home tạm; dữ liệu fixture vẫn còn sau gỡ cài đặt. Hoàn tất
+  phát hành. Các giới hạn trong `SECURITY.md`, nhất là origin relay dùng chung,
+  vẫn còn nguyên.
+
 ## Gia cố đăng nhập và ranh giới phiên/relay — chuẩn bị v2.0.12, 2026-12-23
 
 - Theo yêu cầu phát hành mới, tăng package/lockfile lên `2.0.12`; giữ nguyên

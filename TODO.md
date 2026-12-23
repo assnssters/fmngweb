@@ -1,6 +1,6 @@
 # WinMNG — công việc và kiểm chứng còn lại
 
-## Gia cố bảo mật v2.0.12 — 2026-12-23, chuẩn bị phát hành
+## Gia cố bảo mật v2.0.12 — đã phát hành 2026-12-23
 
 - [x] Sai mật khẩu 5 lần khóa 120 giây, không gia hạn do request bị chặn,
   tự mở/reset; manager và relay admin có bộ đếm độc lập theo peer TCP.
@@ -17,8 +17,10 @@
   kiểm tra HTTP/template/navigation và registry sinh tự động.
 - [x] Build lại bản đầy đủ, chạy debug mới cùng root tạm tại
   `http://127.0.0.1:28765/login` (HTTP 200); cấu hình giữ nguyên từng byte.
-- [ ] Push mã/tag v2.0.12, xác minh CI bốn target và tám tài sản binary/bộ cài,
-  rồi công bố release mới theo yêu cầu; không sửa tag/release cũ.
+- [x] Push mã/tag v2.0.12 tại `76bb96e`, xác minh CI bốn target và tám tài sản
+  binary/bộ cài, công bố latest; không sửa tag/release cũ.
+- [x] Workflow bộ cài sau công bố `51282438432` đạt; tải/xác minh lại tám tài sản
+  cuối, đối chiếu bốn bộ cài với artifact CI và thử bộ cài Linux x64 bằng dữ liệu tạm.
 - [ ] Tách origin quản trị và từng manager; không coi cookie Path/header
   filtering là cách ly máy không đáng tin. Xem `SECURITY.md`.
 - [ ] Metadata IP khách qua relay có xác thực/cấu hình proxy tin cậy để tách
