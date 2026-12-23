@@ -859,10 +859,14 @@ async fn processes(
 ) -> Result<Json<Value>, ApiError> {
     Ok(Json(state.system.processes(query).await?))
 }
-async fn metrics_upgrade(State(state): State<AppState>, ws: WebSocketUpgrade) -> Response {
+async fn metrics_upgrade(
+    State(state): State<AppState>,
+    axum::Extension(lease): axum::Extension<crate::auth::SessionLease>,
+    ws: WebSocketUpgrade,
+) -> Response {
     ws.max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
-        .on_upgrade(move |socket| metrics_socket(socket, state.system))
+        .on_upgrade(move |socket| lease.run_until_revoked(metrics_socket(socket, state.system)))
 }
 async fn metrics_socket(mut socket: WebSocket, state: Arc<SystemState>) {
     let mut timer = tokio::time::interval(METRICS_TTL);
@@ -1185,6 +1189,25 @@ mod windows_native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_metrics_upgrade_requires_a_revocable_session() {
+        let source = include_str!("backend.rs");
+        let handler = source
+            .split_once("async fn metrics_upgrade(")
+            .unwrap()
+            .1
+            .split_once("async fn metrics_socket(")
+            .unwrap()
+            .0
+            .split_whitespace()
+            .collect::<String>();
+        assert!(
+            handler.contains("axum::Extension(lease):axum::Extension<crate::auth::SessionLease>")
+        );
+        assert!(handler.contains("lease.run_until_revoked(metrics_socket(socket,state.system))"));
+    }
+
     #[test]
     fn rates_handle_counter_reset_and_zero_time() {
         assert_eq!(delta_rate(2048, 1024, 2.0, 1024.0), 0.5);
@@ -1341,7 +1364,10 @@ mod tests {
         assert!(first["cpu"]["cores_logical"].as_u64().unwrap() > 0);
         let uptime = first["cpu"]["uptime_seconds"].as_u64().unwrap();
         assert!((uptime_before..=System::uptime()).contains(&uptime));
-        assert_eq!(first["cpu"]["uptime_seconds"], second["cpu"]["uptime_seconds"]);
+        assert_eq!(
+            first["cpu"]["uptime_seconds"],
+            second["cpu"]["uptime_seconds"]
+        );
         assert!(
             first["ram"]["percent"].is_null()
                 || first["ram"]["percent"].as_f64().unwrap().is_finite()

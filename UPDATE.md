@@ -1,5 +1,85 @@
 # Nhật ký cập nhật
 
+## Gia cố đăng nhập và ranh giới phiên/relay — chuẩn bị v2.0.12, 2026-12-23
+
+- Theo yêu cầu phát hành mới, tăng package/lockfile lên `2.0.12`; giữ nguyên
+  tag/release v2.0.11 và các bản cũ. Chờ CI/binary/bộ cài được xác minh trước
+  khi công bố. Không đổi mật khẩu/hash, ID, cấu hình, trạng thái relay hoặc
+  dữ liệu thật; toàn bộ fixture dùng thư mục tạm.
+- `src/auth.rs`, `src/relay.rs`: manager và relay admin cùng chính sách
+  **5 lần xác minh mật khẩu sai → khóa 120 giây → tự mở và đặt lại**. Khóa tính
+  từ lần sai thứ năm, yêu cầu bị chặn không kéo dài; thành công đặt lại. Chỉ
+  dùng peer TCP, không tin `X-Forwarded-For` do client khai. Hai vai trò có bảng
+  riêng, tối đa 4096 IP; không đẩy khóa đang có ra khỏi bảng khi đầy.
+- Đưa cả kiểm tra/ghi nhận kết quả vào worker giữ permit để request bị hủy
+  không bỏ mất lượt sai. JSON/form lỗi, khác origin, quá dài và server bận
+  không tính lượt. Bộ đếm chưa khóa hết hạn sau 120 giây không có lần sai mới.
+  Lấy thời gian sau khi giữ mutex để không trả nhầm `Retry-After: 121` khi race.
+- `src/ui/{login.html,public.js,relay_admin.html}`: HTTP 429 + `Retry-After`,
+  đếm ngược Anh/Việt, chặn submit lặp, dùng deadline đơn điệu qua lifecycle
+  trang, không lưu mật khẩu/bộ đếm và không tự gửi lại khi hết hạn. Manager
+  render nút disabled ngay từ HTML khi refresh trong khóa; relay GET admin
+  không công bố khóa, nhưng lần submit tiếp theo vẫn bị server chặn đúng hạn.
+- `src/auth.rs` và entrypoint WebSocket terminal/desktop/input/metrics/QEMU:
+  `SessionLease` hủy socket khi logout, eviction hoặc hết hạn tuyệt đối 12 giờ.
+  Dọn controller/permit, bỏ input chưa thực hiện; giữ PTY tồn tại độc lập.
+  Agent desktop riêng vẫn dùng xác thực riêng, không buộc cookie manager.
+- `src/main.rs`: bootstrap web chỉ cho peer loopback; chờ lưu/công bố mật khẩu
+  rồi mới khởi động relay client. Đặt mật khẩu trước khi công khai qua proxy,
+  vì proxy loopback không chứng minh người dùng đang ở máy cục bộ.
+- Relay giữ IP thật, lọc cookie admin/header/token riêng khi chuyển tiếp HTTP
+  và WS, chặn `Set-Cookie` dành riêng cho relay admin từ manager. Settings
+  xác thực trước khi đọc JSON, giới hạn 16 KiB; login 32 KiB vẫn nhận mật khẩu
+  4096 byte sau giải mã, kể cả JSON escape lớn hơn giới hạn 8 KiB cũ. Cookie
+  admin luôn có Secure với TLS thực; trang/API/lỗi riêng không cache, nosniff
+  và referrer same-origin, không ghi đè chính sách nội dung từ manager.
+- Giới hạn control relay: 2056 socket suốt vòng đời, tối đa 8 chờ hello, deadline
+  hello tuyệt đối 10 giây không gia hạn bởi ping/gói lạ; waiter stagger vẫn giữ
+  slot. Trần tạo bản ghi mới 8192, kiểm tra lại nguyên tử sau stagger; không
+  xóa/cắt state cũ để lấy chỗ, ID cũ vẫn reconnect khi state đã vượt trần.
+  Giữ pruner offline 18 ngày, live-client 2048 và giao thức legacy/video cũ.
+- Kiểm chứng cục bộ trên cây hợp nhất:
+  - Formatting, whitespace và Clippy `--all-targets --locked -D warnings` đạt;
+    **303 test Rust**, **378 test Node đạt, 2 skip theo điều kiện môi trường**;
+    `cargo build --locked` đạt.
+  - `security_smoke.cjs` đạt với **120 giây thực**: direct/relay, không kéo dài
+    khóa sát hạn, reset khi thành công, khóa admin độc lập, chống IP header giả,
+    body settings và bootstrap trước đăng ký. Cho request tạo mật khẩu 90 giây
+    riêng trong harness debug; timeout 8 giây cũ không đủ trên máy build bận.
+  - Chromium 159: khóa manager/relay, đổi EN/VI, reload, pageshow/history,
+    chặn submit lặp, không lưu credential/tự retry; virtual UI expiry 2/2 vẫn
+    bị server chặn. Không gọi đây là kiểm chứng khôi phục bfcache thật.
+  - Standalone, relay HTTP/WS và Chromium desktop/mobile/Telex đạt. Smoke relay
+    sửa giả định bỏ DISPLAY là không có màn hình: discovery tìm được X11 khác.
+    Fixture Linux nay lọc provider không có trên Linux và xác nhận list rỗng,
+    không sửa production capture hay bỏ assertion để báo đạt.
+  - Chromium capture X11 thật H.264 Rust qua relay đạt: pixel xanh lá/xanh dương,
+    idle 6,25 giây, scale/resolution trên cùng socket và frame mới sau reconnect
+    **2006 ms**. Native Quality/Fast qua relay và FPS source/WebCodecs cũng đạt;
+    giữ `oxideav-h264` và hành vi Quality/Fast/FPS của v2.0.11.
+  - Windows GNU all-target check đạt với hai cảnh báo dead-code helper test
+    file manager có sẵn; không suy ra runtime Windows/MSVC/ARM64 hay GPU thật.
+  - Kiểm tra xóa folder module phát hiện helper theo dõi process cần cùng cfg
+    với monitor; thêm cfg và chỉ cho phép lease không dùng khi mọi module WS
+    đều bị bỏ. Cả 7 cấu hình bỏ từng module/bỏ hết đều qua Clippy nghiêm ngặt,
+    HTTP/template và kiểm tra registry. Không nới Clippy của bản đầy đủ.
+  - Build lại bản đầy đủ sau kiểm tra module; 303 Rust, Clippy, standalone,
+    relay, Chromium khóa và smoke 120 giây thực đạt lại. Server debug cuối đã
+    chạy tại `http://127.0.0.1:28765/login` với cùng root tạm; `/login` HTTP 200,
+    API chưa đăng nhập 401. Xác nhận process dùng đúng inode binary mới và
+    `config.json` giữ nguyên từng byte; không dừng process không thuộc lượt này.
+- **Còn mở, mức cao:** nội dung manager và trang quản trị/các máy khác vẫn
+  chung origin relay. Lọc cookie không phải sandbox; cần origin quản trị riêng
+  và origin riêng từng máy. Chỉ cho máy đáng tin đăng ký, dùng TLS, token đăng
+  ký và giới hạn mạng/proxy có xác thực. Token đăng ký không chặn người xem
+  relay; access-token nội bộ hiện chưa có cấu hình CLI/JSON để bật.
+- Khóa theo IP có thể ảnh hưởng người dùng chung NAT/proxy; mọi khách đi cùng
+  relay tới một manager dùng chung bucket forwarder. Counter ở RAM và reset
+  khi restart; chưa phải chống DoS phân tán hay kiểm toán hết mọi lỗ hổng.
+  Hello JSON giới hạn 64 KiB sau nhận; frame/message WS trước xác thực vẫn giữ
+  trần giao thức 33.555.456 byte, không tuyên bố trần peak RAM tuyệt đối.
+  Chi tiết và cách kiểm chứng: [SECURITY.md](SECURITY.md).
+
 ## Đã công bố v2.0.11
 
 - Release [v2.0.11](https://github.com/assnssters/fmngweb/releases/tag/v2.0.11)

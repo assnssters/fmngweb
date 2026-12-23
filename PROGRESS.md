@@ -1,6 +1,27 @@
 # PROGRESS - Nhật ký tiến độ (UNIVERSAL AUTONOMOUS ENGINEER)
 
-## Hiện tại — đã công bố v2.0.11
+## Hiện tại — gia cố bảo mật, chuẩn bị phát hành v2.0.12
+
+- Đã thêm khóa đăng nhập 5 sai/120 giây cho manager và relay admin, đếm trong
+  worker chống mất kết quả khi hủy request; countdown EN/VI, không tự retry.
+- WebSocket có lease thu hồi theo logout/eviction/12 giờ; bootstrap chỉ nhận
+  loopback và relay chờ lưu mật khẩu. Giữ nguyên dữ liệu và giao diện hiện có.
+- Relay giữ IP thật, lọc credential/cookie admin dự trữ, xác thực settings
+  trước body có giới hạn, giới hạn control socket/hello/retained records.
+- 303 Rust, 378 Node đạt (2 skip), formatting/Clippy/build debug đạt; smoke
+  120 giây thực, Chromium khóa/desktop/mobile, standalone và relay đạt. Capture
+  thật H.264 Rust qua relay vẫn hoạt động, reconnect 2006 ms.
+- Cả 7 cấu hình bỏ từng module/bỏ hết đều qua Clippy nghiêm ngặt, kiểm tra
+  HTTP/template/navigation và registry; bản đầy đủ vẫn qua Clippy không cảnh báo.
+- Server debug cuối đã chạy cùng root tạm tại `http://127.0.0.1:28765/login`
+  (HTTP 200, API chưa đăng nhập 401); xác nhận đúng binary mới, cấu hình không đổi.
+- Rủi ro cao chưa sửa: các manager và trang admin cùng origin relay. Chỉ dùng
+  máy đáng tin; token đăng ký không thay xác thực truy cập web, cần TLS và
+  firewall/proxy phù hợp. Chi tiết/các giới hạn khác trong `SECURITY.md`.
+- Đã nâng package/lockfile lên 2.0.12 theo yêu cầu phát hành; đang chuẩn bị
+  commit/push, CI và xác minh tám tài sản. Tag/release v2.0.11 giữ nguyên.
+
+## Mốc phát hành trước — đã công bố v2.0.11
 
 - v2.0.10 đã phát hành đủ tám tài sản; CI binary và installer đều đạt, kể cả
   installer tự thay sau công bố. v2.0.9 giữ nguyên nháp/tag cũ.

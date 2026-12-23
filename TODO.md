@@ -1,5 +1,31 @@
 # WinMNG — công việc và kiểm chứng còn lại
 
+## Gia cố bảo mật v2.0.12 — 2026-12-23, chuẩn bị phát hành
+
+- [x] Sai mật khẩu 5 lần khóa 120 giây, không gia hạn do request bị chặn,
+  tự mở/reset; manager và relay admin có bộ đếm độc lập theo peer TCP.
+- [x] Đếm kết quả xác minh trong worker kể cả request hủy; giới hạn bộ đếm,
+  body login/settings và xác thực settings trước khi đọc body.
+- [x] Thu hồi WebSocket terminal/desktop/input/metrics/QEMU khi logout,
+  eviction hoặc hết phiên; bootstrap local-only trước khi đăng ký relay.
+- [x] Giữ IP thật, lọc credential riêng của relay và cookie admin dự trữ.
+- [x] Trần control socket suốt vòng đời, deadline hello tuyệt đối và trần tạo
+  bản ghi mới; không xóa ID/state đang có để lấy chỗ.
+- [x] 303 Rust, 378 Node đạt (2 skip), debug build, smoke 120 giây thực,
+  Chromium khóa/direct/relay và H.264 Rust qua relay đạt.
+- [x] Bỏ từng module và bỏ toàn bộ: cả 7 cấu hình qua Clippy nghiêm ngặt,
+  kiểm tra HTTP/template/navigation và registry sinh tự động.
+- [x] Build lại bản đầy đủ, chạy debug mới cùng root tạm tại
+  `http://127.0.0.1:28765/login` (HTTP 200); cấu hình giữ nguyên từng byte.
+- [ ] Push mã/tag v2.0.12, xác minh CI bốn target và tám tài sản binary/bộ cài,
+  rồi công bố release mới theo yêu cầu; không sửa tag/release cũ.
+- [ ] Tách origin quản trị và từng manager; không coi cookie Path/header
+  filtering là cách ly máy không đáng tin. Xem `SECURITY.md`.
+- [ ] Metadata IP khách qua relay có xác thực/cấu hình proxy tin cậy để tách
+  bộ đếm khách; hiện dùng IP forwarder, có thể khóa chung nhiều người.
+- [ ] Xác minh runtime Windows/MSVC/ARM64, bfcache thật và thiết bị vật lý cho
+  chính thay đổi bảo mật; không suy ra runtime chỉ từ cross-check Linux.
+
 ## v2.0.11 đã phát hành
 
 - [x] Encoder H.264 CPU thuần Rust; `auto`/`cpu`/`rust` không cần FFmpeg.

@@ -88,6 +88,8 @@ impl Drop for TerminalConnection {
         self.session
             .control_changed
             .send_modify(|version| *version = version.wrapping_add(1));
+        // Revocation cancels attach before its normal tail can wake the PTY.
+        self.session.output_progress.notify_all();
     }
 }
 
@@ -909,6 +911,7 @@ struct ShellQuery {
 }
 async fn ws_shell(
     State(state): State<AppState>,
+    axum::Extension(lease): axum::Extension<crate::auth::SessionLease>,
     Query(query): Query<ShellQuery>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
@@ -936,7 +939,7 @@ async fn ws_shell(
         .max_write_buffer_size(128 * 1024)
         .max_message_size(MAX_INPUT_BYTES)
         .max_frame_size(MAX_INPUT_BYTES)
-        .on_upgrade(move |ws| attach(ws, connection, query)))
+        .on_upgrade(move |ws| lease.run_until_revoked(attach(ws, connection, query))))
 }
 async fn send_before_deadline<S>(sender: &mut S, message: Message, timeout: Duration) -> bool
 where
@@ -1212,6 +1215,24 @@ async fn shell_exec(State(state): State<AppState>, Json(data): Json<ExecRequest>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_shell_upgrade_requires_a_revocable_session() {
+        let source = include_str!("backend.rs");
+        let handler = source
+            .split_once("async fn ws_shell(")
+            .unwrap()
+            .1
+            .split_once("async fn send_before_deadline")
+            .unwrap()
+            .0
+            .split_whitespace()
+            .collect::<String>();
+        assert!(
+            handler.contains("axum::Extension(lease):axum::Extension<crate::auth::SessionLease>")
+        );
+        assert!(handler.contains("lease.run_until_revoked(attach(ws,connection,query))"));
+    }
 
     #[test]
     fn windows_cmd_cwd_preserves_unicode_and_drive_path_characters() {

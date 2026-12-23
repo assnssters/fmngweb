@@ -37,7 +37,10 @@ dùng như khi chạy trực tiếp:
 ```
 
 Khi chưa có mật khẩu, chạy tương tác sẽ hỏi tạo mật khẩu; chạy nền có form
-thiết lập tại `/login`. Có thể đọc mật khẩu từ dòng đầu của file bằng
+thiết lập tại `/login` **chỉ nhận kết nối loopback trên máy cài đặt**. Manager
+chỉ đăng ký relay sau khi thiết lập xong. Đặt mật khẩu trước khi đưa manager
+ra reverse proxy/public; không dùng proxy công khai form thiết lập.
+Có thể đọc mật khẩu từ dòng đầu của file bằng
 `--reg-pass-once-file PATH`; lệnh này không tự xóa file. Các lệnh đặt mật khẩu
 cập nhật hash rồi thoát; khởi động lại server để áp dụng mật khẩu mới.
 
@@ -144,6 +147,25 @@ mật khẩu manager. Với CA riêng, máy khách đặt
 Trạng thái relay ở `<root>/svtwinmng/svtwinmng_state.json`; đổi bằng
 `--state-file PATH` hoặc `SVTWINMNG_STATE` (CLI ưu tiên). Giữ file này khi
 chuyển relay. Không đưa token, mật khẩu hoặc dữ liệu riêng vào Git/artifact.
+
+## Bảo mật đăng nhập — từ v2.0.12
+
+- Manager và quản trị relay: **sai 5 lần → khóa 120 giây → tự mở và đặt lại**.
+  Thời gian khóa tính từ lần sai thứ năm; gửi thêm trong lúc khóa không kéo dài
+  thời hạn. Trả HTTP `429` kèm `Retry-After`, có đếm ngược Anh/Việt.
+- Chỉ lần xác minh mật khẩu sai mới được tính; đăng nhập đúng xóa bộ đếm.
+  Yêu cầu lỗi/bận không tính; bộ đếm chưa đủ năm lần hết hạn sau 120 giây
+  không có lần sai mới. Trạng thái nằm trong RAM, khởi động lại sẽ xóa.
+- Khóa theo **IP kết nối TCP**, không theo IP tự khai trong header. Người dùng
+  chung NAT/proxy có thể chung bộ đếm; tất cả người qua cùng relay tới một
+  manager dùng chung bucket của forwarder. Đây không phải giới hạn theo người dùng.
+- Đăng xuất/hết hạn phiên sẽ ngắt WebSocket của phiên đó (terminal, desktop,
+  metrics, QEMU); phiên PTY đang chạy không tự bị xóa.
+- Dùng HTTPS/WSS hoặc mạng riêng, đặt token đăng ký relay, giới hạn truy cập
+  bằng firewall/reverse proxy có xác thực và chỉ cho máy đáng tin tham gia.
+  **Nội dung manager qua relay vẫn cùng origin với quản
+  trị relay và các máy khác**; tách cookie theo đường dẫn không phải sandbox.
+  Xem phát hiện và giới hạn còn lại trong [SECURITY.md](SECURITY.md).
 
 ## Các mục trên web
 

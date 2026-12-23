@@ -4,7 +4,8 @@ use axum::{
     Extension, Router,
     body::{Body, Bytes},
     extract::{
-        ConnectInfo, DefaultBodyLimit, OriginalUri, Path, Query, State, WebSocketUpgrade,
+        ConnectInfo, DefaultBodyLimit, FromRequest, OriginalUri, Path, Query, State,
+        WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode, header},
@@ -26,7 +27,7 @@ use std::{
 };
 use subtle::ConstantTimeEq;
 use tokio::{
-    sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot},
+    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
     task::JoinSet,
 };
 #[cfg(test)]
@@ -57,6 +58,17 @@ const WS_WRITE_BUFFER: usize = 256 * 1024;
 // frame against this ceiling before flushing, even when the socket is writable.
 const WS_MAX_WRITE_BUFFER: usize = WS_WRITE_BUFFER + WS_WIRE_LIMIT + 14;
 const MAX_CLIENTS: usize = 2048;
+/// A small separate pool for upgrades that have not supplied a valid hello.
+const MAX_AWAITING_HELLO: usize = 8;
+/// Includes registered sockets and validated hellos waiting for their stagger.
+const MAX_CONTROL_CONNECTIONS: usize = MAX_CLIENTS + MAX_AWAITING_HELLO;
+/// New IDs stop here; older state files are never truncated to this limit.
+const MAX_RETAINED_CLIENTS: usize = MAX_CLIENTS * 4;
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bound JSON parsing before registration, without shrinking video WS limits.
+/// Allow escaped 4096-byte registration tokens plus legacy metadata headroom.
+/// Tungstenite can still buffer one WS_WIRE_LIMIT frame before this check.
+const HELLO_JSON_LIMIT: usize = 64 * 1024;
 const IDLE: Duration = Duration::from_secs(40);
 /// Offline clients are removed once their last heartbeat is this old.
 const OFFLINE_RETENTION: Duration = Duration::from_secs(18 * 24 * 60 * 60);
@@ -70,6 +82,9 @@ const PAGE_REFRESH_MS: u64 = 12_000;
 /// Each machine's liveness probe is spaced this far apart on the page.
 const PAGE_STAGGER_MS: u64 = 300;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const ADMIN_COOKIE: &str = "svtwinmng_admin";
+const ADMIN_LOGIN_BODY_LIMIT: usize = 32 * 1024;
+const ADMIN_SETTINGS_BODY_LIMIT: usize = 16 * 1024;
 /// The control stream carries JSON commands and negotiated raw WS payloads.
 /// Keeping frames binary avoids a base64 allocation and ~33% wire overhead
 /// for every desktop frame while older peers continue to use JSON.
@@ -132,8 +147,7 @@ fn header_text(value: &HeaderValue) -> Option<&str> {
     std::str::from_utf8(value.as_bytes()).ok()
 }
 
-/// Peer address of the current request. The relay server supplies it per
-/// connection; the router default covers direct dispatches such as tests.
+/// Peer address of the current request, supplied by the listener per connection.
 type Peer = Extension<ConnectInfo<SocketAddr>>;
 
 /// Format an address for a URL, bracketing IPv6 literals.
@@ -356,8 +370,69 @@ struct Inner {
     pending: HashMap<String, Pending>,
     tunnels: HashMap<String, Tunnel>,
 }
+
+struct RelayLimits {
+    controls: Arc<Semaphore>,
+    awaiting_hello: Arc<Semaphore>,
+    hello_timeout: Duration,
+    retained_clients: usize,
+}
+
+impl Default for RelayLimits {
+    fn default() -> Self {
+        Self::new(
+            MAX_CONTROL_CONNECTIONS,
+            MAX_AWAITING_HELLO,
+            HELLO_TIMEOUT,
+            MAX_RETAINED_CLIENTS,
+        )
+    }
+}
+
+impl RelayLimits {
+    fn new(
+        controls: usize,
+        awaiting_hello: usize,
+        hello_timeout: Duration,
+        retained_clients: usize,
+    ) -> Self {
+        Self {
+            controls: Arc::new(Semaphore::new(controls)),
+            awaiting_hello: Arc::new(Semaphore::new(awaiting_hello)),
+            hello_timeout,
+            retained_clients,
+        }
+    }
+
+    fn try_admit_control(&self) -> Option<ControlAdmission> {
+        let connection = self.controls.clone().try_acquire_owned().ok()?;
+        // A failed second acquisition drops the first permit as well.
+        let hello = self.awaiting_hello.clone().try_acquire_owned().ok()?;
+        Some(ControlAdmission {
+            connection: Arc::new(connection),
+            hello: Some(hello),
+            deadline: tokio::time::Instant::now() + self.hello_timeout,
+        })
+    }
+}
+
+struct ControlAdmission {
+    // Also shared with the writer, so cancellation cannot release the slot
+    // before the aborted writer actually drops its socket half.
+    connection: Arc<OwnedSemaphorePermit>,
+    hello: Option<OwnedSemaphorePermit>,
+    deadline: tokio::time::Instant,
+}
+
+impl ControlAdmission {
+    fn received_hello(&mut self) {
+        drop(self.hello.take());
+    }
+}
+
 struct Relay {
     inner: Mutex<Inner>,
+    limits: RelayLimits,
     state_path: PathBuf,
     admin_root: PathBuf,
     admin_hash: Mutex<Option<String>>,
@@ -386,6 +461,58 @@ struct Relay {
     public_ip: Mutex<Option<(Instant, Option<String>)>>,
 }
 type Shared = Arc<Relay>;
+
+/// Also clean up when an upgrade task is cancelled during registration/stagger,
+/// rather than leaving stale live entries or forwarding slots behind.
+struct ControlCleanup {
+    state: Shared,
+    generation: String,
+    identity: Option<String>,
+    ordered_id: Option<String>,
+}
+
+impl Drop for ControlCleanup {
+    fn drop(&mut self) {
+        let Ok(mut inner) = self.state.inner.lock() else {
+            return;
+        };
+        if let Some(identity) = &self.identity {
+            if inner
+                .live
+                .get(identity)
+                .is_some_and(|live| live.generation == self.generation)
+            {
+                inner.live.remove(identity);
+                if let Some(record) = inner.records.get_mut(identity) {
+                    record["online"] = json!(false);
+                    record["last_seen"] = json!(crate::now() as u64);
+                }
+            }
+            inner.pending.retain(|_, pending| {
+                if pending.owner == *identity && pending.generation == self.generation {
+                    if let Ok(mut error) = pending.error.lock() {
+                        *error = Some("Forward client disconnected".to_owned());
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            inner.tunnels.retain(|_, tunnel| {
+                tunnel.owner != *identity || tunnel.generation != self.generation
+            });
+        }
+        if let Some(id) = &self.ordered_id
+            && inner
+                .live
+                .get(id)
+                .is_none_or(|live| live.generation == self.generation)
+            && let Ok(mut order) = self.state.register_order.lock()
+        {
+            order.retain(|entry| entry != id);
+        }
+    }
+}
 
 /// One machine as exposed by `/api/clients`. Collected under the relay lock
 /// and serialized after it is released.
@@ -549,11 +676,68 @@ fn hop_header(name: &str) -> bool {
             | "trailer"
     )
 }
-fn request_headers(headers: &HeaderMap, streaming: bool) -> Value {
+fn relay_credential_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "winmng-relay-token"
+            | "x-winmng-relay-token"
+            | "winmng-relay-admin-token"
+            | "x-winmng-relay-admin-token"
+    )
+}
+
+fn manager_header(name: &str, value: &str, access_token: Option<&str>) -> Option<String> {
+    if hop_header(name)
+        || name.eq_ignore_ascii_case("accept-encoding")
+        || relay_credential_header(name)
+    {
+        return None;
+    }
+    // A manager may have its own bearer/agent token. Remove Authorization only
+    // when it contains this relay's configured access credential.
+    if name.eq_ignore_ascii_case("authorization")
+        && access_token.is_some_and(|expected| {
+            value
+                .strip_prefix("Bearer ")
+                .is_some_and(|received| token_matches(Some(expected), received))
+        })
+    {
+        return None;
+    }
+    if name.eq_ignore_ascii_case("cookie") {
+        let cookies = value
+            .split(';')
+            .map(str::trim)
+            .filter(|piece| {
+                !piece.is_empty()
+                    && !piece
+                        .split_once('=')
+                        .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case(ADMIN_COOKIE))
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        return (!cookies.is_empty()).then_some(cookies);
+    }
+    if name.eq_ignore_ascii_case("referer")
+        && access_token.is_some()
+        && let Ok(mut referer) = url::Url::parse(value)
+    {
+        let query = manager_query(referer.query(), access_token);
+        if referer.query() != query.as_deref() {
+            referer.set_query(query.as_deref());
+            return Some(referer.to_string());
+        }
+    }
+    Some(value.to_owned())
+}
+
+fn request_headers(headers: &HeaderMap, streaming: bool, access_token: Option<&str>) -> Value {
     let pairs: Vec<_> = headers
         .iter()
-        .filter(|(k, _)| !hop_header(k.as_str()) && k.as_str() != "accept-encoding")
-        .filter_map(|(k, v)| header_text(v).map(|v| (k.as_str().to_owned(), v.to_owned())))
+        .filter_map(|(name, value)| {
+            manager_header(name.as_str(), header_text(value)?, access_token)
+                .map(|value| (name.as_str().to_owned(), value))
+        })
         .collect();
     if streaming {
         json!(pairs)
@@ -561,15 +745,56 @@ fn request_headers(headers: &HeaderMap, streaming: bool) -> Value {
         json!(pairs.into_iter().collect::<HashMap<_, _>>())
     }
 }
+
+fn manager_query(query: Option<&str>, access_token: Option<&str>) -> Option<String> {
+    let query = query?;
+    let Some(expected) = access_token else {
+        return Some(query.to_owned());
+    };
+    // Preserve every unrelated parameter byte-for-byte, including manager-owned
+    // `token` parameters and percent-encoded paths used by file/QEMU endpoints.
+    let query = query
+        .split('&')
+        .filter(|part| {
+            !url::form_urlencoded::parse(part.as_bytes())
+                .any(|(name, value)| name == "token" && token_matches(Some(expected), &value))
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+    (!query.is_empty()).then_some(query)
+}
+
 fn same_origin(headers: &HeaderMap) -> bool {
-    let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) else {
+    let Some(origin) = headers.get("origin") else {
         return true;
+    };
+    let Ok(origin) = origin.to_str() else {
+        return false;
     };
     let Some(host) = headers.get("host").and_then(|v| v.to_str().ok()) else {
         return false;
     };
     origin == format!("http://{host}") || origin == format!("https://{host}")
 }
+
+async fn relay_response_headers(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    // Keep explicit static cache/validator policies when a handler supplies
+    // them. Relay pages, API data and errors otherwise must not be stored.
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
+    response
+}
+
 fn state_router(state: Shared) -> Router {
     Router::new()
         .route("/", get(home))
@@ -581,29 +806,31 @@ fn state_router(state: Shared) -> Router {
         .route("/api/stats", get(stats))
         .route(
             "/api/admin/settings",
-            get(admin_settings).put(save_admin_settings),
+            get(admin_settings)
+                .put(save_admin_settings)
+                .layer(DefaultBodyLimit::max(ADMIN_SETTINGS_BODY_LIMIT)),
         )
         .route("/api/admin/log", get(admin_log))
         .route(
             "/api/admin/login",
-            axum::routing::post(admin_login).layer(DefaultBodyLimit::max(8 * 1024)),
+            axum::routing::post(admin_login).layer(DefaultBodyLimit::max(ADMIN_LOGIN_BODY_LIMIT)),
         )
         .route(
             "/api/admin/logout",
             axum::routing::post(admin_logout).layer(DefaultBodyLimit::max(1024)),
         )
         .route("/winmng/ws", get(control_upgrade))
-        .route("/winmng/{client_id}/web", any(proxy_http))
-        .route("/winmng/{client_id}/web/", any(proxy_http))
-        .route("/winmng/{client_id}/web/{*path}", any(proxy_http))
-        .route("/winmng/{client_id}/wsp/ws/{*path}", get(browser_upgrade))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(axum::middleware::map_response(relay_response_headers))
+        // Do not impose relay cache, CSP or other content policy on managers.
+        .merge(
+            Router::new()
+                .route("/winmng/{client_id}/web", any(proxy_http))
+                .route("/winmng/{client_id}/web/", any(proxy_http))
+                .route("/winmng/{client_id}/web/{*path}", any(proxy_http))
+                .route("/winmng/{client_id}/wsp/ws/{*path}", get(browser_upgrade)),
+        )
         .layer(DefaultBodyLimit::disable())
-        // The server inserts the real peer per connection; this default keeps
-        // direct dispatches (tests) working and is replaced when present.
-        .layer(Extension(ConnectInfo(SocketAddr::from((
-            [127, 0, 0, 1],
-            0,
-        )))))
         .with_state(state)
 }
 #[allow(dead_code)]
@@ -661,11 +888,12 @@ pub async fn serve_with_token_tls_and_root(
             records,
             ..Default::default()
         }),
+        limits: RelayLimits::default(),
         state_path,
         admin_root,
         admin_hash: Mutex::new(admin_hash),
         admin_sessions: Mutex::new(HashMap::new()),
-        admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
+        admin_attempts: crate::auth::AttemptLimiter::default(),
         admin_crypto: Arc::new(Semaphore::new(1)),
         token,
         access_token: None,
@@ -769,6 +997,13 @@ fn remove_expired(inner: &mut Inner, now: u64) -> usize {
     expired.len()
 }
 
+/// Existing IDs remain reconnectable even when an older state file exceeds the
+/// cap. Leave expiry to the existing periodic pruner, rather than scanning an
+/// over-cap state file on every rejected hello. Never evict records for space.
+fn may_retain_client(inner: &Inner, id: &str, cap: usize) -> bool {
+    inner.records.contains_key(id) || inner.records.len() < cap
+}
+
 fn prune_offline(state: &Shared) {
     let removed = remove_expired(&mut state.inner.lock().unwrap(), crate::now() as u64);
     if removed > 0 {
@@ -799,18 +1034,31 @@ async fn control_upgrade(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    let Some(admission) = state.limits.try_admit_control() else {
+        return proxy_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many control connections",
+        );
+    };
     let peer_ip = observed_ip(&headers, Some(peer));
     ws.read_buffer_size(256 * 1024)
         .write_buffer_size(WS_WRITE_BUFFER)
         .max_write_buffer_size(WS_MAX_WRITE_BUFFER)
         .max_message_size(WS_WIRE_LIMIT)
         .max_frame_size(WS_WIRE_LIMIT)
-        .on_upgrade(move |socket| control(socket, state, peer_ip))
+        .on_upgrade(move |socket| control(socket, state, peer_ip, admission))
 }
-async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
+async fn control(
+    socket: WebSocket,
+    state: Shared,
+    peer_ip: Option<IpAddr>,
+    mut admission: ControlAdmission,
+) {
     let (mut sink, mut source) = socket.split();
     let (tx, mut rx) = Wire::channel(8);
+    let connection = admission.connection.clone();
     let mut writer = tokio::spawn(async move {
+        let _connection = connection;
         while let Some(message) = rx.recv().await {
             if !tokio::time::timeout(REQUEST_TIMEOUT, sink.send(message))
                 .await
@@ -823,24 +1071,43 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
     });
     let _writer_guard = AbortOnDrop(writer.abort_handle());
     let generation = crate::random_id();
+    let mut cleanup = ControlCleanup {
+        state: state.clone(),
+        generation: generation.clone(),
+        identity: None,
+        ordered_id: None,
+    };
     let mut identity = String::new();
     let mut heartbeat_sent: Option<Instant> = None;
-    loop {
+    let hello_deadline = tokio::time::sleep_until(admission.deadline);
+    tokio::pin!(hello_deadline);
+    'connection: loop {
+        if admission.hello.is_some() && tokio::time::Instant::now() >= admission.deadline {
+            break;
+        }
         let received = tokio::select! {
-            message=tokio::time::timeout(IDLE,source.next())=>message,
+            // Deadline first: a stream of already-readable pings/unknown frames
+            // cannot keep winning selection after the absolute hello timeout.
+            biased;
+            _=&mut hello_deadline,if admission.hello.is_some()=>break,
             _=&mut writer=>break,
+            message=tokio::time::timeout(IDLE,source.next())=>message,
         };
         let message = match received {
             Ok(Some(Ok(Message::Text(t)))) => t,
             Ok(Some(Ok(Message::Binary(frame)))) => {
-                if !identity.is_empty() {
-                    relay_binary_frame(&state, &identity, &generation, frame, &tx);
+                if identity.is_empty() {
+                    break;
                 }
+                relay_binary_frame(&state, &identity, &generation, frame, &tx);
                 continue;
             }
             Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
             _ => break,
         };
+        if admission.hello.is_some() && message.len() > HELLO_JSON_LIMIT {
+            break;
+        }
         let Ok(data) = serde_json::from_str::<Value>(&message) else {
             continue;
         };
@@ -864,6 +1131,27 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
             if !valid_client_id(&id) {
                 break;
             }
+            if tokio::time::Instant::now() >= admission.deadline {
+                break;
+            }
+            let room = {
+                let inner = state.inner.lock().unwrap();
+                may_retain_client(&inner, &id, state.limits.retained_clients)
+            };
+            if !room {
+                let _ = tx.try_send(
+                    json!({"type":"hello_error","error":"Relay registration capacity reached"}),
+                );
+                break;
+            }
+            if tokio::time::Instant::now() >= admission.deadline {
+                break;
+            }
+            // The short timeout covers receipt/validation of hello, not the
+            // intentional stagger of up to ten minutes. This pending control
+            // still holds its global connection permit throughout that wait.
+            admission.received_hello();
+            cleanup.ordered_id = Some(id.clone());
             // Stagger first probes: a fresh registration waits its place in
             // line so a relay full of machines does not answer all at once.
             let delay = {
@@ -879,7 +1167,21 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
                     .min(REGISTER_STAGGER_MAX)
             };
             if !delay.is_zero() {
-                tokio::time::sleep(delay).await;
+                let ready = tokio::time::sleep(delay);
+                tokio::pin!(ready);
+                loop {
+                    tokio::select! {
+                        biased;
+                        _=&mut ready=>break,
+                        _=&mut writer=>break 'connection,
+                        message=source.next()=>match message {
+                            Some(Ok(Message::Ping(_) | Message::Pong(_)))=>{},
+                            // Legacy agents send heartbeats while awaiting ACK.
+                            Some(Ok(Message::Text(text))) if text.len() <= HELLO_JSON_LIMIT=>{},
+                            _=>break 'connection,
+                        },
+                    }
+                }
             }
             let (admitted, collision) = {
                 let mut inner = state.inner.lock().unwrap();
@@ -889,7 +1191,11 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
                     .is_some_and(|live| live.last_seen.elapsed() < IDLE);
                 if occupied {
                     (false, true)
-                } else if inner.live.len() >= MAX_CLIENTS && !inner.live.contains_key(&id) {
+                } else if (inner.live.len() >= MAX_CLIENTS && !inner.live.contains_key(&id))
+                    || !may_retain_client(&inner, &id, state.limits.retained_clients)
+                {
+                    // Recheck under the same lock as insertion: another hello
+                    // may have filled the last retained slot during our stagger.
                     (false, false)
                 } else {
                     inner.live.remove(&id);
@@ -942,6 +1248,7 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
                 break;
             }
             identity = id;
+            cleanup.identity = Some(identity.clone());
             let ack_started = Instant::now();
             if tx
                 .send(json!({"type":"hello_ack","id":identity,"stream":true,"binary_ws":true,"heartbeat_ack":true,"ws_flow_control":true,"ws_input_flow_control":true}))
@@ -1113,36 +1420,6 @@ async fn control(socket: WebSocket, state: Shared, peer_ip: Option<IpAddr>) {
             _ => {}
         }
     }
-    {
-        let mut inner = state.inner.lock().unwrap();
-        if inner
-            .live
-            .get(&identity)
-            .is_some_and(|l| l.generation == generation)
-        {
-            inner.live.remove(&identity);
-            if let Some(record) = inner.records.get_mut(&identity) {
-                record["online"] = json!(false);
-                record["last_seen"] = json!(crate::now() as u64);
-            }
-        }
-        state
-            .register_order
-            .lock()
-            .unwrap()
-            .retain(|entry| entry != &identity);
-        inner.pending.retain(|_, p| {
-            if p.owner == identity && p.generation == generation {
-                *p.error.lock().unwrap() = Some("Forward client disconnected".to_owned());
-                false
-            } else {
-                true
-            }
-        });
-        inner
-            .tunnels
-            .retain(|_, p| p.owner != identity || p.generation != generation);
-    }
     writer.abort();
 }
 
@@ -1211,7 +1488,9 @@ async fn proxy_http(
     let path = if path.is_empty() { "/" } else { path };
     let path = format!(
         "{path}{}",
-        uri.query().map(|q| format!("?{q}")).unwrap_or_default()
+        manager_query(uri.query(), state.access_token.as_deref())
+            .map(|query| format!("?{query}"))
+            .unwrap_or_default()
     );
     let req_id = crate::random_id();
     let (head_tx, head_rx) = oneshot::channel();
@@ -1256,7 +1535,7 @@ async fn proxy_http(
     let result=async {
         let (parts,body)=request.into_parts();
         let mut upload_done=None;
-        let mut payload=json!({"type":"http_request","req_id":req_id,"method":parts.method.as_str(),"path":path,"headers":request_headers(&parts.headers,live.streaming)});
+        let mut payload=json!({"type":"http_request","req_id":req_id,"method":parts.method.as_str(),"path":path,"headers":request_headers(&parts.headers,live.streaming,state.access_token.as_deref())});
         if live.streaming {
             payload["stream"]=json!(true);
             send_wire(&live.tx,payload).await?;
@@ -1309,7 +1588,7 @@ async fn proxy_http(
         for (name,value) in pairs {
             if hop_header(&name) || (is_html && name.eq_ignore_ascii_case("content-encoding")) { continue; }
             let value=if name.eq_ignore_ascii_case("location") { rewrite_location(id,&value) }
-                else if name.eq_ignore_ascii_case("set-cookie") { rewrite_cookie(id,&value) }
+                else if name.eq_ignore_ascii_case("set-cookie") { let Some(cookie)=rewrite_cookie(id,&value)else{continue;};cookie }
                 else if is_html && name.eq_ignore_ascii_case("content-type") { "text/html; charset=utf-8".to_owned() }
                 else { value };
             if let (Ok(name),Ok(value))=(HeaderName::try_from(name),HeaderValue::from_bytes(value.as_bytes())) { response.headers_mut().append(name,value); }
@@ -1386,7 +1665,9 @@ async fn browser_upgrade(
     };
     let target = format!(
         "/ws/{path}{}",
-        uri.query().map(|q| format!("?{q}")).unwrap_or_default()
+        manager_query(uri.query(), state.access_token.as_deref())
+            .map(|query| format!("?{query}"))
+            .unwrap_or_default()
     );
     ws.read_buffer_size(256 * 1024)
         .write_buffer_size(WS_WRITE_BUFFER)
@@ -1424,7 +1705,7 @@ async fn browser_tunnel(
         );
     }
     let mut socket = socket;
-    let connected=send_wire(&live.tx,json!({"type":"ws_open","tunnel_id":tunnel_id,"path":target,"headers":request_headers(&headers,false),"ws_flow_control":live.ws_flow_control,"ws_input_flow_control":live.ws_input_flow_control})).await.is_ok()
+    let connected=send_wire(&live.tx,json!({"type":"ws_open","tunnel_id":tunnel_id,"path":target,"headers":request_headers(&headers,false,state.access_token.as_deref()),"ws_flow_control":live.ws_flow_control,"ws_input_flow_control":live.ws_input_flow_control})).await.is_ok()
         && tokio::time::timeout(Duration::from_secs(10),open_rx).await.is_ok_and(|r|r.unwrap_or(false));
     if connected {
         let mut pending_input = VecDeque::new();
@@ -1559,7 +1840,15 @@ fn rewrite_location(id: &str, location: &str) -> String {
         location.to_owned()
     }
 }
-fn rewrite_cookie(id: &str, cookie: &str) -> String {
+fn rewrite_cookie(id: &str, cookie: &str) -> Option<String> {
+    if cookie
+        .split(';')
+        .next()
+        .and_then(|pair| pair.split_once('='))
+        .is_some_and(|(name, _)| name.trim().eq_ignore_ascii_case(ADMIN_COOKIE))
+    {
+        return None;
+    }
     // A client-scoped cookie must cover both /web and /wsp for authenticated WS.
     let prefix = format!("/winmng/{id}/");
     let mut output = cookie
@@ -1573,9 +1862,11 @@ fn rewrite_cookie(id: &str, cookie: &str) -> String {
         .join("; ");
     output.push_str("; Path=");
     output.push_str(&prefix);
-    output
+    Some(output)
 }
 fn rewrite_html(id: &str, html: &str) -> String {
+    // URL/cookie path rewriting is not an origin sandbox: proxied active
+    // content still shares this origin with other machines and the relay UI.
     let base = format!("/winmng/{id}/web");
     let mut output = html.to_owned();
     // Older external QEMU packages used an API-prefixed WebSocket URL.
@@ -1760,7 +2051,10 @@ fn admin_cookie(headers: &HeaderMap) -> Option<&str> {
         .ok()?
         .split(';')
         .map(str::trim)
-        .find_map(|part| part.strip_prefix("svtwinmng_admin="))
+        .find_map(|part| {
+            let (name, value) = part.split_once('=')?;
+            (name == ADMIN_COOKIE).then_some(value)
+        })
 }
 
 fn admin_authorized(state: &Relay, headers: &HeaderMap) -> bool {
@@ -1790,36 +2084,60 @@ fn unauthorized() -> Response {
 async fn admin_login(
     State(state): State<Shared>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    axum::Json(form): axum::Json<AdminLogin>,
+    request: Request<Body>,
 ) -> Response {
-    if !same_origin(&headers) {
+    if !same_origin(request.headers()) {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let ip = peer.ip();
+    if let Some(wait) = state.admin_attempts.retry_after(ip) {
+        return crate::auth::login_locked_response(wait);
+    }
+    let secure = state.https
+        || request
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|origin| origin.starts_with("https://"));
+    let axum::Json(form) = match axum::Json::<AdminLogin>::from_request(request, &state).await {
+        Ok(form) => form,
+        Err(error) => return error.into_response(),
+    };
     if form.password.len() > 4096 {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
-    }
-    if !state.admin_attempts.allow(peer.ip()) {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
     let hash = state.admin_hash.lock().unwrap().clone();
     let Some(hash) = hash else {
         return unauthorized();
     };
     let Ok(permit) = state.admin_crypto.clone().try_acquire_owned() else {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
+        return proxy_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Password verification busy; retry shortly",
+        );
     };
     let password = form.password;
-    let valid = tokio::task::spawn_blocking(move || {
+    let worker_state = state.clone();
+    let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        crate::auth::verify(&hash, &password)
+        worker_state
+            .admin_attempts
+            .verify_password(ip, &hash, &password)
     })
-    .await
-    .unwrap_or(false);
-    if !valid {
-        return unauthorized();
+    .await;
+    match result {
+        Ok(crate::auth::LoginResult::Valid) => {}
+        Ok(crate::auth::LoginResult::Incorrect) => return unauthorized(),
+        Ok(crate::auth::LoginResult::Locked(wait)) => {
+            return crate::auth::login_locked_response(wait);
+        }
+        Err(_) => {
+            return proxy_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Password verification failed",
+            );
+        }
     }
-    state.admin_attempts.clear(peer.ip());
     let token = crate::random_id();
     {
         let mut sessions = state.admin_sessions.lock().unwrap();
@@ -1835,12 +2153,8 @@ async fn admin_login(
         sessions.insert(token.clone(), Instant::now());
     }
     let mut response = axum::Json(json!({"status":"ok"})).into_response();
-    let secure = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|origin| origin.starts_with("https://"));
     let cookie = format!(
-        "svtwinmng_admin={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400{}",
+        "{ADMIN_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=14400{}",
         if secure { "; Secure" } else { "" }
     );
     if let Ok(value) = HeaderValue::from_str(&cookie) {
@@ -1856,13 +2170,14 @@ async fn admin_logout(State(state): State<Shared>, headers: HeaderMap) -> Respon
     if let Some(token) = admin_cookie(&headers) {
         state.admin_sessions.lock().unwrap().remove(token);
     }
-    let secure = headers
-        .get(header::ORIGIN)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|origin| origin.starts_with("https://"));
+    let secure = state.https
+        || headers
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|origin| origin.starts_with("https://"));
     let mut response = axum::Json(json!({"status":"ok"})).into_response();
     let cookie = format!(
-        "svtwinmng_admin=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}",
+        "{ADMIN_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0{}",
         if secure { "; Secure" } else { "" }
     );
     if let Ok(value) = HeaderValue::from_str(&cookie) {
@@ -1906,17 +2221,18 @@ async fn admin_log(State(state): State<Shared>, headers: HeaderMap) -> Response 
     }
 }
 
-async fn save_admin_settings(
-    State(state): State<Shared>,
-    headers: HeaderMap,
-    axum::Json(patch): axum::Json<RelaySettingsPatch>,
-) -> Response {
-    if !same_origin(&headers) {
+async fn save_admin_settings(State(state): State<Shared>, request: Request<Body>) -> Response {
+    if !same_origin(request.headers()) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if !admin_authorized(&state, &headers) {
+    if !admin_authorized(&state, request.headers()) {
         return unauthorized();
     }
+    let axum::Json(patch) =
+        match axum::Json::<RelaySettingsPatch>::from_request(request, &state).await {
+            Ok(patch) => patch,
+            Err(error) => return error.into_response(),
+        };
     if let Err(error) = patch.http.validate() {
         return (StatusCode::BAD_REQUEST, error.to_string()).into_response();
     }
@@ -2690,7 +3006,7 @@ async fn forward_http(
         let method=reqwest::Method::from_bytes(text_field(&data,"method").as_bytes()).map_err(|e|e.to_string())?;
         let mut request=client.request(method,format!("http://{local_addr}{path}"));
         for (name,value) in header_pairs(&data["headers"]) {
-            if hop_header(&name)||name.eq_ignore_ascii_case("accept-encoding"){continue;}
+            let Some(value)=manager_header(&name,&value,None)else{continue;};
             let value=if name.eq_ignore_ascii_case("origin"){format!("http://{local_addr}")}else{value};
             request=request.header(name,HeaderValue::from_bytes(value.as_bytes()).map_err(|e|e.to_string())?);
         }
@@ -2754,7 +3070,8 @@ async fn forward_websocket(
         for (name,value) in header_pairs(&data["headers"]) {
             // Handshake headers are generated locally. Auth, cookies and selected
             // subprotocol are the browser's original values.
-            if hop_header(&name)||name.to_ascii_lowercase().starts_with("sec-websocket-"){continue;}
+            if name.to_ascii_lowercase().starts_with("sec-websocket-"){continue;}
+            let Some(value)=manager_header(&name,&value,None)else{continue;};
             let value=if name.eq_ignore_ascii_case("origin"){format!("http://{local_addr}")}else{value};
             if let (Ok(name),Ok(value))=(HeaderName::try_from(name),HeaderValue::from_bytes(value.as_bytes())){request.headers_mut().insert(name,value);}
         }
@@ -2816,6 +3133,926 @@ async fn forward_websocket(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn admin_test_state() -> Shared {
+        Arc::new(Relay {
+            inner: Mutex::new(Inner::default()),
+            limits: RelayLimits::default(),
+            state_path: PathBuf::new(),
+            admin_root: PathBuf::new(),
+            admin_hash: Mutex::new(Some(
+                "pbkdf2:sha256:1$salt$120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+                    .to_owned(),
+            )),
+            admin_sessions: Mutex::new(HashMap::new()),
+            admin_attempts: crate::auth::AttemptLimiter::default(),
+            admin_crypto: Arc::new(Semaphore::new(1)),
+            token: None,
+            access_token: None,
+            register_order: Mutex::new(Vec::new()),
+            started: Instant::now(),
+            listen_port: std::sync::OnceLock::new(),
+            https: false,
+            public_ip: Mutex::new(None),
+        })
+    }
+
+    async fn admin_test_server(state: Shared, peer: SocketAddr) -> (String, AbortOnDrop) {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        // Mirror transport::serve: this outer layer must reach the full router
+        // unchanged, rather than being replaced by a loopback fallback inside it.
+        let app = state_router(state).layer(Extension(ConnectInfo(peer)));
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (
+            format!("http://{address}"),
+            AbortOnDrop(server.abort_handle()),
+        )
+    }
+
+    async fn admin_test_login(
+        client: &reqwest::Client,
+        base: &str,
+        password: &str,
+    ) -> reqwest::Response {
+        client
+            .post(format!("{base}/api/admin/login"))
+            .header(header::ORIGIN, base)
+            .json(&json!({"password":password}))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    type TestControl = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    fn control_test_state(
+        controls: usize,
+        awaiting_hello: usize,
+        hello_timeout: Duration,
+        retained_clients: usize,
+    ) -> Shared {
+        let mut state = admin_test_state();
+        Arc::get_mut(&mut state).unwrap().limits =
+            RelayLimits::new(controls, awaiting_hello, hello_timeout, retained_clients);
+        state
+    }
+
+    fn control_test_url(base: &str) -> String {
+        format!("ws{}/winmng/ws", base.strip_prefix("http").unwrap())
+    }
+
+    async fn wait_control_permits(state: &Shared, controls: usize, awaiting_hello: usize) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while state.limits.controls.available_permits() != controls
+                || state.limits.awaiting_hello.available_permits() != awaiting_hello
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("Control connection/hello permits were not released");
+    }
+
+    async fn send_control_hello(socket: &mut TestControl, id: &str) {
+        socket
+            .send(ClientMessage::Text(
+                json!({"type":"hello","id":id,"token":"registration-token"})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+    }
+
+    async fn expect_control_ack(socket: &mut TestControl, id: &str) {
+        let message = tokio::time::timeout(Duration::from_secs(3), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let ClientMessage::Text(message) = message else {
+            panic!("Expected a hello acknowledgement");
+        };
+        let message: Value = serde_json::from_str(&message).unwrap();
+        assert_eq!(message["type"], "hello_ack");
+        assert_eq!(message["id"], id);
+    }
+
+    async fn expect_control_closed(socket: &mut TestControl) {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match socket.next().await {
+                    None | Some(Err(_)) | Some(Ok(ClientMessage::Close(_))) => break,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .expect("Rejected control connection stayed open");
+    }
+
+    #[tokio::test]
+    async fn control_admission_bounds_both_pools_and_releases_on_cancellation() {
+        let defaults = RelayLimits::default();
+        assert_eq!(defaults.controls.available_permits(), 2056);
+        assert_eq!(defaults.awaiting_hello.available_permits(), 8);
+        assert_eq!(defaults.retained_clients, 8192);
+        assert_eq!(defaults.hello_timeout, Duration::from_secs(10));
+        let limits = RelayLimits::new(2, 1, HELLO_TIMEOUT, 2);
+        let mut first = limits.try_admit_control().unwrap();
+        assert!(limits.try_admit_control().is_none());
+        assert_eq!(
+            limits.controls.available_permits(),
+            1,
+            "Roll back partial admission"
+        );
+        first.received_hello();
+        assert_eq!(limits.awaiting_hello.available_permits(), 1);
+        let second = limits.try_admit_control().unwrap();
+        assert!(limits.try_admit_control().is_none());
+        let writer_connection = first.connection.clone();
+        drop(first);
+        assert_eq!(
+            limits.controls.available_permits(),
+            0,
+            "The writer still owns its socket"
+        );
+        drop(writer_connection);
+        assert_eq!(limits.controls.available_permits(), 1);
+        let task = tokio::spawn(async move {
+            let _admission = second;
+            std::future::pending::<()>().await;
+        });
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(limits.controls.available_permits(), 2);
+        assert_eq!(limits.awaiting_hello.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn control_socket_permits_cover_registered_lifetime_and_early_exits() {
+        let mut state = control_test_state(2, 1, Duration::from_secs(2), 4);
+        Arc::get_mut(&mut state).unwrap().token = Some("registration-token".to_owned());
+        let (base, _server) =
+            admin_test_server(state.clone(), "198.51.100.20:40000".parse().unwrap()).await;
+        let url = control_test_url(&base);
+        let (mut awaiting, _) = connect_async(&url).await.unwrap();
+        wait_control_permits(&state, 1, 0).await;
+        let rejected = connect_async(&url).await.unwrap_err();
+        assert!(
+            matches!(rejected, tokio_tungstenite::tungstenite::Error::Http(response)
+            if response.status() == StatusCode::TOO_MANY_REQUESTS)
+        );
+        assert_eq!(state.limits.controls.available_permits(), 1);
+        awaiting.close(None).await.unwrap();
+        wait_control_permits(&state, 2, 1).await;
+        for message in [
+            ClientMessage::Text(
+                json!({"type":"hello","id":"control01","token":"wrong"})
+                    .to_string()
+                    .into(),
+            ),
+            ClientMessage::Text(
+                json!({"type":"hello","id":"../bad-id","token":"registration-token"})
+                    .to_string()
+                    .into(),
+            ),
+            ClientMessage::Text("x".repeat(HELLO_JSON_LIMIT + 1).into()),
+            ClientMessage::Binary(Bytes::from_static(b"not a hello")),
+        ] {
+            let (mut socket, _) = connect_async(&url).await.unwrap();
+            socket.send(message).await.unwrap();
+            expect_control_closed(&mut socket).await;
+            wait_control_permits(&state, 2, 1).await;
+        }
+        let (mut first, _) = connect_async(&url).await.unwrap();
+        send_control_hello(&mut first, "control01").await;
+        expect_control_ack(&mut first, "control01").await;
+        wait_control_permits(&state, 1, 1).await;
+        let (mut collision, _) = connect_async(&url).await.unwrap();
+        send_control_hello(&mut collision, "control01").await;
+        expect_control_closed(&mut collision).await;
+        wait_control_permits(&state, 1, 1).await;
+        assert!(state.inner.lock().unwrap().live.contains_key("control01"));
+        let (mut second, _) = connect_async(&url).await.unwrap();
+        send_control_hello(&mut second, "control02").await;
+        expect_control_ack(&mut second, "control02").await;
+        wait_control_permits(&state, 0, 1).await;
+        let rejected = connect_async(&url).await.unwrap_err();
+        assert!(
+            matches!(rejected, tokio_tungstenite::tungstenite::Error::Http(response)
+            if response.status() == StatusCode::TOO_MANY_REQUESTS)
+        );
+        assert_eq!(state.inner.lock().unwrap().live.len(), 2);
+        // The hello-only JSON bound must not affect registered control traffic.
+        first
+            .send(ClientMessage::Text(
+                json!({"type":"unknown","padding":"x".repeat(HELLO_JSON_LIMIT)})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        first
+            .send(ClientMessage::Text(json!({"type":"hb"}).to_string().into()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(Duration::from_secs(3), first.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(reply, ClientMessage::Text(text) if text.contains("hb_ack")));
+        second.close(None).await.unwrap();
+        wait_control_permits(&state, 1, 1).await;
+        first.close(None).await.unwrap();
+        wait_control_permits(&state, 2, 1).await;
+        assert!(state.inner.lock().unwrap().live.is_empty());
+    }
+
+    #[tokio::test]
+    async fn control_hello_deadline_is_absolute_despite_pings_and_unknown_messages() {
+        let state = control_test_state(1, 1, Duration::from_millis(300), 2);
+        let (base, _server) =
+            admin_test_server(state.clone(), "198.51.100.21:40000".parse().unwrap()).await;
+        let (mut socket, _) = connect_async(control_test_url(&base)).await.unwrap();
+        socket
+            .send(ClientMessage::Ping(Bytes::new()))
+            .await
+            .unwrap();
+        socket
+            .send(ClientMessage::Text("{\"type\":\"unknown\"}".into()))
+            .await
+            .unwrap();
+        let mut interval = tokio::time::interval(Duration::from_millis(10));
+        let mut ping = true;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                tokio::select! {
+                    message=socket.next()=>match message {
+                        None | Some(Err(_)) | Some(Ok(ClientMessage::Close(_)))=>break,
+                        _=>{},
+                    },
+                    _=interval.tick()=>{
+                        let message = if ping {
+                            ClientMessage::Ping(Bytes::new())
+                        } else {
+                            ClientMessage::Text("{\"type\":\"unknown\"}".into())
+                        };
+                        if socket.send(message).await.is_err() {
+                            break;
+                        }
+                        ping = !ping;
+                    },
+                }
+            }
+        })
+        .await
+        .expect("Traffic extended the absolute hello deadline");
+        wait_control_permits(&state, 1, 1).await;
+        assert!(state.inner.lock().unwrap().records.is_empty());
+    }
+
+    #[tokio::test]
+    async fn control_hello_accepts_a_maximum_escaped_registration_token_without_new_headers() {
+        let mut state = control_test_state(1, 1, Duration::from_secs(2), 2);
+        let token = "\u{1}".repeat(4096);
+        Arc::get_mut(&mut state).unwrap().token = Some(token.clone());
+        let (base, _server) =
+            admin_test_server(state.clone(), "198.51.100.26:40000".parse().unwrap()).await;
+        let (mut socket, _) = connect_async(control_test_url(&base)).await.unwrap();
+        let hello = json!({"type":"hello","id":"control01","token":token}).to_string();
+        assert!(hello.len() > 16 * 1024);
+        assert!(hello.len() <= HELLO_JSON_LIMIT);
+        socket
+            .send(ClientMessage::Text(hello.into()))
+            .await
+            .unwrap();
+        expect_control_ack(&mut socket, "control01").await;
+        socket.close(None).await.unwrap();
+        wait_control_permits(&state, 1, 1).await;
+    }
+
+    #[tokio::test]
+    async fn control_registration_keeps_the_existing_live_client_limit() {
+        let state = control_test_state(1, 1, Duration::from_secs(2), MAX_RETAINED_CLIENTS);
+        let (wire, _receiver) = Wire::channel(1);
+        {
+            let mut inner = state.inner.lock().unwrap();
+            for n in 0..MAX_CLIENTS {
+                inner.live.insert(
+                    format!("client{n:04}"),
+                    Live {
+                        generation: "existing".to_owned(),
+                        tx: wire.clone(),
+                        last_seen: Instant::now(),
+                        streaming: false,
+                        binary_ws: false,
+                        ws_flow_control: false,
+                        ws_input_flow_control: false,
+                        peer_ip: None,
+                        connect_ms: None,
+                        rtt_ms: None,
+                    },
+                );
+            }
+        }
+        let (base, _server) =
+            admin_test_server(state.clone(), "198.51.100.27:40000".parse().unwrap()).await;
+        let (mut socket, _) = connect_async(control_test_url(&base)).await.unwrap();
+        send_control_hello(&mut socket, "new_id00").await;
+        expect_control_closed(&mut socket).await;
+        wait_control_permits(&state, 1, 1).await;
+        let inner = state.inner.lock().unwrap();
+        assert_eq!(inner.live.len(), MAX_CLIENTS);
+        assert!(inner.records.is_empty());
+    }
+
+    #[tokio::test]
+    async fn control_stagger_allows_valid_hello_past_deadline_and_releases_on_close() {
+        let state = control_test_state(1, 1, Duration::from_millis(300), 2);
+        *state.register_order.lock().unwrap() = vec!["held0001".to_owned(), "held0002".to_owned()];
+        let (base, _server) =
+            admin_test_server(state.clone(), "198.51.100.22:40000".parse().unwrap()).await;
+        let url = control_test_url(&base);
+        let (mut socket, _) = connect_async(&url).await.unwrap();
+        send_control_hello(&mut socket, "control01").await;
+        expect_control_ack(&mut socket, "control01").await;
+        wait_control_permits(&state, 0, 1).await;
+        socket.close(None).await.unwrap();
+        wait_control_permits(&state, 1, 1).await;
+        // Force a six-second stagger, then close without waiting for it.
+        *state.register_order.lock().unwrap() = (0..20).map(|n| format!("held{n:04}")).collect();
+        let (mut socket, _) = connect_async(&url).await.unwrap();
+        send_control_hello(&mut socket, "control02").await;
+        wait_control_permits(&state, 0, 1).await;
+        socket.close(None).await.unwrap();
+        wait_control_permits(&state, 1, 1).await;
+        assert!(
+            !state
+                .inner
+                .lock()
+                .unwrap()
+                .records
+                .contains_key("control02")
+        );
+        assert!(
+            !state
+                .register_order
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|id| id == "control02")
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_registered_control_cleans_live_state_and_releases_socket_permit() {
+        let state = control_test_state(1, 1, Duration::from_secs(2), 2);
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let (abort_tx, abort_rx) = oneshot::channel();
+        let abort_tx = Arc::new(Mutex::new(Some(abort_tx)));
+        let handler_state = state.clone();
+        let app = Router::new().route(
+            "/winmng/ws",
+            get(move |ws: WebSocketUpgrade| {
+                let state = handler_state.clone();
+                let abort_tx = abort_tx.clone();
+                async move {
+                    let admission = state.limits.try_admit_control().unwrap();
+                    ws.on_upgrade(move |socket| async move {
+                        let task = tokio::spawn(control(socket, state, None, admission));
+                        let _guard = AbortOnDrop(task.abort_handle());
+                        abort_tx
+                            .lock()
+                            .unwrap()
+                            .take()
+                            .unwrap()
+                            .send(task.abort_handle())
+                            .unwrap();
+                        let _ = task.await;
+                    })
+                }
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let _server_guard = AbortOnDrop(server.abort_handle());
+        let (mut socket, _) = connect_async(format!("ws://{address}/winmng/ws"))
+            .await
+            .unwrap();
+        send_control_hello(&mut socket, "control01").await;
+        expect_control_ack(&mut socket, "control01").await;
+        abort_rx.await.unwrap().abort();
+        wait_control_permits(&state, 1, 1).await;
+        expect_control_closed(&mut socket).await;
+        let inner = state.inner.lock().unwrap();
+        assert!(inner.live.is_empty());
+        assert_eq!(inner.records["control01"]["online"], false);
+        assert!(state.register_order.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn retained_record_cap_preserves_old_ids_and_waits_for_ordinary_expiry() {
+        let now = 1_800_000_000;
+        let mut inner = Inner::default();
+        for n in 0..4 {
+            let id = format!("client{n:02}");
+            inner.records.insert(
+                id.clone(),
+                json!({"id":id,"last_seen":now,"userdata":{"keep":n}}),
+            );
+        }
+        let before = inner.records.clone();
+        assert!(may_retain_client(&inner, "client00", 3));
+        assert!(!may_retain_client(&inner, "new_id00", 3));
+        assert_eq!(
+            inner.records, before,
+            "Never truncate an older over-cap table"
+        );
+        inner.records.get_mut("client02").unwrap()["last_seen"] =
+            json!(now - OFFLINE_RETENTION.as_secs());
+        assert!(!may_retain_client(&inner, "new_id00", 3));
+        assert_eq!(
+            inner.records.len(),
+            4,
+            "Admission itself never deletes records"
+        );
+        assert_eq!(remove_expired(&mut inner, now), 1);
+        assert!(!may_retain_client(&inner, "new_id00", 3));
+        assert_eq!(inner.records.len(), 3, "At capacity still rejects new IDs");
+        inner.records.get_mut("client03").unwrap()["last_seen"] =
+            json!(now - OFFLINE_RETENTION.as_secs());
+        assert!(!may_retain_client(&inner, "new_id00", 3));
+        assert_eq!(remove_expired(&mut inner, now), 1);
+        assert!(may_retain_client(&inner, "new_id00", 3));
+        assert_eq!(inner.records.len(), 2);
+        for id in ["client00", "client01"] {
+            assert_eq!(inner.records[id], before[id]);
+        }
+    }
+
+    #[tokio::test]
+    async fn control_retained_cap_keeps_old_ids_readable_and_reconnectable_until_expiry() {
+        let state = control_test_state(2, 1, Duration::from_secs(2), 2);
+        let now = crate::now() as u64;
+        for id in ["client00", "client01", "client02"] {
+            state.inner.lock().unwrap().records.insert(
+                id.to_owned(),
+                json!({"id":id,"last_seen":now,"first_seen":123,"userdata":{"keep":true}}),
+            );
+        }
+        let (base, _server) =
+            admin_test_server(state.clone(), "198.51.100.23:40000".parse().unwrap()).await;
+        let data: Value = reqwest::get(format!("{base}/api/clients"))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(data["clients"].as_array().unwrap().len(), 3);
+        let url = control_test_url(&base);
+        let (mut unknown, _) = connect_async(&url).await.unwrap();
+        send_control_hello(&mut unknown, "new_id00").await;
+        expect_control_closed(&mut unknown).await;
+        wait_control_permits(&state, 2, 1).await;
+        assert_eq!(state.inner.lock().unwrap().records.len(), 3);
+        let (mut old, _) = connect_async(&url).await.unwrap();
+        send_control_hello(&mut old, "client00").await;
+        expect_control_ack(&mut old, "client00").await;
+        {
+            let inner = state.inner.lock().unwrap();
+            assert_eq!(inner.records.len(), 3);
+            assert_eq!(inner.records["client00"]["first_seen"], 123);
+            assert_eq!(inner.records["client00"]["userdata"]["keep"], true);
+        }
+        old.close(None).await.unwrap();
+        wait_control_permits(&state, 2, 1).await;
+        {
+            let mut inner = state.inner.lock().unwrap();
+            for id in ["client01", "client02"] {
+                inner.records.get_mut(id).unwrap()["last_seen"] =
+                    json!(now - OFFLINE_RETENTION.as_secs());
+            }
+            // Mirror the existing periodic pruner: admission does not evict.
+            assert_eq!(remove_expired(&mut inner, now), 2);
+        }
+        let (mut new, _) = connect_async(&url).await.unwrap();
+        send_control_hello(&mut new, "new_id00").await;
+        expect_control_ack(&mut new, "new_id00").await;
+        {
+            let inner = state.inner.lock().unwrap();
+            assert_eq!(inner.records.len(), 2);
+            assert!(inner.records.contains_key("new_id00"));
+            assert_eq!(inner.records["client00"]["userdata"]["keep"], true);
+        }
+        new.close(None).await.unwrap();
+        wait_control_permits(&state, 2, 1).await;
+    }
+
+    #[tokio::test]
+    async fn control_retained_cap_is_rechecked_after_registration_stagger() {
+        let state = control_test_state(2, 2, Duration::from_secs(2), 1);
+        *state.register_order.lock().unwrap() = (0..3).map(|n| format!("held{n:04}")).collect();
+        let (base, _server) =
+            admin_test_server(state.clone(), "198.51.100.24:40000".parse().unwrap()).await;
+        let url = control_test_url(&base);
+        let (mut first, _) = connect_async(&url).await.unwrap();
+        let (mut second, _) = connect_async(&url).await.unwrap();
+        send_control_hello(&mut first, "client00").await;
+        wait_control_permits(&state, 0, 1).await;
+        send_control_hello(&mut second, "client01").await;
+        wait_control_permits(&state, 0, 2).await;
+        expect_control_ack(&mut first, "client00").await;
+        expect_control_closed(&mut second).await;
+        wait_control_permits(&state, 1, 2).await;
+        assert_eq!(state.inner.lock().unwrap().records.len(), 1);
+        assert!(state.inner.lock().unwrap().records.contains_key("client00"));
+        first.close(None).await.unwrap();
+        wait_control_permits(&state, 2, 2).await;
+    }
+
+    #[tokio::test]
+    async fn relay_owned_responses_are_no_store_nosniff_and_same_origin() {
+        let state = admin_test_state();
+        *state.public_ip.lock().unwrap() = Some((Instant::now(), None));
+        let (base, _server) =
+            admin_test_server(state, "198.51.100.25:40000".parse().unwrap()).await;
+        let client = reqwest::Client::new();
+        for (path, status) in [
+            ("/", StatusCode::OK),
+            ("/settings", StatusCode::OK),
+            ("/admin", StatusCode::OK),
+            ("/static/public.js", StatusCode::OK),
+            ("/api/clients", StatusCode::OK),
+            ("/api/stats", StatusCode::OK),
+            ("/api/admin/settings", StatusCode::UNAUTHORIZED),
+            ("/api/admin/log", StatusCode::UNAUTHORIZED),
+            ("/api/admin/login", StatusCode::METHOD_NOT_ALLOWED),
+            ("/winmng/ws", StatusCode::BAD_REQUEST),
+            ("/static/missing.js", StatusCode::NOT_FOUND),
+            ("/api/missing", StatusCode::NOT_FOUND),
+        ] {
+            let response = client.get(format!("{base}{path}")).send().await.unwrap();
+            assert_eq!(response.status(), status, "{path}");
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "no-store",
+                "{path}"
+            );
+            assert_eq!(
+                response.headers()[header::X_CONTENT_TYPE_OPTIONS],
+                "nosniff",
+                "{path}"
+            );
+            assert_eq!(
+                response.headers()[header::REFERRER_POLICY],
+                "same-origin",
+                "{path}"
+            );
+            assert!(
+                !response
+                    .headers()
+                    .contains_key(header::CONTENT_SECURITY_POLICY)
+            );
+        }
+        let rejected_login = admin_test_login(&client, &base, "wrong").await;
+        assert_eq!(rejected_login.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(rejected_login.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(
+            rejected_login.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        assert_eq!(
+            rejected_login.headers()[header::REFERRER_POLICY],
+            "same-origin"
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_response_hardening_preserves_explicit_static_cache_validators() {
+        let response = (
+            StatusCode::NOT_MODIFIED,
+            [
+                (
+                    header::CACHE_CONTROL,
+                    "public, max-age=300, must-revalidate",
+                ),
+                (header::ETAG, "\"static-v1\""),
+                (header::LAST_MODIFIED, "Wed, 23 Dec 2026 00:00:00 GMT"),
+                (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            ],
+            "",
+        )
+            .into_response();
+        let response = relay_response_headers(response).await;
+        assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "public, max-age=300, must-revalidate"
+        );
+        assert_eq!(response.headers()[header::ETAG], "\"static-v1\"");
+        assert_eq!(
+            response.headers()[header::LAST_MODIFIED],
+            "Wed, 23 Dec 2026 00:00:00 GMT"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/javascript; charset=utf-8"
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_login_full_router_preserves_peer_and_locks_after_five_failures() {
+        let state = admin_test_state();
+        let peer: SocketAddr = "198.51.100.10:40000".parse().unwrap();
+        let other: SocketAddr = "198.51.100.11:40000".parse().unwrap();
+        let (base, _server) = admin_test_server(state.clone(), peer).await;
+        let (other_base, _other_server) = admin_test_server(state.clone(), other).await;
+        let client = reqwest::Client::new();
+        for failure in 1..=4 {
+            let response = client
+                .post(format!("{base}/api/admin/login"))
+                .header(header::ORIGIN, &base)
+                .header("x-forwarded-for", format!("203.0.113.{failure}"))
+                .json(&json!({"password":"wrong"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            assert!(!response.headers().contains_key(header::RETRY_AFTER));
+        }
+        let response = admin_test_login(&client, &base, "wrong").await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()[header::RETRY_AFTER], "120");
+        let locked: Value = response.json().await.unwrap();
+        assert_eq!(locked["locked"], true);
+        assert_eq!(locked["retry_after"], 120);
+        assert_eq!(locked["error"], crate::auth::LOGIN_LOCKED_MESSAGE);
+        let before = state.admin_attempts.retry_after(peer.ip()).unwrap();
+        assert!(state.admin_attempts.retry_after(other.ip()).is_none());
+        assert!(
+            state
+                .admin_attempts
+                .retry_after(IpAddr::V4(Ipv4Addr::LOCALHOST))
+                .is_none()
+        );
+        assert_eq!(
+            client
+                .get(format!("{base}/admin"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK,
+            "Refreshing the public admin page must not clear its login lock"
+        );
+        let permit = state.admin_crypto.clone().acquire_owned().await.unwrap();
+        let response = admin_test_login(&client, &base, "password").await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        assert_eq!(response.json::<Value>().await.unwrap()["locked"], true);
+        drop(permit);
+        assert!(state.admin_attempts.retry_after(peer.ip()).unwrap() <= before);
+        assert!(state.admin_sessions.lock().unwrap().is_empty());
+        let other_login = admin_test_login(&client, &other_base, "password").await;
+        assert_eq!(other_login.status(), StatusCode::OK);
+        assert!(other_login.headers().contains_key(header::SET_COOKIE));
+        assert!(state.admin_attempts.retry_after(peer.ip()).is_some());
+    }
+
+    #[tokio::test]
+    async fn admin_login_success_resets_failures_before_another_five_attempts() {
+        let state = admin_test_state();
+        let peer = "198.51.100.12:40000".parse().unwrap();
+        let (base, _server) = admin_test_server(state, peer).await;
+        let client = reqwest::Client::new();
+        for _ in 0..4 {
+            assert_eq!(
+                admin_test_login(&client, &base, "wrong").await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let response = admin_test_login(&client, &base, "password").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.starts_with("svtwinmng_admin="));
+        assert!(cookie.contains("HttpOnly; SameSite=Strict"));
+        for _ in 0..4 {
+            assert_eq!(
+                admin_test_login(&client, &base, "wrong").await.status(),
+                StatusCode::UNAUTHORIZED,
+                "A successful password verification must reset prior failures"
+            );
+        }
+        assert_eq!(
+            admin_test_login(&client, &base, "wrong").await.status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_https_cookies_are_secure_even_without_an_origin_header() {
+        let mut state = admin_test_state();
+        Arc::get_mut(&mut state).unwrap().https = true;
+        let (base, _server) =
+            admin_test_server(state, "198.51.100.15:40000".parse().unwrap()).await;
+        let client = reqwest::Client::new();
+        let response = client
+            .post(format!("{base}/api/admin/login"))
+            .json(&json!({"password":"password"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.ends_with("; Secure"));
+        let logout = client
+            .post(format!("{base}/api/admin/logout"))
+            .header(header::COOKIE, cookie.split(';').next().unwrap())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(logout.status(), StatusCode::OK);
+        assert!(
+            logout.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .ends_with("; Secure")
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_login_allows_escaped_4096_byte_passwords_but_bounds_password_and_json() {
+        let state = admin_test_state();
+        let (base, _server) =
+            admin_test_server(state, "198.51.100.16:40000".parse().unwrap()).await;
+        let client = reqwest::Client::new();
+        for password in ["\"\\".repeat(2048), "\0".repeat(4096)] {
+            assert_eq!(password.len(), 4096);
+            let encoded = serde_json::to_vec(&json!({"password":password})).unwrap();
+            assert!(encoded.len() > 8 * 1024);
+            assert!(encoded.len() <= ADMIN_LOGIN_BODY_LIMIT);
+            let response = client
+                .post(format!("{base}/api/admin/login"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(encoded)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+        assert_eq!(
+            admin_test_login(&client, &base, &"\0".repeat(4097))
+                .await
+                .status(),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let oversized_json = client
+            .post(format!("{base}/api/admin/login"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(format!(
+                "{}{}",
+                json!({"password":"wrong"}),
+                " ".repeat(ADMIN_LOGIN_BODY_LIMIT)
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(oversized_json.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn admin_login_busy_and_rejected_requests_do_not_consume_password_tries() {
+        let state = admin_test_state();
+        let peer: SocketAddr = "198.51.100.13:40000".parse().unwrap();
+        let (base, _server) = admin_test_server(state.clone(), peer).await;
+        let client = reqwest::Client::new();
+        let permit = state.admin_crypto.clone().acquire_owned().await.unwrap();
+        for _ in 0..6 {
+            let response = admin_test_login(&client, &base, "wrong").await;
+            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert!(!response.headers().contains_key(header::RETRY_AFTER));
+            assert!(
+                response
+                    .json::<Value>()
+                    .await
+                    .unwrap()
+                    .get("locked")
+                    .is_none()
+            );
+        }
+        drop(permit);
+        let rejected = client
+            .post(format!("{base}/api/admin/login"))
+            .header(header::ORIGIN, "https://other.example")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{invalid")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+        let malformed = client
+            .post(format!("{base}/api/admin/login"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{invalid")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+        let oversized = client
+            .post(format!("{base}/api/admin/login"))
+            .json(&json!({"password":"x".repeat(9 * 1024)}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(state.admin_attempts.retry_after(peer.ip()).is_none());
+        for _ in 0..4 {
+            assert_eq!(
+                admin_test_login(&client, &base, "wrong").await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+        }
+        let permit = state.admin_crypto.clone().acquire_owned().await.unwrap();
+        let busy_correct = admin_test_login(&client, &base, "password").await;
+        assert_eq!(busy_correct.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(!busy_correct.headers().contains_key(header::RETRY_AFTER));
+        drop(permit);
+        assert_eq!(
+            admin_test_login(&client, &base, "wrong").await.status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_settings_authenticates_before_body_and_limits_json_to_sixteen_kib() {
+        let state = admin_test_state();
+        state
+            .admin_sessions
+            .lock()
+            .unwrap()
+            .insert("admin-session".to_owned(), Instant::now());
+        // An unauthenticated request must not poll even a never-ending body.
+        let unread_body = Body::from_stream(stream::pending::<Result<Bytes, io::Error>>());
+        let response = tokio::time::timeout(
+            Duration::from_secs(1),
+            save_admin_settings(
+                State(state.clone()),
+                Request::builder()
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(unread_body)
+                    .unwrap(),
+            ),
+        )
+        .await
+        .expect("Unauthenticated settings requests must return without reading their body");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let (base, _server) =
+            admin_test_server(state, "198.51.100.14:40000".parse().unwrap()).await;
+        let client = reqwest::Client::new();
+        let request = || {
+            client
+                .put(format!("{base}/api/admin/settings"))
+                .header(header::CONTENT_TYPE, "application/json")
+        };
+        let unauthenticated = request().body("{invalid").send().await.unwrap();
+        assert_eq!(unauthenticated.status(), StatusCode::UNAUTHORIZED);
+        let denied = request()
+            .header(header::COOKIE, "svtwinmng_admin=admin-session")
+            .header(header::ORIGIN, "https://other.example")
+            .body("x".repeat(ADMIN_SETTINGS_BODY_LIMIT + 1))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let oversized = request()
+            .header(header::COOKIE, "svtwinmng_admin=admin-session")
+            .json(&json!({"http":{"protocol":"http","cert_path":"x".repeat(ADMIN_SETTINGS_BODY_LIMIT)}}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let malformed = request()
+            .header(header::COOKIE, "svtwinmng_admin=admin-session")
+            .body("{invalid")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
+    }
+
     #[tokio::test]
     async fn slow_browser_credit_bounds_video_without_blocking_reverse_input() {
         for (binary_ws, frame_bytes, window) in [
@@ -3045,13 +4282,128 @@ mod tests {
             pairs,
             vec![("content-disposition".to_owned(), filename.to_owned())]
         );
-        assert_eq!(header_pairs(&request_headers(&headers, true)), pairs);
+        assert_eq!(header_pairs(&request_headers(&headers, true, None)), pairs);
         let text = "Tiếng Việt: ă â đ ê ô ơ ư 🦀";
         let encoded = encode_browser_message("test", Message::Text(text.into())).unwrap();
         assert_eq!(
             decode_browser_message(&encoded),
             Some(Message::Text(text.into()))
         );
+    }
+
+    #[test]
+    fn forwarding_filters_relay_credentials_but_preserves_manager_authentication() {
+        let mut headers = HeaderMap::new();
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_static("svtwinmng_admin=relay-session"),
+        );
+        headers.append(
+            header::COOKIE,
+            HeaderValue::from_static(
+                "session=manager-session; svtwinmng_admin=another-session; preference=dark",
+            ),
+        );
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer manager-access"),
+        );
+        headers.insert(
+            "x-winmng-agent-token",
+            HeaderValue::from_static("manager-agent"),
+        );
+        headers.insert(
+            header::REFERER,
+            HeaderValue::from_static(
+                "http://relay.example/winmng/machine01/web/?token=relay-access&path=%2Ftmp",
+            ),
+        );
+        for name in [
+            "winmng-relay-token",
+            "x-winmng-relay-token",
+            "winmng-relay-admin-token",
+            "x-winmng-relay-admin-token",
+        ] {
+            headers.insert(name, HeaderValue::from_static("relay-only"));
+        }
+        for streaming in [false, true] {
+            let pairs: HashMap<_, _> =
+                header_pairs(&request_headers(&headers, streaming, Some("relay-access")))
+                    .into_iter()
+                    .collect();
+            assert_eq!(pairs["cookie"], "session=manager-session; preference=dark");
+            assert_eq!(pairs["authorization"], "Bearer manager-access");
+            assert_eq!(pairs["x-winmng-agent-token"], "manager-agent");
+            assert_eq!(
+                pairs["referer"],
+                "http://relay.example/winmng/machine01/web/?path=%2Ftmp"
+            );
+            assert!(!pairs.keys().any(|name| relay_credential_header(name)));
+            assert!(
+                !pairs
+                    .values()
+                    .any(|value| value.contains("svtwinmng_admin"))
+            );
+        }
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer relay-access"),
+        );
+        for streaming in [false, true] {
+            assert!(
+                !header_pairs(&request_headers(&headers, streaming, Some("relay-access")))
+                    .iter()
+                    .any(|(name, _)| name == "authorization")
+            );
+        }
+        assert_eq!(
+            manager_header("Cookie", "SVTWINMNG_ADMIN=reserved; session=manager", None),
+            Some("session=manager".to_owned())
+        );
+        assert!(manager_header("Cookie", "svtwinmng_admin=reserved", None).is_none());
+        assert_eq!(
+            manager_header("X-Winmng-Agent-Token", "agent-secret", None),
+            Some("agent-secret".to_owned())
+        );
+    }
+
+    #[test]
+    fn forwarding_removes_only_the_configured_relay_query_credential() {
+        let query =
+            "path=%2Ftmp%2Ft%C3%AAn.txt&token=relay%2Daccess&id=qemu%2Etest&token=manager-access";
+        assert_eq!(
+            manager_query(Some(query), Some("relay-access")),
+            Some("path=%2Ftmp%2Ft%C3%AAn.txt&id=qemu%2Etest&token=manager-access".to_owned())
+        );
+        assert_eq!(manager_query(Some(query), None), Some(query.to_owned()));
+        assert_eq!(
+            manager_query(Some("token=manager-access"), Some("relay-access")),
+            Some("token=manager-access".to_owned())
+        );
+        assert!(manager_query(Some("token=relay-access"), Some("relay-access")).is_none());
+        assert!(manager_query(None, Some("relay-access")).is_none());
+    }
+
+    #[test]
+    fn manager_responses_cannot_set_the_relay_admin_cookie() {
+        for cookie in [
+            "svtwinmng_admin=reserved; Path=/; HttpOnly",
+            " SVTWINMNG_ADMIN=reserved; Domain=relay.example; Path=/",
+            "svtwinmng_admin=; Max-Age=0",
+        ] {
+            assert!(rewrite_cookie("machine01", cookie).is_none());
+        }
+        assert_eq!(
+            rewrite_cookie(
+                "machine01",
+                "winmng_session=manager; Path=/; HttpOnly; SameSite=Lax"
+            ),
+            Some(
+                "winmng_session=manager; HttpOnly; SameSite=Lax; Path=/winmng/machine01/"
+                    .to_owned()
+            )
+        );
+        assert!(rewrite_cookie("machine01", "svtwinmng_admin_preference=dark; Path=/").is_some());
     }
     #[test]
     fn raw_binary_tunnels_preserve_bytes_and_reject_malformed_headers() {
@@ -3151,11 +4503,12 @@ mod tests {
     async fn clients_report_peer_ip_connect_and_heartbeat_latency() {
         let state = Arc::new(Relay {
             inner: Mutex::new(Inner::default()),
+            limits: RelayLimits::default(),
             state_path: PathBuf::new(),
             admin_root: PathBuf::new(),
             admin_hash: Mutex::new(None),
             admin_sessions: Mutex::new(HashMap::new()),
-            admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
+            admin_attempts: crate::auth::AttemptLimiter::default(),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
             access_token: None,
@@ -3192,7 +4545,12 @@ mod tests {
             .unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            axum::serve(listener, state_router(state)).await.unwrap();
+            axum::serve(
+                listener,
+                state_router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
         });
         let response = reqwest::get(format!("http://{address}/api/clients"))
             .await
@@ -3212,11 +4570,12 @@ mod tests {
         let (wire, _) = Wire::channel(1);
         let state = Arc::new(Relay {
             inner: Mutex::new(Inner::default()),
+            limits: RelayLimits::default(),
             state_path: std::env::temp_dir().join(format!("relay-{}.json", crate::random_id())),
             admin_root: PathBuf::new(),
             admin_hash: Mutex::new(None),
             admin_sessions: Mutex::new(HashMap::new()),
-            admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
+            admin_attempts: crate::auth::AttemptLimiter::default(),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
             access_token: None,
@@ -3268,11 +4627,12 @@ mod tests {
         let (output, mut input) = mpsc::channel(1);
         let state = Arc::new(Relay {
             inner: Mutex::new(Inner::default()),
+            limits: RelayLimits::default(),
             state_path: PathBuf::new(),
             admin_root: PathBuf::new(),
             admin_hash: Mutex::new(None),
             admin_sessions: Mutex::new(HashMap::new()),
-            admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
+            admin_attempts: crate::auth::AttemptLimiter::default(),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
             access_token: None,
@@ -3324,11 +4684,12 @@ mod tests {
     async fn full_body_queue_preserves_terminal_stream_error() {
         let state = Arc::new(Relay {
             inner: Mutex::new(Inner::default()),
+            limits: RelayLimits::default(),
             state_path: PathBuf::new(),
             admin_root: PathBuf::new(),
             admin_hash: Mutex::new(None),
             admin_sessions: Mutex::new(HashMap::new()),
-            admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
+            admin_attempts: crate::auth::AttemptLimiter::default(),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
             access_token: None,
@@ -3412,11 +4773,13 @@ mod tests {
     #[test]
     fn cookie_scope_covers_both_web_and_ws() {
         assert_eq!(
-            rewrite_cookie("abc", "session=secret; Path=/; HttpOnly; SameSite=Lax"),
+            rewrite_cookie("abc", "session=secret; Path=/; HttpOnly; SameSite=Lax").unwrap(),
             "session=secret; HttpOnly; SameSite=Lax; Path=/winmng/abc/"
         );
         assert!(
-            !rewrite_cookie("abc", "a=b; Domain=localhost; path=/foo; Secure").contains("Domain")
+            !rewrite_cookie("abc", "a=b; Domain=localhost; path=/foo; Secure")
+                .unwrap()
+                .contains("Domain")
         );
         assert_eq!(rewrite_location("abc", "/login"), "/winmng/abc/web/login");
         assert_eq!(
@@ -3706,7 +5069,18 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn native_peers_stream_http_forward_cookies_and_authenticate_ws() {
+        fn assert_manager_headers(headers: &HeaderMap, cookie: &str) {
+            assert_eq!(headers[header::COOKIE], cookie);
+            assert_eq!(headers[header::AUTHORIZATION], "Bearer manager-access");
+            assert_eq!(headers["x-winmng-agent-token"], "manager-agent");
+            assert!(
+                !headers
+                    .keys()
+                    .any(|name| relay_credential_header(name.as_str()))
+            );
+        }
         async fn local_login(headers: HeaderMap) -> Response {
+            assert_manager_headers(&headers, "session=manager-session");
             assert!(
                 headers
                     .get("origin")
@@ -3727,6 +5101,10 @@ mod tests {
                 "set-cookie",
                 HeaderValue::from_static("extra=one; Path=/; HttpOnly"),
             );
+            response.headers_mut().append(
+                "set-cookie",
+                HeaderValue::from_static("svtwinmng_admin=manager-controlled; Path=/; HttpOnly"),
+            );
             response
         }
         async fn local_echo(request: Request<Body>) -> Response {
@@ -3743,6 +5121,15 @@ mod tests {
                 "content-disposition",
                 HeaderValue::from_bytes("attachment; filename=\"báo cáo.txt\"".as_bytes()).unwrap(),
             );
+            for (name, value) in [
+                (header::CACHE_CONTROL, "private, max-age=37"),
+                (header::REFERRER_POLICY, "no-referrer"),
+                (header::CONTENT_SECURITY_POLICY, "default-src 'none'"),
+            ] {
+                response
+                    .headers_mut()
+                    .insert(name, HeaderValue::from_static(value));
+            }
             response
         }
         async fn local_ws(
@@ -3753,6 +5140,7 @@ mod tests {
             if headers.get("cookie").and_then(|v| v.to_str().ok()) != Some("session=secret") {
                 return StatusCode::UNAUTHORIZED.into_response();
             }
+            assert_manager_headers(&headers, "session=secret");
             if uri.path() == "/ws/modules/qemu" {
                 assert_eq!(uri.query(), Some("id=qemu%2Etest"));
             }
@@ -3815,11 +5203,12 @@ mod tests {
         });
         let state = Arc::new(Relay {
             inner: Mutex::new(Inner::default()),
+            limits: RelayLimits::default(),
             state_path: std::env::temp_dir().join(format!("relay-{}.json", crate::random_id())),
             admin_root: PathBuf::new(),
             admin_hash: Mutex::new(None),
             admin_sessions: Mutex::new(HashMap::new()),
-            admin_attempts: crate::auth::AttemptLimiter::new(10, Duration::from_secs(60), 4096),
+            admin_attempts: crate::auth::AttemptLimiter::default(),
             admin_crypto: Arc::new(Semaphore::new(1)),
             token: None,
             access_token: None,
@@ -3835,7 +5224,12 @@ mod tests {
         let relay_port = relay.local_addr().unwrap().port();
         let app = state_router(state.clone());
         let relay_task = tokio::spawn(async move {
-            axum::serve(relay, app).await.unwrap();
+            axum::serve(
+                relay,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
         });
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -3866,6 +5260,14 @@ mod tests {
         let login = client
             .post(format!("{base}/login"))
             .header("origin", format!("http://127.0.0.1:{relay_port}"))
+            .header(
+                "cookie",
+                "svtwinmng_admin=relay-session; session=manager-session",
+            )
+            .header("authorization", "Bearer manager-access")
+            .header("x-winmng-agent-token", "manager-agent")
+            .header("winmng-relay-token", "relay-only")
+            .header("x-winmng-relay-admin-token", "relay-admin-only")
             .send()
             .await
             .unwrap();
@@ -3875,6 +5277,13 @@ mod tests {
             "/winmng/testclient123/web/shell"
         );
         assert_eq!(login.headers().get_all("set-cookie").iter().count(), 2);
+        assert!(
+            login
+                .headers()
+                .get_all("set-cookie")
+                .iter()
+                .all(|value| !value.to_str().unwrap().starts_with("svtwinmng_admin="))
+        );
         assert!(
             login
                 .headers()
@@ -3902,6 +5311,17 @@ mod tests {
         assert_eq!(reply, unicode);
         let path = "/api/path/th%C6%B0%20m%E1%BB%A5c?path=%2Ftmp%2Ft%E1%BB%87p%20m%E1%BB%9Bi.txt&cmd=echo%20Ti%E1%BA%BFng%20Vi%E1%BB%87t";
         let reply = client.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(
+            reply.headers()[header::CACHE_CONTROL],
+            "private, max-age=37"
+        );
+        assert_eq!(reply.headers()[header::REFERRER_POLICY], "no-referrer");
+        assert_eq!(
+            reply.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'none'"
+        );
+        assert_eq!(reply.headers()[header::CONTENT_TYPE], "application/json");
+        assert!(!reply.headers().contains_key(header::X_CONTENT_TYPE_OPTIONS));
         assert_eq!(
             reply.headers()["content-disposition"].as_bytes(),
             "attachment; filename=\"báo cáo.txt\"".as_bytes()
@@ -3944,9 +5364,20 @@ mod tests {
                 format!("ws://127.0.0.1:{relay_port}/winmng/testclient123/wsp/ws/{endpoint}")
                     .into_client_request()
                     .unwrap();
-            request
-                .headers_mut()
-                .insert("cookie", HeaderValue::from_static("session=secret"));
+            request.headers_mut().insert(
+                "cookie",
+                HeaderValue::from_static("svtwinmng_admin=relay-session; session=secret"),
+            );
+            for (name, value) in [
+                ("authorization", "Bearer manager-access"),
+                ("x-winmng-agent-token", "manager-agent"),
+                ("winmng-relay-token", "relay-only"),
+                ("x-winmng-relay-admin-token", "relay-admin-only"),
+            ] {
+                request
+                    .headers_mut()
+                    .insert(name, HeaderValue::from_static(value));
+            }
             request.headers_mut().insert(
                 "origin",
                 format!("http://127.0.0.1:{relay_port}").parse().unwrap(),

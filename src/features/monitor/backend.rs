@@ -793,19 +793,27 @@ async fn monitor_list(
         Ok(Json(json!(items)))
     }
 }
-async fn rdp(State(state): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
-    let key = browser_key(&headers);
-    ws.max_message_size(64 * 1024)
-        .on_upgrade(move |socket| rdp_socket(socket, state.remote, key, false))
-}
-async fn rdp_input(
+async fn rdp(
     State(state): State<AppState>,
+    axum::Extension(lease): axum::Extension<crate::auth::SessionLease>,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
     let key = browser_key(&headers);
-    ws.max_message_size(64 * 1024)
-        .on_upgrade(move |socket| rdp_input_socket(socket, state.remote, key, false))
+    ws.max_message_size(64 * 1024).on_upgrade(move |socket| {
+        lease.run_until_revoked(rdp_socket(socket, state.remote, key, false))
+    })
+}
+async fn rdp_input(
+    State(state): State<AppState>,
+    axum::Extension(lease): axum::Extension<crate::auth::SessionLease>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let key = browser_key(&headers);
+    ws.max_message_size(64 * 1024).on_upgrade(move |socket| {
+        lease.run_until_revoked(rdp_input_socket(socket, state.remote, key, false))
+    })
 }
 
 /// Control traffic has its own connection so a large, slowly transferred JPEG
@@ -912,6 +920,9 @@ fn socket_input_worker(
         let _permit = permit;
         let mut held = HashMap::<String, (CaptureConfig, Value)>::new();
         while let Some(input) = input_rx.recv().await {
+            // Session revocation drops the socket's acknowledgement receiver.
+            // Discard queued input, but finish an in-flight native call before
+            // releasing its accepted mouse presses below.
             if ack_tx.is_closed() {
                 break;
             }
@@ -4515,6 +4526,68 @@ mod tests {
             Err(ApiError(StatusCode::TOO_MANY_REQUESTS, _))
         ));
         drop(held);
+        assert_eq!(state.desktop_operations.available_permits(), 8);
+    }
+    #[test]
+    fn manager_desktop_upgrades_require_revocable_sessions_but_private_agents_do_not() {
+        let source = include_str!("backend.rs");
+        let handlers = source
+            .split_once("async fn rdp(")
+            .unwrap()
+            .1
+            .split_once("async fn rdp_input_socket(")
+            .unwrap()
+            .0
+            .split_whitespace()
+            .collect::<String>();
+        assert_eq!(
+            handlers
+                .matches("axum::Extension(lease):axum::Extension<crate::auth::SessionLease>")
+                .count(),
+            2
+        );
+        assert!(
+            handlers.contains("lease.run_until_revoked(rdp_socket(socket,state.remote,key,false))")
+        );
+        assert!(
+            handlers.contains(
+                "lease.run_until_revoked(rdp_input_socket(socket,state.remote,key,false))"
+            )
+        );
+        let agents = source
+            .split_once("async fn agent_rdp(")
+            .unwrap()
+            .1
+            .split_once("async fn agent_screenshot(")
+            .unwrap()
+            .0;
+        assert!(!agents.contains("SessionLease"));
+        assert!(!agents.contains("run_until_revoked"));
+    }
+    #[tokio::test]
+    async fn cancelled_socket_with_queued_input_releases_its_worker_permit() {
+        let state = Arc::new(RemoteState::with_config(
+            config::RemoteDesktopConfig::default(),
+        ));
+        let permit = state.input_streams.clone().try_acquire_owned().unwrap();
+        let (input_tx, ack_rx) = socket_input_worker(state.clone(), false, Some(permit));
+        // No native desktop is needed: cancellation must stop the worker even
+        // with a full input queue and a sender that has not yet been dropped.
+        for id in 0..32 {
+            input_tx
+                .try_send(SocketInput {
+                    id,
+                    data: json!({"action":"invalid"}),
+                    cfg: CaptureConfig::default(),
+                })
+                .unwrap();
+        }
+        drop(ack_rx);
+        tokio::time::timeout(Duration::from_secs(1), input_tx.closed())
+            .await
+            .unwrap();
+        assert!(input_tx.is_closed());
+        assert_eq!(state.input_streams.available_permits(), 8);
         assert_eq!(state.desktop_operations.available_permits(), 8);
     }
     #[tokio::test]

@@ -7,6 +7,7 @@
 {% endblock %}
 {% block body_class %}login-body{% endblock %}
 {% block body %}
+{% set login_retry_after = retry_after|default(0) %}
 <div class="login-box">
     <h2 id="login-title" data-i18n="{% if setup_required %}Set up administrator password{% else %}Sign in{% endif %}">{% if setup_required %}Set up administrator password{% else %}Sign in{% endif %}</h2>
     {% if setup_required %}
@@ -18,10 +19,11 @@
         {% for message in messages %}<div class="error" data-i18n="{{ message }}">{{ message }}</div>{% endfor %}
     </div>
     {% endif %}
-    <form method="POST" action="/login" id="login-form" aria-labelledby="login-title">
-        <input type="password" id="password" name="password" placeholder="Password..." data-i18n-placeholder="Password..." aria-label="Password" data-i18n-aria-label="public.password" autocomplete="{% if setup_required %}new-password{% else %}current-password{% endif %}"{% if setup_required or messages %} aria-describedby="{% if setup_required %}password-hint{% endif %}{% if messages %}{% if setup_required %} {% endif %}login-errors{% endif %}"{% endif %} maxlength="4096" required{% if messages %} aria-invalid="true"{% endif %}>
+    <form method="POST" action="/login" id="login-form" aria-labelledby="login-title" data-retry-after="{{ login_retry_after }}">
+        <input type="password" id="password" name="password" placeholder="Password..." data-i18n-placeholder="Password..." aria-label="Password" data-i18n-aria-label="public.password" autocomplete="{% if setup_required %}new-password{% else %}current-password{% endif %}"{% if setup_required or messages or login_retry_after > 0 %} aria-describedby="{% if setup_required %}password-hint{% endif %}{% if messages %}{% if setup_required %} {% endif %}login-errors{% endif %}{% if login_retry_after > 0 %}{% if setup_required or messages %} {% endif %}login-lockout{% endif %}"{% endif %} maxlength="4096" required{% if messages %} aria-invalid="true"{% endif %}>
         {% if setup_required %}<input type="password" id="confirm-password" name="confirm_password" placeholder="Confirm password" data-i18n-placeholder="Confirm password" aria-label="Confirm password" data-i18n-aria-label="public.confirmPassword" autocomplete="new-password" maxlength="4096" required>{% endif %}
-        <button type="submit" id="login-submit" data-i18n="{% if setup_required %}Set password{% else %}Sign in{% endif %}">{% if setup_required %}Set password{% else %}Sign in{% endif %}</button>
+        <button type="submit" id="login-submit" aria-describedby="login-lockout" data-i18n="{% if setup_required %}Set password{% else %}Sign in{% endif %}"{% if login_retry_after > 0 %} disabled{% endif %}>{% if setup_required %}Set password{% else %}Sign in{% endif %}</button>
+        <p id="login-lockout" class="login-help" role="status" aria-live="polite" aria-atomic="true"{% if login_retry_after <= 0 %} hidden{% endif %}>{% if login_retry_after > 0 %}Try again in {{ login_retry_after }} {% if login_retry_after == 1 %}second{% else %}seconds{% endif %}.{% endif %}</p>
         <span id="login-progress" class="login-sr-only" role="status" hidden data-i18n="public.signingIn">Please wait…</span>
     </form>
 </div>

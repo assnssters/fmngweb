@@ -28,15 +28,12 @@ async function main() {
     const env = { ...process.env, HOME: temporary, USERPROFILE: temporary };
     delete env.DISPLAY;
     delete env.WAYLAND_DISPLAY;
-    // Automatic capture also supports DRM/KMS without a display environment.
-    // Pin this headless fixture to a validated card name absent on this host.
-    let absentCard = null;
-    for (let number = 255; number >= 0; number--) {
-        const card = `card${number}`;
-        if (!(await fs.stat(`/dev/dri/${card}`).catch(() => null))) { absentCard = card; break; }
-    }
-    assert.ok(absentCard, 'a missing GPU card is available for the headless fixture');
-    env.WINMNG_GPU_CARD = absentCard;
+    // Linux discovery scans X11/Wayland sockets even without DISPLAY and does
+    // not restrict that scan to WINMNG_GPU_CARD. Select the Windows provider,
+    // which has no Linux sources, using the existing provider filter. This
+    // fixture tests empty-list routing/UI, not automatic hardware discovery,
+    // and must not start a stream from an unrelated desktop on the build host.
+    if (process.platform === 'linux') env.WINMNG_REMOTE_BACKEND = 'windows';
     delete env.HOST;
     delete env.PORT;
     const children = [];
@@ -126,6 +123,9 @@ async function main() {
         await call('Page.navigate', { url: base + prefix + '/settings' });
         await until(() => evaluate('!!window.WinMNGSettings && !!document.getElementById("settings-language")'), 'embedded settings page');
         await until(() => evaluate('!!document.querySelector("#settings-relay-admin")?.getAttribute("href")?.endsWith("/admin")'), 'relay admin entry at the end of settings');
+        if (process.platform === 'linux') {
+            assert.deepEqual(await evaluate('(async()=>{const response=await fetch("/api/monitor/list");if(!response.ok)throw new Error(await response.text());return response.json();})()'), [], 'fixture provider has no Linux display sources');
+        }
         await call('Page.navigate', { url: base + prefix + '/monitor' });
         await until(() => evaluate('typeof startWebSocketRDP==="function" && document.getElementById("loading-txt").textContent.includes("No displays")'), 'remote page without a display');
         await pause(1700);
@@ -153,7 +153,7 @@ async function main() {
         console.log('Relay browser smoke passed: web Connect, outbound-only login, embedded assets, metrics WebSocket, settings with relay admin entry, remote discovery without clipboard errors and absent virtual desktop creation routes.');
     } catch (error) {
         if (evaluateBrowser) {
-            console.error(await evaluateBrowser('({url:location.href,title:document.title,text:document.body?.innerText.slice(0,2500),scripts:[...document.scripts].map(x=>x.src),settings:!!window.WinMNGSettings})').catch(() => 'Browser unavailable'));
+            console.error(await evaluateBrowser('({url:location.href,title:document.title,text:document.body?.innerText.slice(0,2500),scripts:[...document.scripts].map(x=>x.src),settings:!!window.WinMNGSettings,remoteStart:typeof startWebSocketRDP,loading:document.getElementById("loading-txt")?.textContent,loadingStyle:document.getElementById("loading-txt")?.style.display,displays:[...(document.getElementById("setting-monitor")?.options||[])].map(option=>({value:option.value,text:option.textContent})),remoteStatus:document.getElementById("rdp-settings-status")?.textContent})').catch(() => 'Browser unavailable'));
         }
         console.error(outputs.map(log => log.text).join('\n'));
         throw error;

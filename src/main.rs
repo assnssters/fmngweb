@@ -216,14 +216,16 @@ async fn html_errors(
         let message = if status.is_server_error() {
             "The server couldn't finish this request. Try again in a moment."
         } else if status == StatusCode::TOO_MANY_REQUESTS {
-            "There have been too many attempts. Wait a minute before trying again."
+            "There have been too many requests. Please wait before trying again."
         } else {
             "Check your request and try again, or return to the home page."
         };
         let mut page = error_response(&state, status, message);
-        // Keep the method contract when replacing Axum's plain 405 body.
-        for value in response.headers().get_all(header::ALLOW) {
-            page.headers_mut().append(header::ALLOW, value.clone());
+        // Preserve method/throttling contracts when rendering an HTML error.
+        for name in [header::ALLOW, header::RETRY_AFTER] {
+            for value in response.headers().get_all(&name) {
+                page.headers_mut().append(name.clone(), value.clone());
+            }
         }
         response = page;
     }
@@ -306,7 +308,12 @@ async fn static_file(
 
 fn router(s: AppState) -> Router {
     Router::new()
-        .route("/login", get(auth::login_page).post(auth::login))
+        .route(
+            "/login",
+            get(auth::login_page)
+                .post(auth::login)
+                .layer(DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/logout", get(auth::logout))
         .route("/health", get(|| async { StatusCode::OK }))
         .route("/static/{*path}", get(static_file))
@@ -1102,6 +1109,11 @@ winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]
         templates: Arc::new(templates()?),
         root: root.clone(),
     };
+    if !s.auth.password_configured() {
+        eprintln!(
+            "No administrator password: first-run setup is local only. Open /login on this machine or initialize with --reg-pass-once-file. Relay registration waits for setup."
+        );
+    }
     // Installers may start the server from a terminal script: keep this
     // executable's folder available to shell sessions it launches.
     if opts.add_path
@@ -1154,7 +1166,12 @@ winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]
             .token
             .clone()
             .or_else(|| std::env::var("WINMNG_RELAY_TOKEN").ok());
-        relay::start_clients(relay_servers, local_addr, root, relay_token);
+        let auth = s.auth.clone();
+        tokio::spawn(async move {
+            // Never expose a first-run loopback setup form through a relay.
+            auth.wait_until_password_configured().await;
+            relay::start_clients(relay_servers, local_addr, root, relay_token);
+        });
     }
     if opts.outbound_only {
         println!(
@@ -1392,7 +1409,7 @@ mod cli_tests {
 mod ui_tests {
     use super::*;
 
-    fn state(root: &std::path::Path) -> AppState {
+    pub(super) fn state(root: &std::path::Path) -> AppState {
         AppState {
             root: root.to_owned(),
             secure_cookies: false,

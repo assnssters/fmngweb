@@ -475,6 +475,7 @@ pub(super) async fn action(
 }
 async fn view(
     State(s): State<AppState>,
+    axum::Extension(lease): axum::Extension<crate::auth::SessionLease>,
     Query(q): Query<HashMap<String, String>>,
     ws: WebSocketUpgrade,
 ) -> Result<axum::response::Response> {
@@ -507,7 +508,9 @@ async fn view(
     Ok(ws
         .max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
-        .on_upgrade(move |socket| bridge(socket, stream, s.modules, id, generation, permit)))
+        .on_upgrade(move |socket| {
+            lease.run_until_revoked(bridge(socket, stream, s.modules, id, generation, permit))
+        }))
 }
 async fn bridge(
     socket: WebSocket,
@@ -534,6 +537,27 @@ async fn bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manager_qemu_upgrade_requires_a_revocable_session() {
+        let source = include_str!("qemu.rs");
+        let handler = source
+            .split_once("async fn view(")
+            .unwrap()
+            .1
+            .split_once("async fn bridge(")
+            .unwrap()
+            .0
+            .split_whitespace()
+            .collect::<String>();
+        assert!(
+            handler.contains("axum::Extension(lease):axum::Extension<crate::auth::SessionLease>")
+        );
+        assert!(handler.contains(
+            "lease.run_until_revoked(bridge(socket,stream,s.modules,id,generation,permit))"
+        ));
+    }
+
     #[test]
     fn qemu_args_preserve_paths_and_reject_injected_tokens() {
         let dir = std::env::temp_dir().join(format!("winmng-qemu-{}", crate::random_id()));

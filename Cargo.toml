@@ -1,6 +1,6 @@
 [package]
 name = "winmng"
-version = "2.0.11"
+version = "2.0.12"
 edition = "2024"
 rust-version = "1.95"
 description = "Lightweight native Rust server manager and forwarding relay"

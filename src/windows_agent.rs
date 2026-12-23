@@ -98,6 +98,7 @@ pub fn ensure_agent(session_id: u32, token: &str, port: u16) -> Result<u16, Stri
 /// Whether a process ID still names a live process. Used by Task Scheduler-launched
 /// agents, whose real parent is the Task Scheduler service, to follow the manager
 /// that owns them instead of the process tree.
+#[cfg(winmng_feature = "monitor")]
 pub fn process_is_running(pid: u32) -> bool {
     #[cfg(windows)]
     {
