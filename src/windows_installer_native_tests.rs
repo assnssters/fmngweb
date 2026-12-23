@@ -1,5 +1,6 @@
 // Windows API/helper tests only: no MSI execution, SCM changes, elevation,
-// process-environment changes, or access to application/user data.
+// parent-process environment changes, or access to application/user data.
+// The raw MSI transport probe spawns only this test executable, not msiexec.
 
 use super::*;
 use std::{
@@ -8,8 +9,9 @@ use std::{
     sync::{Barrier, mpsc},
     thread,
 };
-use windows_sys::Win32::Storage::FileSystem::{
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+use windows_sys::Win32::{
+    Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE},
+    System::Environment::GetCommandLineW,
 };
 
 struct TempDirectory(PathBuf);
@@ -133,6 +135,128 @@ fn command_line_roundtrips_backslash_runs_before_quotes_and_at_argument_end() ->
         assert_eq!(command_line(&line)?, args, "Backslash run: {count}");
     }
     Ok(())
+}
+
+#[test]
+fn msi_raw_command_line_child_probe() -> io::Result<()> {
+    let Some(expected) = std::env::var_os("WINMNG_MSI_RAW_TEST_EXPECTED") else {
+        // The parent test explicitly selects this probe in a child process.
+        return Ok(());
+    };
+    // Read what CreateProcessW delivered, not Rust argv/CommandLineToArgvW's
+    // CRT interpretation. This checks transport only, not native MSI parsing.
+    let actual = unsafe { pointer_string(GetCommandLineW()) }?;
+    assert_eq!(OsStr::new(&actual), expected);
+    println!("WINMNG_MSI_RAW_TEST_OK");
+    Ok(())
+}
+
+#[test]
+fn msi_raw_arg_reaches_native_process_unchanged_without_crt_reserialization() -> io::Result<()> {
+    let executable = plain_path(&std::env::current_exe()?)?;
+    let probe = "windows_installer::native::tests::msi_raw_command_line_child_probe";
+    for (package, log, root) in [
+        (r"C:\staged\package.msi", r"C:\staged\msi.log", None),
+        (
+            r"C:\Tiếng Việt 日本語 😀\new package.msi",
+            r"C:\logs & ^ %PATH% !delayed!\install log.txt",
+            Some(r"C:\dữ liệu with spaces\"),
+        ),
+        (
+            r"C:\legal $(); 'single' `backtick` +,;=@[]{}\new.msi",
+            r"C:\log WINMNG_PASSWORD=other ADDTOPATH=1\install.log",
+            Some(r"C:\data WINMNG_PASSWORD=other ADDTOPATH=1\"),
+        ),
+        // Deliberately include trailing separators on file-parameter spellings
+        // too: no filesystem/MSI access is performed, only exact raw transport.
+        (r"C:\trailing package\", r"C:\trailing log\", Some(r"C:\")),
+        (
+            r"C:\two trailing slashes\\",
+            r"C:\two trailing slashes\\",
+            Some(r"C:\two trailing slashes\\"),
+        ),
+        (
+            "C:/forward slashes/new.msi",
+            "C:/logs/new.log",
+            Some("C:/data/"),
+        ),
+    ] {
+        let tail = msi_arguments(
+            &executable,
+            Path::new(package),
+            Path::new(log),
+            root.map(Path::new),
+        )?;
+        let production = msi_command(
+            &executable,
+            Path::new(package),
+            Path::new(log),
+            root.map(Path::new),
+        )?;
+        assert_eq!(production.get_program(), executable.as_os_str());
+        assert_eq!(
+            production.get_args().collect::<Vec<_>>(),
+            [OsStr::new(&tail)]
+        );
+        // Harness controls precede the MSI tail so even a trailing backslash's
+        // *CRT* interpretation cannot swallow the exact-test selector. Use the
+        // same raw_arg transport as msi_command with its production-built tail.
+        let expected = format!(
+            "\"{}\" --exact {probe} --nocapture {tail}",
+            executable.to_str().expect("Validated executable")
+        );
+        let mut child = Command::new(&executable)
+            .args(["--exact", probe, "--nocapture"])
+            .raw_arg(&tail)
+            .env("WINMNG_MSI_RAW_TEST_EXPECTED", &expected)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+        if unsafe { WaitForSingleObject(child.as_raw_handle(), 20_000) } != WAIT_OBJECT_0 {
+            child.kill()?; // Only this owned test subprocess, never an app/SCM PID.
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Raw MSI test subprocess timed out",
+            ));
+        }
+        let output = child.wait_with_output()?;
+        assert!(
+            output.status.success(),
+            "Raw command-line probe failed: {}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("WINMNG_MSI_RAW_TEST_OK"),
+            "The native child probe must actually execute, not match zero tests"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn msi_raw_builder_rejects_non_unicode_windows_paths_in_all_slots() {
+    let bad = PathBuf::from(OsString::from_wide(&[
+        b'C' as u16,
+        b':' as u16,
+        b'\\' as u16,
+        0xd800,
+    ]));
+    let good = Path::new(r"C:\fixture");
+    for slot in 0..4 {
+        let mut paths = [good; 4];
+        paths[slot] = &bad;
+        assert_eq!(
+            msi_command(paths[0], paths[1], paths[2], Some(paths[3]))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput,
+            "slot {slot}"
+        );
+    }
 }
 
 #[test]

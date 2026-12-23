@@ -21,6 +21,26 @@
   CMD thoát khi worker còn chạy và `-FromShell` yêu cầu DELETE ConPTY 200 khi
   status còn nonterminal. Chạy trước các smoke MSI cũ để không vướng registry
   rỗng từ uninstall; giữ nguyên preflight và không dọn cưỡng bức khi thất bại.
+- Lượt CI đầu trên commit `16cea9f`: bốn binary native, H.264 từng target,
+  terminal Windows và script build Rust-only đạt; **chưa đạt cả workflow**.
+  Node Linux phát hiện test mock giả định `/tmp/opencode` tồn tại; CI MSI cả
+  hai kiến trúc chạy helper Rust native đạt nhưng dừng ở lỗi đọc identity trong
+  harness PowerShell, chưa thực hiện nâng cấp. Không công bố release từ lượt này.
+- Rà soát trước công bố phát hiện tham số MSI cần serializer riêng để giữ đúng
+  `WINMNG_PASSWORD=""` và `DATADIR="đường dẫn có khoảng trắng"`; không dùng quy
+  tắc `.args()` CRT cho public properties. Đang sửa và bổ sung fresh-install
+  native gate; chỉ ghi hoàn tất sau khi kiểm tra mật khẩu/dữ liệu thực sự đạt.
+- Harness PowerShell đã chặn output phụ từ COM `Execute`/`Close` và xác minh
+  identity có đúng một object/schema trước khi so version. Thêm `-FreshInstall`
+  để bỏ baseline, kiểm `--root` Unicode/có khoảng trắng, MSI service/PATH mặc
+  định và fixture nguyên byte; success-only cleanup, không khôi phục PATH thô.
+- Đã thay serializer MSI bằng một `raw_arg` đã kiểm tra đường dẫn và giới hạn
+  toàn command line 32.767 UTF-16 units, giữ literal empty-password/property
+  quotes và backslash; không gọi shell. Thêm native `GetCommandLineW` probe
+  kiểm đúng chuỗi tới process (không gọi MSI), case injection/Unicode/giới hạn.
+  **328 Rust, 427 Node đạt/2 skip**, build/standalone, formatting, Linux strict
+  all-target và Windows GNU production lint/cross-link đạt sau sửa; temp fallback
+  của mock cũng đã kiểm trong môi trường không có `/tmp/opencode`.
 
 ## Remote mobile: kéo hai-chạm không click nhầm trước khi kéo — 2026-12-23
 

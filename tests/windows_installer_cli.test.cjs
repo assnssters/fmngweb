@@ -74,23 +74,67 @@ test('MSI CLI dispatch stays separate from server, elevation and data initializa
 
 test('MSI execution is quiet, reboot-suppressed and never replays credential or relay setters', () => {
   const args = fn(installer, 'msi_arguments');
-  for (const flag of ['/qn', '/norestart', 'REBOOT=ReallySuppress', 'MSIRESTARTMANAGERCONTROL=DisableShutdown', 'WINMNG_PASSWORD=', 'WINMNG_RELAY_MODE=none', '/L*v']) {
-    assert.ok(args.includes('"' + flag + '"'), flag + ' is always passed');
+  for (const flag of ['/qn', '/norestart', 'REBOOT=ReallySuppress', 'MSIRESTARTMANAGERCONTROL=DisableShutdown', 'WINMNG_PASSWORD="" WINMNG_RELAY_MODE=none', '/L*v']) {
+    assert.ok(args.includes(flag), flag + ' is always serialized literally');
   }
   for (const property of ['INSTALLFOLDER=', 'INSTALLSERVICE=', 'ADDTOPATH=', 'WINMNG_RELAY=']) {
-    assert.ok(!args.includes('"' + property), property + ' must remain owned by MSI saved choices');
+    assert.ok(!args.includes(property), property + ' must remain owned by MSI saved choices');
   }
-  assert.match(args, /if let Some\(root\) = fresh_root[\s\S]*?"DATADIR="/);
+  assert.match(args, /if let Some\(root\) = fresh_root/);
+  hasCode(args, String.raw`(r#" DATADIR=""#, msi_path(root)?, "\"")`);
   const run = fn(installer, 'run_msi');
-  assert.match(run, /Command::new\(system_executable\("msiexec\.exe"\)\?\)/);
-  assert.match(run, /\.args\(msi_arguments\(/);
+  assert.match(run, /msi_command\(\s*&system_executable\("msiexec\.exe"\)\?/);
+  const command = fn(installer, 'msi_command');
+  hasCode(command, 'let arguments = msi_arguments(executable, msi, log, fresh_root)?');
+  hasCode(command, 'let mut command = Command::new(executable)');
+  hasCode(command, 'command.raw_arg(arguments)');
+  assert.doesNotMatch(command + run, /\.args?\(|\.raw_arg\([^)]*(?:quote\(|format!)/, 'MSI command line is never CRT-quoted/reescaped');
+  assert.doesNotMatch(args, /WINMNG_PASSWORD= WINMNG_RELAY_MODE=|quote\(/);
   assert.match(run, /CREATE_NO_WINDOW/);
-  assert.doesNotMatch(run, /cmd\.exe|powershell|ShellExecute|runas/i);
+  assert.doesNotMatch(command + run, /cmd\.exe|powershell|ShellExecute|runas/i);
   // Exclude Rust tests that intentionally mention forbidden paths/arguments.
   assert.doesNotMatch(installer, /"(?:--setpass|--reg-pass-once-file|--reset-id|--add-relay|--remove-relay)"/);
   assert.doesNotMatch(installer, /(?:config|auth)::(?:load|update|save\w*)\(/);
   assert.doesNotMatch(installer, /\.join\("(?:config\.json|pass\.hash|winmng_client_id\.txt|modules|svtwinmng(?:\/svtwinmng_state\.json)?)"\)/);
   assert.doesNotMatch(installer, /Reg(?:SetValue|CreateKey|DeleteKey)/);
+});
+
+test('raw MSI serialization validates every path and bounds the full UTF-16 command line before allocation', () => {
+  const args = fn(installer, 'msi_arguments');
+  for (const parameter of ['executable', 'msi', 'log', 'root']) {
+    assert.ok(args.includes('msi_path(' + parameter + ')?'), parameter + ' is validated before raw_arg');
+  }
+  hasCode(args, String.raw`r#"/i ""#, msi_path(msi)?`);
+  hasCode(args, String.raw`msi_path(log)?, "\""`);
+  hasCode(args, 'std::iter::once(executable).chain(parts).flat_map(str::encode_utf16).take(MAX_MSI_COMMAND_LINE).count() > MAX_MSI_COMMAND_LINE - 4');
+  assert.match(installer, /MAX_MSI_COMMAND_LINE: usize = 32767/);
+  assertBefore(args, /MAX_MSI_COMMAND_LINE - 4/, /Ok\(parts\.concat\(\)\)/, 'argv[0] quotes, separator and terminating NUL are reserved before output allocation');
+  const validate = fn(installer, 'msi_path');
+  hasCode(validate, 'path.to_str().ok_or_else(');
+  hasCode(validate, `text.chars().any(|ch| ch.is_control() || ch == '"')`);
+  assert.match(validate, /u8::is_ascii_alphabetic/);
+  assert.match(validate, /text\.as_bytes\(\)\.get\(1\) != Some\(&b':'\)/);
+  hasCode(validate, String.raw`text[3..].contains(['<', '>', ':', '"', '|', '?', '*'])`);
+  hasCode(validate, `.any(|part| part.ends_with(['.', ' ']))`);
+  hasCode(fn(installer, 'plain_path'), 'msi_path(Path::new(text))?');
+  const launch = fn(installer, 'launch');
+  assertBefore(launch, /msi_arguments\(/, /CreateServiceW\(/, 'invalid/oversized command lines fail before worker handoff');
+});
+
+test('native MSI transport regression inspects GetCommandLineW rather than CRT argv without executing MSI', () => {
+  const native = read('src/windows_installer_native_tests.rs');
+  const probe = fn(native, 'msi_raw_command_line_child_probe');
+  hasCode(probe, 'pointer_string(GetCommandLineW())');
+  hasCode(probe, 'assert_eq!(OsStr::new(&actual), expected)');
+  assert.doesNotMatch(probe, /command_line\(|std::env::args/);
+  const parent = fn(native, 'msi_raw_arg_reaches_native_process_unchanged_without_crt_reserialization');
+  hasCode(parent, 'plain_path(&std::env::current_exe()?)?');
+  assert.match(parent, /msi_command\(/);
+  assert.match(parent, /production\.get_args\(\)/);
+  hasCode(parent, '.args(["--exact", probe, "--nocapture"]).raw_arg(&tail)');
+  assert.match(parent, /WaitForSingleObject\(child\.as_raw_handle\(\), 20_000\)/);
+  assert.match(parent, /contains\("WINMNG_MSI_RAW_TEST_OK"\)/, 'zero matched tests cannot masquerade as transport success');
+  assert.doesNotMatch(parent, /Command::new\([^)]*msiexec|run_msi\(|cmd\.exe|powershell/i);
 });
 
 test('an elevated SCM broker, not a detached shell child, owns the staged transaction', () => {
@@ -367,6 +411,24 @@ test('optional Shell smoke replaces CMD for the upgrade and keeps shared checks 
   assert.match(smoke, /\$handoff = if \(\$FromShell\) \{ 'ConPTY DELETE 200[\s\S]*?\} else \{ 'CMD handoff only; No PTY-close verification'/);
 });
 
+test('fresh MSI smoke skips the baseline, forwards a Unicode/spaced root and checks native defaults without skipping preservation', () => {
+  assert.match(smoke, /\[switch\]\$FreshInstall/);
+  assert.match(smoke, /if \(\$FreshInstall -and \(\$PSBoundParameters\.ContainsKey\('PreviousMsi'\) -or \$PSBoundParameters\.ContainsKey\('FromShell'\)\)\) \{ throw/);
+  assert.match(smoke, /\$data = Join-Path \$temporary 'Dữ liệu riêng'/);
+  assert.match(smoke, /^    if \(-not \$FreshInstall\) \{\s*#[\s\S]*?Invoke-Msi @\('\/i',[\s\S]*?'baseline-install'[\s\S]*?Assert-ServiceLogin\s*\}\s*Assert-Fixtures/m);
+  assert.match(smoke, /\$rootArgument = if \(\$FreshInstall\) \{ ' --root "' \+ \$data \+ '"' \} else \{ '' \}/);
+  const choices = smoke.match(/^function Assert-OwnedChoices\([^\n]*\) \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(choices, 'ownership and default checks exist');
+  assert.match(choices, /DataFolder\.TrimEnd\('\\'\) -ine \$data\.TrimEnd\('\\'\)/);
+  assert.match(choices, /\$expectedPathChoice = if \(\$FreshInstall\) \{ '1' \} else \{ '0' \}/);
+  assert.match(choices, /\$Choices\.Service -cne '1' -or \$Choices\.Path -cne \$expectedPathChoice/);
+  assert.match(choices, /\$ownedEntries\.Count -ne 1/);
+  assert.match(choices, /\$unrelatedEntries -join ';'[\s\S]*?-cne \$originalPath\.TrimEnd/);
+  assert.match(choices, /Test-Path -LiteralPath \$defaultData/);
+  assert.match(smoke, /^    if \(-not \$FreshInstall\) \{\s*foreach \(\$property in \$before\.PSObject\.Properties\) \{[\s\S]*?Saved MSI choice changed[\s\S]*?^    \}\s*Assert-ServiceLogin\s*Assert-Fixtures/m);
+  assert.match(smoke, /Invoke-Msi @\('\/x', \$newPackage\.ProductCode\) 'owned-uninstall'[\s\S]*?Assert-Fixtures/);
+});
+
 test('legacy Shell smoke still requires a real resized Windows console and explicit destruction', () => {
   assert.match(shellSmoke, /if \('windows_pty' in socket\.state\)/);
   assert.match(shellSmoke, /windows_pty\?\.backend, 'conpty'/);
@@ -392,7 +454,8 @@ test('background MSI smoke parses as PowerShell without executing an install', {
 
 test('Shell bridge restores process credentials and rejects helper failures (mocked; no install)', { skip: !powershell }, () => {
   assert.ok(shellBridge, 'Shell bridge exists');
-  const temporary = fs.mkdtempSync(path.join(process.platform === 'win32' ? os.tmpdir() : '/tmp/opencode', 'winmng-shell-bridge-'));
+  const tempRoot = process.platform !== 'win32' && fs.existsSync('/tmp/opencode') ? '/tmp/opencode' : os.tmpdir();
+  const temporary = fs.mkdtempSync(path.join(tempRoot, 'winmng-shell-bridge-'));
   const script = `
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -457,13 +520,24 @@ try {
   }
 });
 
-for (const flags of [[], ['-FromShell']]) {
-  test('background MSI smoke rejects Linux before inputs or installs (' + (flags.length ? 'Shell' : 'CMD') + ')', { skip: !powershell || process.platform === 'win32' }, () => {
+for (const [mode, flags] of [['CMD', []], ['Shell', ['-FromShell']], ['fresh', ['-FreshInstall']]]) {
+  test('background MSI smoke rejects Linux before inputs or installs (' + mode + ')', { skip: !powershell || process.platform === 'win32' }, () => {
     const result = cp.spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-File', smokePath,
       '-Binary', 'missing-new.exe', '-Msi', 'missing-new.msi', ...flags],
     { cwd: root, encoding: 'utf8', env: { ...process.env, OS: 'Linux' } });
     assert.notEqual(result.status, 0);
     assert.match(result.stdout + result.stderr, /requires native Windows/);
     assert.doesNotMatch(result.stdout + result.stderr, /Cannot find path|MSI baseline-install failed/);
+  });
+}
+
+for (const conflict of [['-PreviousMsi', 'missing-old.msi'], ['-FromShell']]) {
+  test('fresh smoke rejects incompatible ' + conflict[0] + ' before any input/Windows access', { skip: !powershell }, () => {
+    const result = cp.spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-File', smokePath,
+      '-Binary', 'missing-new.exe', '-Msi', 'missing-new.msi', '-FreshInstall', ...conflict],
+    { cwd: root, encoding: 'utf8', env: { ...process.env, OS: 'Linux' } });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout + result.stderr, /-FreshInstall cannot be combined with -PreviousMsi or -FromShell/);
+    assert.doesNotMatch(result.stdout + result.stderr, /requires native Windows|Cannot find path|MSI baseline-install failed/);
   });
 }

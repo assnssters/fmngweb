@@ -1,13 +1,16 @@
 # Native, elevated Windows only. Never run this against a real installation.
 # Default: CMD exit only. -FromShell: helper checks ConPTY DELETE during update.
+# -FreshInstall: no baseline; exercise explicit Unicode DATADIR and MSI defaults.
 param(
     [Parameter(Mandatory = $true)][string]$Binary,
     [Parameter(Mandatory = $true)][string]$Msi,
     [string]$PreviousMsi,
-    [switch]$FromShell
+    [switch]$FromShell,
+    [switch]$FreshInstall
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+if ($FreshInstall -and ($PSBoundParameters.ContainsKey('PreviousMsi') -or $PSBoundParameters.ContainsKey('FromShell'))) { throw '-FreshInstall cannot be combined with -PreviousMsi or -FromShell.' }
 if ($env:OS -ne 'Windows_NT') { throw 'Background MSI smoke requires native Windows; do not run installs on Linux.' }
 if (-not [Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell to check the native WinMNG registration.' }
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -41,13 +44,15 @@ function Get-PackageIdentity([string]$File) {
             $query = $database.OpenView('SELECT `Value` FROM `Property` WHERE `Property` = ''' + $name + '''')
             $record = $null
             try {
-                $query.Execute()
+                # Some COM interop versions emit method return values. Only
+                # the final identity object may reach the success pipeline.
+                [void]$query.Execute()
                 $record = $query.Fetch()
                 if (-not $record) { throw "Missing MSI property $name in $File" }
                 $identity[$name] = [string]$record.StringData(1)
             } finally {
                 if ($record) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($record) }
-                $query.Close()
+                [void]$query.Close()
                 [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($query)
             }
         }
@@ -62,31 +67,54 @@ function Get-PackageIdentity([string]$File) {
         [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
     }
 }
+function Assert-PackageIdentity($Identity) {
+    $items = @($Identity)
+    if ($items.Count -ne 1 -or $items[0] -isnot [pscustomobject]) { throw 'MSI identity reader must return exactly one identity object, without COM method output.' }
+    foreach ($name in @('ProductName', 'ProductCode', 'ProductVersion', 'UpgradeCode', 'Architecture')) {
+        $property = $items[0].PSObject.Properties[$name]
+        if (-not $property -or $property.Value -isnot [string] -or [string]::IsNullOrWhiteSpace($property.Value)) { throw "MSI identity reader returned a missing or invalid property: $name" }
+    }
+}
 $newPackage = Get-PackageIdentity $Msi
-$baselineMsi = if ($PreviousMsi) { $PreviousMsi } else { $Msi }
-$baselinePackage = Get-PackageIdentity $baselineMsi
-if ($PreviousMsi -and [version]$baselinePackage.ProductVersion -ge [version]$newPackage.ProductVersion) { throw '-PreviousMsi must be older than -Msi to test a real major upgrade.' }
-if ([version]$baselinePackage.ProductVersion -lt [version]'2.0.1') { throw 'Saved-choice compatibility requires an MSI baseline of v2.0.1 or later.' }
-if ($baselinePackage.Architecture -ine $newPackage.Architecture) { throw 'Baseline and update MSI architectures must match.' }
+Assert-PackageIdentity $newPackage
+$baselinePackage = $null
+if (-not $FreshInstall) {
+    $baselineMsi = if ($PreviousMsi) { $PreviousMsi } else { $Msi }
+    $baselinePackage = Get-PackageIdentity $baselineMsi
+    Assert-PackageIdentity $baselinePackage
+    if ($PreviousMsi -and [version]$baselinePackage.ProductVersion -ge [version]$newPackage.ProductVersion) { throw '-PreviousMsi must be older than -Msi to test a real major upgrade.' }
+    if ([version]$baselinePackage.ProductVersion -lt [version]'2.0.1') { throw 'Saved-choice compatibility requires an MSI baseline of v2.0.1 or later.' }
+    if ($baselinePackage.Architecture -ine $newPackage.Architecture) { throw 'Baseline and update MSI architectures must match.' }
+}
 $versionOutput = (& $Binary --version 2>&1 | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $versionOutput -notmatch '(?:^|\s)(\d+\.\d+\.\d+)(?:\s|$)') { throw "The new standalone binary did not report a version: $versionOutput" }
 if ([version]$Matches[1] -ne [version]$newPackage.ProductVersion) { throw '-Binary must be the new version packaged in -Msi, not the old installed executable.' }
 
 $owner = [guid]::NewGuid().ToString('N')
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('winmng-background-msi-' + $owner)
-$install = Join-Path $temporary 'Ứng dụng cài thử'
+$install = if ($FreshInstall) { Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'WinMNG' } else { Join-Path $temporary 'Ứng dụng cài thử' }
 $data = Join-Path $temporary 'Dữ liệu riêng'
 $updateLog = $null
 $stdout = Join-Path $temporary $(if ($FromShell) { 'shell.stdout.json' } else { 'cmd.stdout.txt' })
 $stderr = Join-Path $temporary $(if ($FromShell) { 'shell.stderr.txt' } else { 'cmd.stderr.txt' })
 $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+$defaultData = Join-Path $programData 'WinMNG'
 $existingStages = @(Get-ChildItem -LiteralPath $programData -Directory -Filter 'WinMNG-update-*' | ForEach-Object { $_.FullName })
 $originalPath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+if ($FreshInstall) {
+    # The MSI owns its default executable location, but must use only our new
+    # --root for data. Refuse existing default trees even without registration.
+    foreach ($folder in @($install, $defaultData)) {
+        if (Test-Path -LiteralPath $folder) { throw "Refusing a pre-existing fresh-install default directory: $folder" }
+    }
+    if ($null -eq $originalPath -or @($originalPath.Split(';') | Where-Object { $_.Trim().Trim('"').TrimEnd('\') -ieq $install.TrimEnd('\') }).Count) { throw 'Fresh smoke requires a defined machine PATH without a pre-existing WinMNG entry.' }
+}
 $utf8 = [Text.UTF8Encoding]::new($false)
 $fixtureBytes = @{}
 $stage = $null
 $statusPath = $null
 $command = $null
+$before = $null
 New-Item -ItemType Directory -Path $data -Force | Out-Null
 [IO.File]::WriteAllText((Join-Path $temporary '.winmng-background-smoke-owner'), $owner, $utf8)
 
@@ -123,8 +151,18 @@ function Get-Choices {
 }
 function Assert-OwnedChoices($Choices) {
     if ($Choices.InstallFolder.TrimEnd('\') -ine $install.TrimEnd('\') -or $Choices.DataFolder.TrimEnd('\') -ine $data.TrimEnd('\')) { throw 'Installation/data root is not owned by this smoke; refusing cleanup.' }
-    if ($Choices.Service -cne '1' -or $Choices.Path -cne '0') { throw 'The saved service/PATH choices changed.' }
-    if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -cne $originalPath) { throw 'PATH opt-out changed the machine PATH; it will not be overwritten by cleanup.' }
+    $expectedPathChoice = if ($FreshInstall) { '1' } else { '0' }
+    if ($Choices.Service -cne '1' -or $Choices.Path -cne $expectedPathChoice) { throw 'The saved service/PATH choices changed.' }
+    $currentPath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+    if ($FreshInstall) {
+        $entries = @($currentPath.Split(';'))
+        $ownedEntries = @($entries | Where-Object { $_.Trim().Trim('"').TrimEnd('\') -ieq $install.TrimEnd('\') })
+        if ($ownedEntries.Count -ne 1) { throw 'Fresh MSI must add exactly one owned machine PATH entry.' }
+        $unrelatedEntries = @($entries | Where-Object { $_.Trim().Trim('"').TrimEnd('\') -ine $install.TrimEnd('\') })
+        if (($unrelatedEntries -join ';').TrimEnd(';') -cne $originalPath.TrimEnd(';')) { throw 'Fresh MSI changed unrelated machine PATH entries; cleanup will not restore them.' }
+        if ($Choices.RelayUrl -cne '' -or $Choices.RelayMode -cne 'none') { throw 'Fresh MSI unexpectedly persisted relay choices.' }
+        if (Test-Path -LiteralPath $defaultData) { throw 'Fresh MSI wrote to the default data root instead of only the requested DATADIR.' }
+    } elseif ($currentPath -cne $originalPath) { throw 'PATH opt-out changed the machine PATH; it will not be overwritten by cleanup.' }
 }
 function Wait-Login {
     $deadline = [DateTime]::UtcNow.AddSeconds(60)
@@ -245,14 +283,16 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Failed to initialize the isolated fixture password: $passwordOutput" }
     $fixtureBytes['pass.hash'] = [IO.File]::ReadAllBytes((Join-Path $data 'pass.hash'))
 
-    # Explicit URL + mode=none saves a nonempty relay choice without calling a
-    # relay setter or rewriting the deliberately formatted config fixture.
-    Invoke-Msi @('/i', ('"' + $baselineMsi + '"'), ('INSTALLFOLDER="' + $install + '"'), ('DATADIR="' + $data + '"'), 'ADDTOPATH=0', 'INSTALLSERVICE=1', 'WINMNG_PASSWORD=""', ('WINMNG_RELAY="' + $relay + '"'), 'WINMNG_RELAY_MODE=none') 'baseline-install'
-    $before = Get-Choices
-    Assert-OwnedChoices $before
-    if ($before.RelayUrl -cne $relay -or $before.RelayMode -cne 'none') { throw 'Baseline did not persist the requested relay choices.' }
-    $before | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $temporary 'choices-before.json') -Encoding UTF8
-    Assert-ServiceLogin
+    if (-not $FreshInstall) {
+        # Explicit URL + mode=none saves a nonempty relay choice without calling
+        # a relay setter or rewriting the deliberately formatted config fixture.
+        Invoke-Msi @('/i', ('"' + $baselineMsi + '"'), ('INSTALLFOLDER="' + $install + '"'), ('DATADIR="' + $data + '"'), 'ADDTOPATH=0', 'INSTALLSERVICE=1', 'WINMNG_PASSWORD=""', ('WINMNG_RELAY="' + $relay + '"'), 'WINMNG_RELAY_MODE=none') 'baseline-install'
+        $before = Get-Choices
+        Assert-OwnedChoices $before
+        if ($before.RelayUrl -cne $relay -or $before.RelayMode -cne 'none') { throw 'Baseline did not persist the requested relay choices.' }
+        $before | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $temporary 'choices-before.json') -Encoding UTF8
+        Assert-ServiceLogin
+    }
     Assert-Fixtures
 
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -263,10 +303,13 @@ try {
     } else {
         # CMD expands % even inside quotes. Reject it instead of accidentally
         # testing a different path; /v:off also disables delayed ! expansion.
-        foreach ($file in @($Binary, $Msi)) {
+        $cmdPaths = @($Binary, $Msi)
+        if ($FreshInstall) { $cmdPaths += $data }
+        foreach ($file in $cmdPaths) {
             if ($file -match '[%"\r\n]') { throw "CMD smoke does not accept percent, quote or newline in paths: $file" }
         }
-        $arguments = '/d /v:off /s /c ""' + $Binary + '" --install-msi "' + $Msi + '""'
+        $rootArgument = if ($FreshInstall) { ' --root "' + $data + '"' } else { '' }
+        $arguments = '/d /v:off /s /c ""' + $Binary + '" --install-msi "' + $Msi + '"' + $rootArgument + '"'
         $inheritedContext = [Environment]::GetEnvironmentVariable('WINMNG_INSTALL_CONTEXT', 'Process')
         try {
             # Test ordinary elevated CMD, not an unrelated outer WinMNG Shell's
@@ -330,9 +373,12 @@ try {
     if (Test-Path -LiteralPath (Join-Path $stage 'plan.json')) { throw 'Completed worker retained its private update plan.' }
     if (-not @(Get-ChildItem -LiteralPath $stage -File -Filter '*.exe').Count) { throw 'Completed worker did not retain its staged diagnostic executable.' }
     $after = Get-Choices
+    $after | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $temporary 'choices-after.json') -Encoding UTF8
     Assert-OwnedChoices $after
-    foreach ($property in $before.PSObject.Properties) {
-        if ([string]$after.($property.Name) -cne [string]$property.Value) { throw "Saved MSI choice changed: $($property.Name)" }
+    if (-not $FreshInstall) {
+        foreach ($property in $before.PSObject.Properties) {
+            if ([string]$after.($property.Name) -cne [string]$property.Value) { throw "Saved MSI choice changed: $($property.Name)" }
+        }
     }
     Assert-ServiceLogin
     Assert-Fixtures
@@ -347,7 +393,7 @@ try {
     if (Test-Path -LiteralPath (Join-Path $install 'winmng.exe')) { throw 'Owned uninstall left its installed executable.' }
     if ([Environment]::GetEnvironmentVariable('Path', 'Machine') -cne $originalPath) { throw 'Uninstall changed unrelated PATH entries.' }
     Assert-Fixtures
-    Remove-OwnedEmptyRegistryContainer $before.RegistryPath
+    Remove-OwnedEmptyRegistryContainer $after.RegistryPath
     # completed is published just before the worker exits. Give its executable
     # handle time to close, without deleting any other ProgramData directory.
     $removeDeadline = [DateTime]::UtcNow.AddSeconds(20)
@@ -358,12 +404,14 @@ try {
     if ([IO.File]::ReadAllText((Join-Path $temporary '.winmng-background-smoke-owner')) -cne $owner) { throw 'Temporary directory ownership marker changed; refusing removal.' }
     Remove-Item -LiteralPath $temporary -Recurse -Force
     $handoff = if ($FromShell) { 'ConPTY DELETE 200 while nonterminal (helper-verified)' } else { 'CMD handoff only; No PTY-close verification' }
-    Write-Output ("Background MSI smoke passed: {0} -> {1}; {2}; completed status, service/login, saved choices and exact fixture bytes." -f $baselinePackage.ProductVersion, $newPackage.ProductVersion, $handoff)
+    $baselineVersion = if ($FreshInstall) { 'fresh' } else { $baselinePackage.ProductVersion }
+    Write-Output ("Background MSI smoke passed: {0} -> {1}; {2}; completed status, service/login, MSI choices and exact fixture bytes." -f $baselineVersion, $newPackage.ProductVersion, $handoff)
 } catch {
     Write-Output "FAILED: remaining artifacts retained at $temporary; no failure-path cleanup is attempted."
     if ($statusPath) { Write-Output "Update status: $statusPath" }
     if ($stage) { Write-Output "Worker staging: $stage" }
-    Write-Output ("Owned MSI codes (inspect ownership before manual cleanup): baseline={0}; new={1}" -f $baselinePackage.ProductCode, $newPackage.ProductCode)
+    $baselineCode = if ($FreshInstall) { 'none (fresh install)' } else { $baselinePackage.ProductCode }
+    Write-Output ("Owned MSI codes (inspect ownership before manual cleanup): baseline={0}; new={1}" -f $baselineCode, $newPackage.ProductCode)
     foreach ($file in @($stdout, $stderr)) {
         if (Test-Path -LiteralPath $file) { Write-Output ("Diagnostic: " + $file); Get-Content -LiteralPath $file -Tail 30 | Write-Output }
     }

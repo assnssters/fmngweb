@@ -53,7 +53,6 @@ pub fn is_console_restart() -> bool {
 mod contract {
     use serde::{Deserialize, Serialize};
     use std::{
-        ffi::OsString,
         io,
         path::{Path, PathBuf},
     };
@@ -92,31 +91,96 @@ mod contract {
         pub owner: Option<Owner>,
     }
 
-    /// Deliberately do not forward the caller's argv or override the four saved
-    /// installation choices. AppSearch has restored these since MSI v2.0.1.
-    pub fn msi_arguments(msi: &Path, log: &Path, fresh_root: Option<&Path>) -> Vec<OsString> {
-        let mut args: Vec<OsString> = ["/i"].into_iter().map(Into::into).collect();
-        args.push(msi.into());
-        args.extend(
-            [
-                "/qn",
-                "/norestart",
-                "REBOOT=ReallySuppress",
-                "MSIRESTARTMANAGERCONTROL=DisableShutdown",
-                "WINMNG_PASSWORD=",
-                "WINMNG_RELAY_MODE=none",
-                "/L*v",
-            ]
-            .into_iter()
-            .map(Into::into),
-        );
-        args.push(log.into());
-        if let Some(root) = fresh_root {
-            let mut property = OsString::from("DATADIR=");
-            property.push(root);
-            args.push(property);
+    // CreateProcessW's limit includes the terminating NUL, in UTF-16 units.
+    pub const MAX_MSI_COMMAND_LINE: usize = 32767;
+
+    /// Lexical check only; plain_path also resolves/checks filesystem identity.
+    /// Raw MSI quoting is safe only for ordinary, absolute local paths without
+    /// quotes/control characters. Backslashes and shell metacharacters that are
+    /// legal in filenames remain literal: no shell or CRT escaping is involved.
+    pub fn msi_path(path: &Path) -> io::Result<&str> {
+        let text = path.to_str().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Installer paths must be valid Unicode",
+            )
+        })?;
+        if text.chars().any(|ch| ch.is_control() || ch == '"') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Installer paths must not contain control characters or double quotes",
+            ));
         }
-        args
+        if !text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+            || text.as_bytes().get(1) != Some(&b':')
+            || !text
+                .as_bytes()
+                .get(2)
+                .is_some_and(|ch| matches!(ch, b'\\' | b'/'))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "MSI updates require absolute local drive-letter paths",
+            ));
+        }
+        if text[3..].contains(['<', '>', ':', '"', '|', '?', '*'])
+            || text[3..]
+                .split(['\\', '/'])
+                .any(|part| part.ends_with(['.', ' ']))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Installer paths must use ordinary Windows filenames, without wildcards, alternate streams or trailing dots/spaces",
+            ));
+        }
+        Ok(text)
+    }
+
+    /// Already serialized for CommandExt::raw_arg, NOT Command::arg/args.
+    /// MSI requires PROPERTY="value" (and PROPERTY="" to clear a value), not
+    /// CRT-style "PROPERTY=value" or backslash-escaped quotes/backslashes.
+    /// Package/log filenames use MSI's quoted-path syntax too.
+    ///
+    /// Deliberately do not forward caller argv or override saved installation
+    /// choices. AppSearch has restored these since MSI v2.0.1. The executable
+    /// is used only to bound the full command line that std constructs.
+    pub fn msi_arguments(
+        executable: &Path,
+        msi: &Path,
+        log: &Path,
+        fresh_root: Option<&Path>,
+    ) -> io::Result<String> {
+        let executable = msi_path(executable)?;
+        let (root_prefix, root, root_suffix) = if let Some(root) = fresh_root {
+            (r#" DATADIR=""#, msi_path(root)?, "\"")
+        } else {
+            ("", "", "")
+        };
+        let parts = [
+            r#"/i ""#,
+            msi_path(msi)?,
+            r#"" /qn /norestart REBOOT=ReallySuppress MSIRESTARTMANAGERCONTROL=DisableShutdown WINMNG_PASSWORD="" WINMNG_RELAY_MODE=none /L*v ""#,
+            msi_path(log)?,
+            "\"",
+            root_prefix,
+            root,
+            root_suffix,
+        ];
+        // std quotes argv[0] and inserts one space before our single raw_arg.
+        // Reserve those three units and the NUL before allocating the result.
+        if std::iter::once(executable)
+            .chain(parts)
+            .flat_map(str::encode_utf16)
+            .take(MAX_MSI_COMMAND_LINE)
+            .count()
+            > MAX_MSI_COMMAND_LINE - 4
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Windows Installer command line exceeds 32767 UTF-16 units including its terminator",
+            ));
+        }
+        Ok(parts.concat())
     }
 
     pub fn successful_exit(code: i32) -> bool {
@@ -207,8 +271,8 @@ mod contract {
         out
     }
 
-    /// CommandLineToArgvW/Rust CRT quoting, for APIs that require one command
-    /// line. MSI paths themselves are always passed via Command::arg, no shell.
+    /// CommandLineToArgvW/Rust CRT quoting for SCM/WinMNG command lines only.
+    /// Never use this for msiexec's custom command-line/property parser.
     pub fn quote(value: &str) -> String {
         let mut out = String::from("\"");
         let mut slashes = 0;
@@ -407,7 +471,7 @@ mod native {
         let input = path
             .to_str()
             .ok_or_else(|| invalid("Installer paths must be valid Unicode"))?;
-        if input.chars().any(|ch| ch < ' ' || ch == '"') {
+        if input.chars().any(|ch| ch.is_control() || ch == '"') {
             return Err(invalid(
                 "Installer paths must not contain control characters or double quotes",
             ));
@@ -423,26 +487,7 @@ mod native {
         let text = text.strip_prefix(r"\\?\").unwrap_or(text);
         // Keep MSI property/Win32 path interpretation unambiguous. A verbatim
         // path with trailing spaces/dots must not resolve to a different file.
-        if !text.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-            || text.as_bytes().get(1) != Some(&b':')
-            || !text
-                .as_bytes()
-                .get(2)
-                .is_some_and(|ch| matches!(ch, b'\\' | b'/'))
-        {
-            return Err(invalid(
-                "MSI updates require absolute local drive-letter paths",
-            ));
-        }
-        if text[3..].contains(['<', '>', ':', '"', '|', '?', '*'])
-            || text[3..]
-                .split(['\\', '/'])
-                .any(|part| part.ends_with(['.', ' ']))
-        {
-            return Err(invalid(
-                "Installer paths must use ordinary Windows filenames, without wildcards, alternate streams or trailing dots/spaces",
-            ));
-        }
+        msi_path(Path::new(text))?;
         let ordinary = PathBuf::from(text);
         if path.exists() && fs::canonicalize(&ordinary)? != path {
             return Err(invalid(
@@ -1073,6 +1118,14 @@ mod native {
         // so a file/symlink placed there during installation cannot be clobbered
         // by a privileged MSI logger.
         let log = directory.join("msi.log");
+        // Reject unrepresentable/oversized MSI command lines before staging a
+        // worker or stopping any source process. Rechecked at execution time.
+        msi_arguments(
+            &system_executable("msiexec.exe")?,
+            &directory.join("package.msi"),
+            &log,
+            fresh_root.as_deref(),
+        )?;
         let name = format!("WinMNGUpdate-{}", crate::random_id());
         let ready_name = format!(r"Global\WinMNG-update-ready-{}", crate::random_id());
         let ready = private_event(&ready_name)?;
@@ -1389,20 +1442,33 @@ mod native {
         }
         Ok(PathBuf::from(OsString::from_wide(&buffer[..length as usize])).join(name))
     }
+    fn msi_command(
+        executable: &Path,
+        msi: &Path,
+        log: &Path,
+        fresh_root: Option<&Path>,
+    ) -> io::Result<Command> {
+        let arguments = msi_arguments(executable, msi, log, fresh_root)?;
+        let mut command = Command::new(executable);
+        // One raw tail: passing this through arg/args would escape the literal
+        // MSI quotes, including the empty password, using the wrong grammar.
+        command.raw_arg(arguments);
+        Ok(command)
+    }
     fn run_msi(directory: &Path, plan: &Plan) -> io::Result<i32> {
         validate_msi(&directory.join("package.msi"))?;
-        let status = Command::new(system_executable("msiexec.exe")?)
-            .args(msi_arguments(
-                &directory.join("package.msi"),
-                &plan.log,
-                plan.fresh_root.as_deref(),
-            ))
-            .current_dir(directory)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()?;
+        let status = msi_command(
+            &system_executable("msiexec.exe")?,
+            &directory.join("package.msi"),
+            &plan.log,
+            plan.fresh_root.as_deref(),
+        )?
+        .current_dir(directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
         status
             .code()
             .ok_or_else(|| io::Error::other("Windows Installer exited without a status code"))
@@ -1751,52 +1817,221 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::contract::*;
-    use std::{ffi::OsString, path::Path};
+    use std::{io, path::Path};
+
+    const MSI_EXE: &str = r"C:\Windows\System32\msiexec.exe";
+    const PACKAGE: &str = r"C:\staged\package.msi";
+    const MSI_LOG: &str = r"C:\staged\msi.log";
 
     #[test]
-    fn upgrade_args_leave_saved_roots_and_choices_to_native_msi() {
-        let msi = Path::new("C:/Tiếng Việt & !/new package.msi");
-        let log = Path::new("C:/diagnostics/install.log");
-        let args = msi_arguments(msi, log, None);
-        assert_eq!(args[0], "/i");
-        assert_eq!(args[1], msi.as_os_str());
-        for option in [
-            "/qn",
-            "/norestart",
-            "REBOOT=ReallySuppress",
-            "WINMNG_PASSWORD=",
-            "WINMNG_RELAY_MODE=none",
-            "MSIRESTARTMANAGERCONTROL=DisableShutdown",
-        ] {
-            assert!(args.contains(&OsString::from(option)), "{option}");
-        }
+    fn upgrade_raw_msi_line_clears_password_and_leaves_saved_choices_to_msi() {
+        let args = msi_arguments(
+            Path::new(MSI_EXE),
+            Path::new("C:/Tiếng Việt & !/new package.msi"),
+            Path::new("C:/diagnostics/install.log"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            args,
+            concat!(
+                r#"/i "C:/Tiếng Việt & !/new package.msi" /qn /norestart "#,
+                "REBOOT=ReallySuppress MSIRESTARTMANAGERCONTROL=DisableShutdown ",
+                r#"WINMNG_PASSWORD="" WINMNG_RELAY_MODE=none /L*v "C:/diagnostics/install.log""#,
+            )
+        );
         for property in [
             "INSTALLFOLDER=",
             "DATADIR=",
             "INSTALLSERVICE=",
             "ADDTOPATH=",
+            "WINMNG_RELAY=",
         ] {
-            assert!(
-                !args
-                    .iter()
-                    .any(|arg| arg.to_string_lossy().starts_with(property))
-            );
+            assert!(!args.contains(property), "{property}");
         }
-        assert_eq!(args.last().unwrap(), log.as_os_str());
+        // These must be actual adjacent quote characters, not bare '=' or
+        // backslash-escaped CRT quotes that reach MSI as a different value.
+        assert_eq!(args.matches(r#"WINMNG_PASSWORD="" "#).count(), 1);
+        assert!(!args.contains("WINMNG_PASSWORD= WINMNG_RELAY_MODE"));
+        assert!(!args.contains(r#"WINMNG_PASSWORD=\"\""#));
     }
 
     #[test]
-    fn fresh_root_is_one_argument_and_no_password_or_relay_is_rewritten() {
+    fn fresh_root_quotes_only_msi_property_value_without_crt_escaping() {
         let args = msi_arguments(
-            Path::new("new.msi"),
-            Path::new("log.txt"),
+            Path::new(MSI_EXE),
+            Path::new(PACKAGE),
+            Path::new(MSI_LOG),
             Some(Path::new("C:/dữ liệu & %PATH%/")),
+        )
+        .unwrap();
+        assert!(args.ends_with(r#" DATADIR="C:/dữ liệu & %PATH%/""#));
+        assert!(!args.contains(r#""DATADIR="#));
+        assert!(!args.contains(r#"DATADIR=\""#));
+        for setter in ["--setpass", "--add-relay", "--reset-id"] {
+            assert!(!args.contains(setter));
+        }
+    }
+
+    #[test]
+    fn raw_msi_paths_preserve_unicode_legal_metacharacters_and_property_like_text() {
+        for path in [
+            r"C:\Tiếng Việt 日本語 😀 é\new package.msi",
+            r"C:\ spaces & ^ %PATH% !delayed! (parens)\$(); 'single' `backtick` +,;=@[]{}",
+            r"C:\data WINMNG_PASSWORD=other ADDTOPATH=1\fixture",
+            "C:/forward/slashes/Unicode\u{a0}space",
+            r"C:\",
+        ] {
+            let args = msi_arguments(
+                Path::new(MSI_EXE),
+                Path::new(path),
+                Path::new(path),
+                Some(Path::new(path)),
+            )
+            .unwrap();
+            assert!(args.starts_with(&format!(r#"/i "{path}" /qn "#)));
+            assert!(args.ends_with(&format!(r#" /L*v "{path}" DATADIR="{path}""#)));
+        }
+    }
+
+    #[test]
+    fn raw_msi_paths_do_not_double_backslashes_before_closing_quotes() {
+        for count in 0..=8 {
+            let path = format!(r"C:\dữ liệu with spaces{}", "\\".repeat(count));
+            let args = msi_arguments(
+                Path::new(MSI_EXE),
+                Path::new(&path),
+                Path::new(&path),
+                Some(Path::new(&path)),
+            )
+            .unwrap();
+            assert!(args.starts_with(&format!(r#"/i "{path}" /qn "#)));
+            assert!(args.ends_with(&format!(r#" /L*v "{path}" DATADIR="{path}""#)));
+            if count > 0 {
+                assert_ne!(quote(&path), format!(r#""{path}""#));
+            }
+        }
+    }
+
+    #[test]
+    fn raw_msi_builder_rejects_empty_relative_ambiguous_and_injected_paths_in_every_slot() {
+        for bad in [
+            "",
+            " ",
+            "package.msi",
+            r"C:drive-relative",
+            r"\root-relative",
+            "/unix/path",
+            r"\\server\share\data",
+            r"\\?\C:\data",
+            r"\\.\NUL",
+            "é:/not-an-ascii-drive",
+            r#"C:\data" WINMNG_PASSWORD="changed"#,
+            "C:\\data\0ignored",
+            "C:\\data\tmore",
+            "C:\\data\r\nStatus: forged",
+            "C:\\data\u{7f}more",
+            "C:\\data\u{85}more",
+            r"C:\new<name>",
+            r"C:\new|name",
+            r"C:\new?name",
+            r"C:\new*name",
+            r"C:\new:stream",
+            r"C:\trailing dot.\data",
+            r"C:\trailing space \data",
+            r"C:\data\..\other",
+            r"C:\data\.",
+        ] {
+            for slot in 0..4 {
+                let mut paths = [MSI_EXE, PACKAGE, MSI_LOG, r"C:\data"];
+                paths[slot] = bad;
+                let error = msi_arguments(
+                    Path::new(paths[0]),
+                    Path::new(paths[1]),
+                    Path::new(paths[2]),
+                    Some(Path::new(paths[3])),
+                )
+                .expect_err(bad);
+                assert_eq!(
+                    error.kind(),
+                    io::ErrorKind::InvalidInput,
+                    "slot {slot}: {bad:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn raw_msi_builder_bounds_entire_command_with_argv0_quotes_space_and_nul() {
+        let build = |paths: &[String; 4]| {
+            msi_arguments(
+                Path::new(&paths[0]),
+                Path::new(&paths[1]),
+                Path::new(&paths[2]),
+                Some(Path::new(&paths[3])),
+            )
+        };
+        let base = [MSI_EXE, PACKAGE, MSI_LOG, r"C:\data"].map(str::to_owned);
+        let available = MAX_MSI_COMMAND_LINE
+            - (base[0].encode_utf16().count() + build(&base).unwrap().encode_utf16().count() + 4);
+        for slot in 0..4 {
+            let mut paths = base.clone();
+            paths[slot].push_str(&"x".repeat(available));
+            let args = build(&paths).unwrap();
+            assert_eq!(
+                paths[0].encode_utf16().count() + args.encode_utf16().count() + 4,
+                MAX_MSI_COMMAND_LINE,
+                "slot {slot}"
+            );
+            paths[slot].push('x');
+            assert_eq!(
+                build(&paths).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        let mut paths = base;
+        paths[3].push_str(&"x".repeat(available - 2));
+        paths[3].push('😀'); // Two UTF-16 units, not one character/four UTF-8 bytes.
+        assert!(build(&paths).is_ok());
+        paths[3].push('😀');
+        assert_eq!(
+            build(&paths).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
         );
-        assert_eq!(args.last().unwrap(), "DATADIR=C:/dữ liệu & %PATH%/");
+    }
+
+    #[test]
+    fn raw_msi_builder_bounds_upgrade_without_a_fresh_root_too() {
+        let baseline = msi_arguments(
+            Path::new(MSI_EXE),
+            Path::new(PACKAGE),
+            Path::new(MSI_LOG),
+            None,
+        )
+        .unwrap();
+        let available = MAX_MSI_COMMAND_LINE
+            - (MSI_EXE.encode_utf16().count() + baseline.encode_utf16().count() + 4);
+        let mut log = format!("{MSI_LOG}{}", "x".repeat(available));
         assert!(
-            !args
-                .iter()
-                .any(|arg| arg == "--setpass" || arg == "--add-relay" || arg == "--reset-id")
+            msi_arguments(
+                Path::new(MSI_EXE),
+                Path::new(PACKAGE),
+                Path::new(&log),
+                None
+            )
+            .is_ok()
+        );
+        log.push('x');
+        assert_eq!(
+            msi_arguments(
+                Path::new(MSI_EXE),
+                Path::new(PACKAGE),
+                Path::new(&log),
+                None
+            )
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::InvalidInput
         );
     }
 

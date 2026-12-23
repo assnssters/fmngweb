@@ -211,6 +211,8 @@ or service, run:
 
 ```powershell
 .\installer\windows_background_smoke.ps1 -Binary C:\Downloads\winmng.exe -Msi C:\Downloads\winmng-new.msi
+# Exercise a clean background installation with Unicode/spaced --root and MSI defaults:
+.\installer\windows_background_smoke.ps1 -Binary C:\Downloads\winmng.exe -Msi C:\Downloads\winmng-new.msi -FreshInstall
 # Exercise a real older MSI baseline, for example v2.0.1, with the NEW command:
 .\installer\windows_background_smoke.ps1 -Binary C:\Downloads\winmng.exe -Msi C:\Downloads\winmng-new.msi -PreviousMsi C:\Downloads\winmng-2.0.1.msi
 # Instead of CMD, perform that same baseline -> new update through its web Shell:
@@ -222,6 +224,13 @@ ID, relay-state and module fixtures. Use an older `-PreviousMsi` for a real
 major upgrade; omitting it tests reapplying the same package. The default CMD
 path requires a live SYSTEM/SCM worker after CMD exits; this is **not** a
 ConPTY-close test.
+
+`-FreshInstall` skips the baseline install and cannot be combined with
+`-PreviousMsi` or `-FromShell`. It tests the explicit Unicode/spaced data root,
+the default service and PATH opt-in, fixture password/data preservation, and
+owned uninstall without restoring unrelated PATH entries. It refuses existing
+default install/data directories. CI runs this first, then both real v2.0.1
+upgrade modes, before the other MSI smokes.
 
 `-FromShell` requires Node.js and `tests/windows_msi_shell_smoke.cjs`. It
 selects the Shell helper **instead of** CMD for the baseline-to-new update,

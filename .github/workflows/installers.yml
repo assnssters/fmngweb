@@ -324,6 +324,9 @@ jobs:
             # rejects even empty WinMNG registry containers, which those smokes
             # can leave behind. Each script cleans only its owned installation
             # on success; a failure aborts here and retains staging/data for logs.
+            Write-Output '== Windows MSI: fresh background CMD install with Unicode DATADIR and MSI defaults'
+            & ./installer/windows_background_smoke.ps1 -Binary 'target/${{ matrix.target }}/release/winmng.exe' -Msi $installer -FreshInstall
+            if ($LASTEXITCODE -ne 0) { throw 'Fresh background MSI install smoke failed' }
             Write-Output '== Windows MSI: v2.0.1 -> current background CMD handoff'
             & ./installer/windows_background_smoke.ps1 -Binary 'target/${{ matrix.target }}/release/winmng.exe' -Msi $installer -PreviousMsi $env:WINMNG_PREVIOUS_MSI
             if ($LASTEXITCODE -ne 0) { throw 'Background CMD v2.0.1 upgrade smoke failed' }
@@ -383,7 +386,7 @@ jobs:
           Get-ChildItem -Path ([IO.Path]::GetTempPath()) -Filter 'winmng-msi-*' -Directory -ErrorAction SilentlyContinue |
             ForEach-Object { Copy-SmokeDiagnostics $_ @('*.log') }
           Get-ChildItem -Path ([IO.Path]::GetTempPath()) -Filter 'winmng-background-msi-*' -Directory -ErrorAction SilentlyContinue |
-            ForEach-Object { Copy-SmokeDiagnostics $_ @('baseline-install.log', 'owned-uninstall.log', 'choices-before.json', 'completed-status.json', 'cmd.stdout.txt', 'cmd.stderr.txt', 'shell.stdout.json', 'shell.stderr.txt') }
+            ForEach-Object { Copy-SmokeDiagnostics $_ @('baseline-install.log', 'owned-uninstall.log', 'choices-before.json', 'choices-after.json', 'completed-status.json', 'cmd.stdout.txt', 'cmd.stderr.txt', 'shell.stdout.json', 'shell.stderr.txt') }
           $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
           Get-ChildItem -LiteralPath $programData -Filter 'WinMNG-update-*' -Directory -ErrorAction SilentlyContinue |
             ForEach-Object { Copy-SmokeDiagnostics $_ @('msi.log', 'status.json') }
