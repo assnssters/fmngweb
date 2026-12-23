@@ -1,5 +1,61 @@
 # Nhật ký cập nhật
 
+## Đã công bố v2.0.13 — 2026-12-23
+
+- [WinMNG v2.0.13](https://github.com/assnssters/fmngweb/releases/tag/v2.0.13)
+  là bản Latest, tag trỏ tới `942e70e0b7b92a00c427335d5059f01606149c08`.
+  CLI cập nhật MSI chạy nền và tự khởi động lại WinMNG; Remote mobile hỗ trợ
+  zoom 600%, cuộn hai ngón và kéo hai-chạm không click trước. Chạm đơn vẫn
+  chờ 420 ms để phân biệt với kéo.
+- [CI binary trên main](https://github.com/assnssters/fmngweb/actions/runs/51365352363)
+  và [trên tag](https://github.com/assnssters/fmngweb/actions/runs/51369084066)
+  đều đạt 6 job. Bốn binary phân phối lấy từ lượt trên main đúng SHA của tag.
+  Đã kiểm H.264 Rust trên bốn target, terminal Unicode/resize trên Windows
+  x64 và ARM64, agent chạy khác session từ LocalSystem trên Windows x64.
+- [CI bộ cài trước công bố](https://github.com/assnssters/fmngweb/actions/runs/51365414676)
+  đạt cả bốn nền tảng. Mỗi máy Windows chạy 30 test helper native, cài mới với
+  root Unicode có khoảng trắng, rồi nâng cấp từ MSI v2.0.1 thật đã đối chiếu
+  SHA-256. CMD thoát sau 0,31 giây (x64) và 0,25 giây (ARM64) khi worker SYSTEM
+  còn ở `queued`. Ở lượt riêng qua WinMNG Shell, DELETE ConPTY trả HTTP 200
+  trong khi cập nhật chưa xong. Cả hai cách đạt `completed`, khởi động lại
+  service và đăng nhập thành công, giữ nguyên lựa chọn MSI, cấu hình, hash,
+  ID, relay, module và dữ liệu thử từng byte. UI, repair, upgrade và uninstall
+  cũng đạt. Chưa kiểm toàn bộ đường tự restart console-only trên Windows thật.
+- Đã đối chiếu bảng MSI `Upgrade`, `ServiceInstall`, `Registry` và điều kiện
+  cài trên gói x64/ARM64 v2.0.1 và v2.0.13. `WinMNG` chạy với `StartType=2`
+  (tự khởi động cùng Windows), LocalSystem. CI kiểm lại `StartMode=Auto` và
+  `Running` sau cài/nâng cấp; chưa thử tắt và bật lại máy vật lý. README và
+  ghi chú phát hành bổ sung cách cài đè và kiểm tra bằng `sc.exe qc WinMNG`.
+- Bản nháp và bản công khai ban đầu đã được tải lại, xác minh đủ 8 tệp so với
+  SHA-256 GitHub, ZIP artifact CI, kiến trúc, liên kết tĩnh, phiên bản và nội
+  dung bộ cài. MSI chỉ chứa hai bản `winmng.exe` giống nhau cho console/service.
+  Linux ARM64 chạy `--version` trên máy x64 qua QEMU; CI cài/gỡ trên ARM64 thật.
+- Hai lượt tự động [theo tag](https://github.com/assnssters/fmngweb/actions/runs/51369084047)
+  và [sau công bố](https://github.com/assnssters/fmngweb/actions/runs/51369086172)
+  đều đạt đủ 5 job, gồm hai lần kiểm chứng lại nâng cấp qua CMD và Shell trên
+  mỗi kiến trúc Windows. Đã tải lại sau từng lượt. Bốn bộ cài cuối khớp từng
+  byte với artifact CI `51369086172`, 8 tệp tải công khai khớp SHA-256 GitHub.
+  Hai MSI được build lại; 6 tệp còn lại giữ nguyên digest. Binary rời so với
+  bản trong bộ cài chỉ khác ngày build libjpeg-turbo và trên Windows có thêm
+  thời gian liên kết cùng GUID debug. Linux x64 đạt check/install/version/
+  standalone/uninstall trong home và prefix tạm có Unicode, giữ dữ liệu sau gỡ.
+  Đã đối chiếu các tag cũ và 12 release trước cùng tài sản: không thay đổi.
+- Cục bộ: **328 Rust, 427 Node đạt, 2 bỏ qua**, formatting, Clippy nghiêm ngặt
+  và debug build đạt. Máy chủ debug `2.0.13` tiếp tục chạy đúng binary với root
+  tạm, HTTP `/login` 200, API chưa đăng nhập 401, `config.json` giữ nguyên.
+  Binary musl x64 từ CI đạt standalone, Chromium desktop/mobile/IME và Remote,
+  cuộn/kéo trên X11 trực tiếp và qua relay, kiểm nhấn–di chuyển–nhả và không
+  click thừa sau 500 ms. Chromium tự kết nối lại sau khi chủ động ngắt và nhận
+  hình mới: JPEG trực tiếp khoảng 2,01 giây, H.264 Rust qua relay khoảng 2,01 giây.
+- Giới hạn: chưa kiểm điện thoại Android/iOS vật lý hoặc kéo trên desktop Windows.
+  Stress chặn đọc video hơn 6 giây vẫn lỗi ở yêu cầu giữ nguyên socket. `ss` ghi
+  `FIN-WAIT-1` với 2.609.081 byte còn đợi gửi, phù hợp thời hạn gửi 5 giây đã
+  có từ `f2b3e66`. Input độc lập vẫn tới X11. Giữ nguyên timeout và assertion.
+  Relay vẫn dùng chung origin, xem `SECURITY.md`.
+- [Workflow Native Rust client](https://github.com/assnssters/fmngweb/actions/runs/51369084043)
+  riêng thất bại trên tag vì `client/Cargo.toml` và `client/Cargo.lock` đã bị
+  bỏ ở `04c6af2`. Không có APK hay ứng dụng native riêng trong 8 tệp phát hành.
+
 ## Chuẩn bị phát hành v2.0.13 — 2026-12-23
 
 - Theo yêu cầu phát hành mới, tăng package/lockfile lên `2.0.13`; sẽ push mã,

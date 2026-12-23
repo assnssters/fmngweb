@@ -1,5 +1,20 @@
 # WinMNG — công việc và kiểm chứng còn lại
 
+## Cập nhật nền và Remote mobile v2.0.13 — đã phát hành 2026-12-23
+
+- [x] MSI silent trên Windows x64/ARM64: cài mới và nâng cấp service từ v2.0.1
+  sau khi CMD thoát hoặc đóng ConPTY, tự restart, giữ lựa chọn và dữ liệu.
+- [x] Kéo hai-chạm không click trước, cuộn hai ngón và zoom 600%. Kiểm tra
+  Chromium và sự kiện X11 trực tiếp/qua relay, cả hủy thao tác và click trễ.
+- [x] Phát hành tag `v2.0.13` tại `942e70e` với 8 tệp binary/bộ cài, giữ bản cũ.
+- [x] Xác minh 8 tệp tải công khai sau khi CI `51369086172` hoàn tất, đối chiếu
+  MSI tự khởi động cùng Windows, thử cài/gỡ Linux x64 và kiểm dữ liệu sau gỡ.
+- [ ] Kiểm tra đầu cuối tự restart bản chỉ chạy console trên Windows; thử kéo
+  bằng điện thoại Android/iOS vật lý và trên desktop Windows.
+- [ ] Kiểm tra khôi phục khi nghẽn video quá timeout 5 giây: stress hiện đòi
+  giữ cùng socket hơn 6 giây, trong khi phía gửi đã bắt đầu đóng kết nối.
+- [ ] Workflow `native-client.yml` riêng thiếu workspace `client/` từ `04c6af2`.
+
 ## Gia cố bảo mật v2.0.12 — đã phát hành 2026-12-23
 
 - [x] Sai mật khẩu 5 lần khóa 120 giây, không gia hạn do request bị chặn,

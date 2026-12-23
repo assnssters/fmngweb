@@ -65,8 +65,13 @@ và khả năng chạy trước khi cài. Không cần libc riêng trên máy đ
 ở `<prefix>/bin/winmng`. Dữ liệu `~/.winmng` được giữ khi cập nhật/gỡ.
 
 Windows dùng `.msi`, yêu cầu admin, cho chọn thư mục cài; **Add to PATH** và
-**Install service** bật sẵn. Service `WinMNG` tự chạy bằng LocalSystem với
-dữ liệu tại `%ProgramData%\WinMNG`; chạy console vẫn dùng `%USERPROFILE%\.winmng`.
+**Run automatically as a Windows service** bật sẵn khi cài mới. Khi bật tùy
+chọn này, Windows tự chạy service `WinMNG` bằng LocalSystem khi khởi động máy,
+kể cả trước khi đăng nhập. Mở CMD và chạy `sc.exe qc WinMNG`: dòng
+`START_TYPE : 2 AUTO_START` xác nhận chế độ tự khởi động. Chạy `.exe` trực
+tiếp hoặc thêm `-b` không tự đăng ký chạy cùng Windows.
+
+Service mặc định dùng `%ProgramData%\WinMNG`; console dùng `%USERPROFILE%\.winmng`.
 Đổi mật khẩu service trong Command Prompt admin rồi khởi động lại:
 
 ```bat
@@ -77,6 +82,18 @@ sc.exe start WinMNG
 
 Mở terminal mới sau khi đổi PATH. Chi tiết build/gỡ và tùy chọn nằm trong
 [Linux installer](installer/linux/README.md) và [Windows MSI](installer/windows/README.md).
+
+### Cài đè bản Windows cũ
+
+- **Đã cài bằng MSI:** không cần gỡ trước. Sao lưu thư mục dữ liệu, tải `.msi`
+  mới cùng kiến trúc với bản đã cài, mở file và giữ nguyên thư mục, lựa chọn
+  service/PATH và relay. Để trống **Password** và **Confirm Password** để giữ
+  mật khẩu hiện tại, rồi bấm **Install**. Nếu chỉ chạy console, dừng console
+  cũ trước khi cài. Service do MSI quản lý sẽ tự khởi động lại.
+- **Chỉ tải `.exe` chạy trực tiếp:** dừng WinMNG, thay file cũ bằng `.exe` mới
+  cùng kiến trúc, giữ tên và đường dẫn cũ. Chạy lại với cùng tài khoản và
+  `--root` nếu trước đây đã dùng. Dữ liệu mặc định của console và service ở
+  hai nơi khác nhau.
 
 ### Cập nhật MSI im lặng từ CMD/Shell Windows
 
@@ -96,8 +113,9 @@ mất vài giây rồi trả về khi service worker LocalSystem riêng đã s�
 bất đồng bộ với `/qn /norestart`, tiếp tục dù Shell bị ngắt khi cập nhật service.
 Lệnh in `Status: <đường dẫn status.json>` và `MSI log: <đường dẫn log>`.
 **Chỉ `state=completed` mới xác nhận cài đặt và khởi động lại thành công**;
-`failed` có lỗi trong status/log. Không tự reboot; mã MSI 3010/1641 được ghi
-thành công kèm `reboot_required=true`.
+`failed` có lỗi trong status/log. Có thể đóng terminal sau khi lệnh trả về;
+đợi `completed` trước khi tắt máy hoặc khởi động lại Windows. Không tự reboot;
+mã MSI 3010/1641 được ghi thành công kèm `reboot_required=true`.
 
 Giữ thư mục cài/dữ liệu, lựa chọn PATH/service của MSI từ v2.0.1 và toàn bộ
 hash, ID, cấu hình/module/relay. Service dùng root đã đăng ký; `--root PATH`
@@ -106,10 +124,12 @@ khác root đó bị từ chối, không chuyển dữ liệu âm thầm. Root c
 dừng console thủ công trước khi dùng binary mới; exe v2.0.1 không hiểu cờ mới.
 Xem [mặc định, tương thích và theo dõi trạng thái](installer/windows/README.md#silent-background-msi-update).
 
-Trên Windows x64 và ARM64, [Build installers](.github/workflows/installers.yml)
-kiểm tra cài mới và nâng cấp từ gói v2.0.1 đã phát hành. Lượt qua CMD kiểm tra
-worker còn chạy sau khi CMD thoát. Lượt `-FromShell` đóng phiên ConPTY khi cập
-nhật đang chạy, rồi kiểm tra trạng thái hoàn tất, đăng nhập và dữ liệu lưu lại.
+[CI v2.0.13](https://github.com/assnssters/fmngweb/actions/runs/51365414676)
+đã kiểm tra cài mới và nâng cấp **service từ MSI v2.0.1** trên Windows x64 và
+ARM64. CMD thoát khi worker vẫn chạy. Ở lượt qua Shell, phiên ConPTY đã được
+đóng trong lúc cập nhật. Cả hai lượt đều đạt `completed`, đăng nhập lại được,
+giữ nguyên lựa chọn MSI và dữ liệu thử. Chưa kiểm tra toàn bộ quá trình tự khởi
+động lại của bản chỉ chạy console trên Windows.
 
 ## Dữ liệu và cấu hình
 
@@ -383,14 +403,10 @@ về định dạng repository và module QEMU cài riêng.
 
 ## Client native
 
-Client Rust native dùng wgpu/egui, không dùng HTML/WebView, cho Android arm64,
-Windows x64 và Linux x64. Client nhận IP hoặc URL, tự dò HTTPS/HTTP, đăng nhập
-qua API hiện có và hỗ trợ Task Manager, File Manager, Console, Remote Desktop,
-Module Store và Settings. `--render auto|cpu|gpu` chọn adapter vẽ; Remote có
-thêm lựa chọn decoder CPU/GPU và tự báo backend thực tế đã dùng. Build, cài
-dependency và giới hạn nền tảng nằm trong [client/README.md](client/README.md).
-Workflow `native-client.yml` tạo binary Linux/Windows và APK Android debug đã
-ký; đây là artifact riêng, không thay đổi binary server.
+Giao diện web dùng trên điện thoại và máy tính được nhúng sẵn trong WinMNG.
+Mở địa chỉ manager bằng trình duyệt để dùng Remote. Bản v2.0.13 không kèm
+ứng dụng native riêng hay APK Android. Mã nguồn `client/` của ứng dụng đó
+đã được bỏ từ trước nên workflow `native-client.yml` không build được.
 
 ## Build từ source
 
