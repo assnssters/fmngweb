@@ -55,8 +55,8 @@ Chọn bộ cài x64/ARM64 trong cùng bản phát hành với binary. Linux dù
 chứa sẵn binary musl tĩnh, ví dụ:
 
 ```sh
-sh winmng-2.0.13-linux-x64.sh --check
-sh winmng-2.0.13-linux-x64.sh --yes --prefix "$HOME/.local"
+sh winmng-2.0.14-linux-x64.sh --check
+sh winmng-2.0.14-linux-x64.sh --yes --prefix "$HOME/.local"
 ```
 
 Tải trọn file trước khi chạy; installer kiểm tra Linux/kiến trúc, checksum
@@ -102,7 +102,7 @@ trong Command Prompt admin hoặc WinMNG Shell có quyền admin/LocalSystem. V�
 với bản x64, sau khi lưu cả hai file vào `C:\Downloads`:
 
 ```bat
-C:\Downloads\winmng-2.0.13-windows-x64-crt-static.exe --install-msi "C:\Downloads\winmng-2.0.13-windows-x64.msi"
+C:\Downloads\winmng-2.0.14-windows-x64-crt-static.exe --install-msi "C:\Downloads\winmng-2.0.14-windows-x64.msi"
 ```
 
 Lệnh không mở giao diện cài đặt và không tự gọi UAC. Thêm
