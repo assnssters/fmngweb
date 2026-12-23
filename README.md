@@ -77,6 +77,35 @@ sc.exe start WinMNG
 Mở terminal mới sau khi đổi PATH. Chi tiết build/gỡ và tùy chọn nằm trong
 [Linux installer](installer/linux/README.md) và [Windows MSI](installer/windows/README.md).
 
+### Cập nhật MSI im lặng từ CMD/Shell Windows
+
+Dùng **binary mới** trong Command Prompt admin hoặc Shell đã elevated/service
+của WinMNG; lệnh không mở UI và không tự gọi UAC:
+
+```bat
+C:\Downloads\winmng.exe --install-msi "C:\Downloads\winmng-new.msi"
+```
+
+Thêm `--msi-log "C:\Logs\winmng-msi-copy.log"` để lấy **bản sao log sau khi
+xong**: phải là file mới trong thư mục đã có, ngoài thư mục cài/dữ liệu; không
+ghi đè file cũ. Log MSI gốc luôn ở thư mục staging riêng. Lệnh staging thường
+mất vài giây rồi trả về khi service worker LocalSystem riêng đã sẵn sàng; MSI chạy
+bất đồng bộ với `/qn /norestart`, tiếp tục dù Shell bị ngắt khi cập nhật service.
+Lệnh in `Status: <đường dẫn status.json>` và `MSI log: <đường dẫn log>`.
+**Chỉ `state=completed` mới xác nhận cài đặt và khởi động lại thành công**;
+`failed` có lỗi trong status/log. Không tự reboot; mã MSI 3010/1641 được ghi
+thành công kèm `reboot_required=true`.
+
+Giữ thư mục cài/dữ liệu, lựa chọn PATH/service của MSI từ v2.0.1 và toàn bộ
+hash, ID, cấu hình/module/relay. Service dùng root đã đăng ký; `--root PATH`
+khác root đó bị từ chối, không chuyển dữ liệu âm thầm. Root console và
+`DATADIR` của MSI là hai lựa chọn riêng. Với console cũ chưa hỗ trợ bàn giao,
+dừng console thủ công trước khi dùng binary mới; exe v2.0.1 không hiểu cờ mới.
+Xem [mặc định, tương thích và theo dõi trạng thái](installer/windows/README.md#silent-background-msi-update).
+
+Smoke Windows cô lập có tùy chọn `-FromShell` để kiểm đóng PTY khi update còn
+chạy thay cho CMD; các nhánh smoke mới **chưa được chạy native Windows tại đây**.
+
 ## Dữ liệu và cấu hình
 
 Dữ liệu mặc định ở `~/.winmng` (Windows: `%USERPROFILE%\.winmng`).
@@ -223,8 +252,13 @@ Trong **Remote**, tắt **View only / Chỉ xem** ở bánh răng để điều 
 chuột và gửi clipboard bị chặn; thu phóng vẫn hoạt động. Tuỳ chọn lưu qua
 `remote_desktop.allow_input` hiện có (ngược với View only). Máy chủ cho phép
 tối đa 4 luồng chụp đồng thời, tính cả chụp ảnh màn hình. Điện thoại dùng thao tác
-bàn rê chuột, chạm để click, hai ngón để cuộn/zoom; PC hỗ trợ kéo thả, wheel
-và Ctrl+wheel để zoom. Keyboard mở/ẩn bàn phím; thanh bên có phím tắt và Fit.
+bàn rê chuột: chạm để click, chạm hai ngón để nhấp phải, vuốt hai ngón lên/xuống
+để cuộn, chụm/tách để zoom tối đa **600%**. Để kéo tab/cửa sổ, đưa con trỏ đến
+vị trí cần kéo, chạm hai lần rồi giữ lần thứ hai và rê ngón tay; nhấc tay để thả.
+Thao tác kéo không gửi click trước đó; chạm đơn chờ tối đa 420 ms để phân biệt
+với kéo, còn hai chạm nhanh vẫn nhấp đúp.
+PC hỗ trợ kéo thả, wheel và Ctrl+wheel để zoom. Keyboard mở/ẩn bàn phím;
+thanh bên có phím tắt và Fit.
 
 Chọn **Tiết kiệm**, **Cân bằng** hoặc **Mượt** để đặt nhanh tốc độ, tỷ lệ
 và chất lượng. Có thể điều chỉnh từ 1 đến 120 FPS. Bật **Show FPS / Hiện FPS**

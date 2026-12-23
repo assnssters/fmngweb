@@ -1,4 +1,4 @@
-// Native release + real Chromium gestures; all data and input stay isolated.
+// Fresh standalone binary + real Chromium gestures; host input stays isolated.
 // CHROMIUM=google-chrome node tests/remote_browser_smoke.cjs ./winmng
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -193,13 +193,33 @@ async function main() {
         await settle();
         const moved = await evaluate('__remoteActions.filter(item=>item.action==="mousemove").at(-1)');
         assert.ok(moved && moved.x_percent > 0.5 && moved.y_percent > 0.5, 'one-finger drag moves relative cursor');
+        await evaluate('__remoteActions.length=0;true');
         await touches('touchStart', [[1, x - 40, y + 30]]);
         await touches('touchEnd', []);
         await settle();
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'single tap defers its click while a second contact can still turn it into a drag');
+        await until(() => evaluate('__remoteActions.length > 0'), 'single tap commits after its 420 ms window');
         let actions = await evaluate('__remoteActions');
-        let click = actions.filter(item => item.action === 'click').at(-1);
+        assert.deepEqual(actions.map(item => item.action), ['click'], 'an independent single tap still clicks exactly once');
+        const click = actions[0];
         assert.equal(click?.button, 'left');
         assert.ok(Math.abs(click.x_percent - moved.x_percent) < 0.001, 'tap clicks retained cursor');
+        assert.ok(Math.abs(click.y_percent - moved.y_percent) < 0.001, 'tap preserves retained cursor height');
+        await pause(500); await settle();
+        assert.deepEqual(await evaluate('__remoteActions'), actions, 'single tap has no trailing duplicate click');
+        // A quick second lift commits both clicks together, not a drag or a
+        // new tentative tap whose timer could fire during the next gesture.
+        await evaluate('desktopTouch.cancel();__remoteActions.length=0;true');
+        await touches('touchStart', [[1, x, y]]); await touches('touchEnd', []);
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'first quick tap sends no precursor click');
+        await touches('touchStart', [[1, x, y]]);
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'second quick contact suspends the tentative click');
+        await touches('touchEnd', []); await settle();
+        actions = await evaluate('__remoteActions');
+        assert.deepEqual(actions.map(item => [item.action, item.button]), [['click', 'left'], ['click', 'left']], 'quick double-tap commits both clicks on the second lift, without waiting for another timer');
+        assert.ok(actions.every(item => Math.abs(item.x_percent - moved.x_percent) < .001 && Math.abs(item.y_percent - moved.y_percent) < .001), 'double-tap keeps the retained cursor');
+        await pause(500); await settle();
+        assert.deepEqual(await evaluate('__remoteActions'), actions, 'quick double-tap leaves no trailing click timer');
         await evaluate('__remoteActions.length=0;true');
         await touches('touchStart', [[1, x - 40, y], [2, x + 40, y]]);
         await touches('touchEnd', []);
@@ -208,6 +228,17 @@ async function main() {
         assert.deepEqual(actions.filter(item => item.action === 'click').map(item => item.button), ['right']);
         await tap('#view-controls-btn');
         assert.equal(await evaluate('document.getElementById("view-controls-btn").getAttribute("aria-expanded")'), 'true');
+        assert.equal(await evaluate('document.getElementById("zoom-slider").max'), '600', 'mobile zoom range extends to 600%');
+        await evaluate('document.getElementById("zoom-slider").value="600";document.getElementById("zoom-slider").dispatchEvent(new Event("input",{bubbles:true}));true');
+        await settle();
+        assert.equal(await evaluate('zoomLevel'), 6, 'slider reaches the new maximum');
+        assert.equal(await evaluate('document.getElementById("zoom-in-btn").disabled'), true);
+        await tap('#zoom-out-btn');
+        assert.equal(await evaluate('zoomLevel'), 5.75, 'zoom-out remains usable at the maximum');
+        await tap('#zoom-in-btn');
+        assert.equal(await evaluate('zoomLevel'), 6, 'zoom-in reaches the same maximum');
+        await evaluate('setZoom(20);true');
+        assert.equal(await evaluate('zoomLevel'), 6, 'all zoom paths share the bounded limit');
         await evaluate('document.getElementById("zoom-slider").value="173";document.getElementById("zoom-slider").dispatchEvent(new Event("input",{bubbles:true}));true');
         await settle();
         assert.ok(Math.abs(await evaluate('zoomLevel') - 1.73) < 0.001, 'range supports one percent zoom steps');
@@ -225,6 +256,126 @@ async function main() {
         actions = await evaluate('__remoteActions');
         assert.ok(actions.some(item => item.action === 'scroll'), 'two fingers scroll while zoomed');
         assert.equal(actions.filter(item => item.action === 'click').length, 0);
+        // Real devices report asynchronous contact updates. A diagonal pair
+        // must not lock into pinch when only the first finger moves initially.
+        for (const direction of [-1, 1]) {
+            await evaluate('desktopTouch.cancel();__remoteActions.length=0;true');
+            const before = await evaluate('zoomLevel');
+            await touches('touchStart', [[1, x - 40, y - 40], [2, x + 40, y + 40]]);
+            await touches('touchMove', [[1, x - 40, y - 40 + 20 * direction], [2, x + 40, y + 40]]);
+            await touches('touchMove', [[2, x + 40, y + 40 + 12 * direction], [1, x - 40, y - 40 + 20 * direction]]);
+            await touches('touchEnd', []);
+            await settle();
+            actions = await evaluate('__remoteActions');
+            assert.ok(actions.some(item => item.action === 'scroll' && item.delta * direction > 0), 'uneven short two-finger swipe scrolls in its direction');
+            assert.equal(actions.filter(item => item.action === 'click').length, 0);
+            assert.equal(await evaluate('zoomLevel'), before, 'uneven fingers never change local zoom');
+            assert.equal(actions[0]?.action, 'mousemove', 'scroll starts by locating the retained cursor on the remote host');
+            assert.equal(actions.filter(item => item.action === 'mousemove').length, 1, 'scroll movement does not defeat queue coalescing');
+        }
+        for (const dy of [-10, 10]) {
+            await evaluate('__remoteActions.length=0;true');
+            await touches('touchStart', [[1, x - 40, y], [2, x + 40, y]]);
+            await touches('touchMove', [[1, x - 40, y + dy], [2, x + 40, y + dy]]);
+            await touches('touchEnd', []); await settle();
+            actions = await evaluate('__remoteActions');
+            assert.ok(actions.some(item => item.action === 'scroll' && item.delta * dy > 0), '10px scroll is not discarded on lift');
+            assert.equal(actions.filter(item => item.action === 'click').length, 0);
+        }
+        for (const direction of [-1, 1]) {
+            await evaluate('desktopTouch.cancel();__remoteActions.length=0;true');
+            const before = await evaluate('zoomLevel');
+            await touches('touchStart', [[1, x, y - 50], [2, x, y + 50]]);
+            await touches('touchMove', [[1, x, y - 50 + direction * 28], [2, x, y + 50]]);
+            await touches('touchMove', [[1, x, y - 50 + direction * 28], [2, x, y + 50 + direction * 28]]);
+            await touches('touchEnd', []); await settle();
+            actions = await evaluate('__remoteActions');
+            assert.ok(actions.some(item => item.action === 'scroll' && item.delta * direction > 0), 'large leading sample remains a two-finger scroll');
+            assert.equal(await evaluate('zoomLevel'), before, 'leading finger does not flash pinch zoom');
+        }
+        await evaluate('desktopTouch.cancel();__remoteActions.length=0;true');
+        await touches('touchStart', [[1, x - 40, y]]); await touches('touchEnd', []);
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'precursor tap remains tentative before a two-finger join');
+        await touches('touchStart', [[1, x - 40, y]]);
+        await touches('touchStart', [[1, x - 40, y], [2, x + 40, y]]);
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'joining second finger suppresses the precursor left click and drag hold');
+        await touches('touchMove', [[1, x - 40, y + 6], [2, x + 40, y + 6]]);
+        await touches('touchEnd', []); await settle();
+        await pause(500); await settle();
+        assert.deepEqual((await evaluate('__remoteActions')).map(item => [item.action, item.button]), [['click', 'right']], 'two-finger jitter stays a right click with no delayed precursor left click');
+        // A genuine double-tap/hold must press at the original remote location,
+        // including a little jitter during the first tap and a slow second tap.
+        await evaluate('desktopTouch.cancel();desktopTouch.sync({x_percent:.4,y_percent:.4});__remoteActions.length=0;true');
+        await touches('touchStart', [[1, x, y]]);
+        for (let index = 0; index < 8; index++) await touches('touchMove', [[1, x + (index % 2 ? 0 : 2), y]]);
+        await touches('touchEnd', []); await settle();
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'jitter-safe first tap sends nothing before a second contact');
+        await pause(250);
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'first click is still tentative before the slow second tap starts');
+        await touches('touchStart', [[1, x + 28, y]]);
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'second contact does not flush the first click during the hold grace');
+        await until(() => evaluate('__remoteActions.some(item=>item.action==="mousedown")'), 'second contact presses while held, before movement');
+        await pause(200);
+        assert.deepEqual((await evaluate('__remoteActions')).map(item => item.action), ['mousedown'], 'holding past the original tap deadline never emits a precursor click');
+        await touches('touchMove', [[1, x + 32, y]]);
+        await until(() => evaluate('__remoteActions.some(item=>item.action==="mousemove")'), 'small drag movement is delivered while the finger is down');
+        await touches('touchMove', [[1, x + 48, y + 6]]);
+        await touches('touchEnd', []); await settle();
+        await pause(500); await settle();
+        actions = await evaluate('__remoteActions');
+        assert.deepEqual(actions.filter(item => item.action !== 'mousemove').map(item => item.action), ['mousedown', 'mouseup'], 'drag emits only press/moves/release, including 500 ms after lift');
+        assert.equal(actions[0]?.action, 'mousedown', 'drag presses before any relative move');
+        assert.ok(Math.abs(actions.find(item => item.action === 'mousedown').x_percent - .4) < .001, 'drag press is not displaced by first-tap jitter');
+        assert.ok(actions.at(-1).action === 'mouseup' && actions.at(-1).x_percent > .4, 'drag releases at its final relative position');
+        // Cancellation after a stationary second tap must also release, and a
+        // later independent contact must not inherit a held mouse button.
+        await evaluate('desktopTouch.cancel();__remoteActions.length=0;true');
+        await touches('touchStart', [[1, x, y]]); await touches('touchEnd', []);
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'first tap has not clicked before a cancelled hold');
+        await touches('touchStart', [[1, x, y]]);
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'cancel sample begins its second hold without a click');
+        await until(() => evaluate('__remoteActions.some(item=>item.action==="mousedown")'), 'held second tap presses before cancellation');
+        assert.deepEqual((await evaluate('__remoteActions')).map(item => item.action), ['mousedown'], 'stationary hold presses without a precursor click');
+        await touches('touchCancel', []); await settle();
+        await pause(500); await settle();
+        actions = await evaluate('__remoteActions');
+        assert.deepEqual(actions.map(item => item.action), ['mousedown', 'mouseup'], 'cancel releases exactly once with no click before, during or 500 ms later');
+        for (const [label, cancel] of [
+            ['cancel', 'desktopTouch.cancel()'],
+            ['blur', 'window.dispatchEvent(new Event("blur"))'],
+            ['sync', 'desktopTouch.sync({x_percent:.4,y_percent:.4})']
+        ]) {
+            await evaluate('desktopTouch.cancel();__remoteActions.length=0;true');
+            await touches('touchStart', [[1, x, y]]); await touches('touchEnd', []);
+            assert.deepEqual(await evaluate('__remoteActions'), [], `${label}: first tap is still tentative`);
+            await evaluate(cancel);
+            await pause(500); await settle();
+            assert.deepEqual(await evaluate('__remoteActions'), [], `${label} drops the tentative single tap instead of committing a delayed click`);
+        }
+        // A contact starting on a toolbar button is not part of the desktop
+        // gesture, even though TouchEvent.touches includes both contacts.
+        await evaluate('desktopTouch.cancel();__remoteActions.length=0;true');
+        const toolbarContact = await read('const r=document.getElementById("view-controls-btn").getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};');
+        await touches('touchStart', [[1, x, y]]);
+        await touches('touchStart', [[1, x, y], [2, toolbarContact.x, toolbarContact.y]]);
+        await touches('touchMove', [[1, x + 20, y + 15], [2, toolbarContact.x, toolbarContact.y]]);
+        await touches('touchCancel', []); await settle();
+        actions = await evaluate('__remoteActions');
+        assert.ok(actions.some(item => item.action === 'mousemove'), 'surface finger retains relative movement with a foreign toolbar contact');
+        assert.equal(actions.filter(item => ['scroll', 'click', 'mousedown'].includes(item.action)).length, 0, 'foreign contact cannot cause scroll, click, or drag');
+        // A stream/target change during the hold grace must not let its timer
+        // press into the next display. Remaining contacts stay suppressed.
+        await evaluate('desktopTouch.cancel();__remoteActions.length=0;true');
+        await touches('touchStart', [[1, x, y]]); await touches('touchEnd', []);
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'stream switch sample has no precursor click');
+        await touches('touchStart', [[1, x, y]]);
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'stream switch begins during the tentative second hold');
+        await evaluate('startWebSocketRDP(getCurrentCfg()).then(()=>{document.getElementById("loading-txt").style.display="none";})');
+        await pause(180);
+        await touches('touchMove', [[1, x + 25, y]]);
+        await touches('touchEnd', []); await settle();
+        await pause(500); await settle();
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'stream switch drops both tentative taps and old finger movement without any trailing click');
         const zoomBefore = await evaluate('zoomLevel');
         await evaluate('__remoteActions.length=0;true');
         await touches('touchStart', [[1, x - 30, y], [2, x + 30, y]]);
@@ -364,7 +515,7 @@ async function main() {
             window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));true`);
         await until(() => evaluate('!window.__beforeRestore && !leavingRemote && !initialDiscovery && remoteInputEnabled && rdpSwitchToken>0'), 'Remote restarts discovery and restores confirmed controls after cached navigation', 5000);
         assert.deepEqual(errors, [], errors.join('\n'));
-        console.log(`Remote Chromium smoke passed: transparent draggable edge sidebar, collapse, keybar overlay/bottom pointer visibility, relative cursor, tap clicks, zoomed scroll, smooth pinch/wheel, anchor, Fit, rotation and 24 input events at 80 ms RTT in ${Math.round(inputPipeline.elapsed)} ms (eight in flight); slow pointer converged in ${Math.round(slowPointer.elapsed)} ms with ${slowPointer.sent} transmitted positions.`);
+        console.log(`Remote Chromium smoke passed: sidebar/keybar, relative cursor, deferred single/quick double-tap, short/staggered two-finger scroll, click-free held drag/cancel and tentative-tap invalidation with 500 ms ghost checks, toolbar-contact isolation, 600% zoom, pinch/wheel/anchor/Fit/rotation and 24 input events at 80 ms RTT in ${Math.round(inputPipeline.elapsed)} ms (eight in flight); slow pointer converged in ${Math.round(slowPointer.elapsed)} ms with ${slowPointer.sent} transmitted positions. Host desktop input is stubbed.`);
     } finally {
         socket?.close();
         await stop(chrome);

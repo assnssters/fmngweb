@@ -116,6 +116,12 @@ window.WinMNGSettings?.registerTranslations({
         background: #000;
     }
 
+    #interaction-layer {
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+    }
+
     #hidden-input {
         position: fixed !important;
         left: 4px;
@@ -476,7 +482,7 @@ window.WinMNGSettings?.registerTranslations({
 <div id="monitor-wrapper">
     <div id="remote-view-controls" hidden>
         <label for="zoom-slider"><span data-i18n="Zoom">Zoom</span><output id="zoom-value" class="remote-zoom-value" for="zoom-slider">Fit</output></label>
-        <input id="zoom-slider" type="range" min="100" max="400" step="1" value="100" aria-label="Zoom" data-i18n-aria-label="Zoom">
+        <input id="zoom-slider" type="range" min="100" max="600" step="1" value="100" aria-label="Zoom" data-i18n-aria-label="Zoom">
         <div class="remote-zoom-buttons">
             <button type="button" id="zoom-out-btn" class="rdp-button" title="Zoom out" aria-label="Zoom out" data-i18n-title="Zoom out" data-i18n-aria-label="Zoom out">−</button>
             <button type="button" id="zoom-reset-btn" class="rdp-button" title="Fit screen" aria-label="Fit screen" data-i18n-title="Fit screen" data-i18n-aria-label="Fit screen">Fit</button>
@@ -733,6 +739,7 @@ window.WinMNGSettings?.registerTranslations({
             }
         }
     }, true);
+    const maxRemoteZoom = Number(document.getElementById('zoom-slider').max) / 100;
     let zoomLevel = 1;
     let fitScale = 1;
     let remoteKeybarHeight = 0;
@@ -768,7 +775,7 @@ window.WinMNGSettings?.registerTranslations({
         slider.value = String(zoomLevel * 100);
         slider.setAttribute('aria-valuetext', zoomLevel === 1 ? remoteText('Fit screen') : label);
         document.getElementById('zoom-out-btn').disabled = zoomLevel <= 1;
-        document.getElementById('zoom-in-btn').disabled = zoomLevel >= 4;
+        document.getElementById('zoom-in-btn').disabled = zoomLevel >= maxRemoteZoom;
         if (zoomLevel > 1) {
             // Use the actual desktop rectangle: fit mode may letterbox it in
             // either axis. Apply scroll immediately so successive pinch events
@@ -784,7 +791,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function setZoom(value, point) {
         if (!Number.isFinite(value)) return;
-        zoomLevel = Math.max(1, Math.min(4, value));
+        zoomLevel = Math.max(1, Math.min(maxRemoteZoom, value));
         fitRemoteViewport(point);
     }
 
@@ -1374,6 +1381,7 @@ window.WinMNGSettings?.registerTranslations({
         if (leavingRemote || initialDiscovery || document.getElementById('setting-view-only').disabled) return;
         const hasDisplay = document.getElementById('setting-monitor').options.length > 0;
         const switchToken = ++rdpSwitchToken;
+        cancelRemoteTouchGesture();
         cancelNativeMove();
         if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
         if (stopDesktopRenderer) { stopDesktopRenderer(); stopDesktopRenderer = null; }
@@ -1448,7 +1456,7 @@ window.WinMNGSettings?.registerTranslations({
                 if (message.type === 'capabilities') {
                     acknowledgeFrames = message.frame_ack === true;
                     if (remoteInputEnabled && message.input_ws_path === '/ws/rdp/input') {
-                        if (!stopDesktopControl) stopDesktopControl = createDesktopControlSocket(cfg, () => switchToken === rdpSwitchToken && rdpRunning);
+                        if (!stopDesktopControl) stopDesktopControl = createDesktopControlSocket(cfg, () => switchToken === rdpSwitchToken && rdpRunning, cancelRemoteTouchGesture);
                     } else if (remoteInputEnabled && message.input_ws === true && message.input_ack === true) configureDesktopInputSocket(connection, cfg);
                     return;
                 }
@@ -1487,6 +1495,7 @@ window.WinMNGSettings?.registerTranslations({
             fpsMeter.stop();
             clearDesktopInputSocket(connection);
             if (switchToken !== rdpSwitchToken) return;
+            cancelRemoteTouchGesture();
             if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
             if (stats && !streamError) {
                 stats.textContent = remoteText('Reconnecting…');
@@ -1500,7 +1509,7 @@ window.WinMNGSettings?.registerTranslations({
         };
     }
 
-    function createDesktopControlSocket(config, isCurrent) {
+    function createDesktopControlSocket(config, isCurrent, onDisconnect = () => {}) {
         let connection = null, retryTimer = null, readyTimer = null, stopped = false;
         function connect() {
             if (stopped || !isCurrent()) return;
@@ -1527,7 +1536,10 @@ window.WinMNGSettings?.registerTranslations({
             socket.onclose = () => {
                 clearTimeout(readyTimer); readyTimer = null;
                 clearDesktopInputSocket(socket);
-                if (!stopped && isCurrent()) retryTimer = setTimeout(connect, DESKTOP_RECONNECT_MS);
+                if (!stopped && isCurrent()) {
+                    onDisconnect();
+                    retryTimer = setTimeout(connect, DESKTOP_RECONNECT_MS);
+                }
             };
             socket.onerror = () => { try { socket.close(); } catch (_) {} };
         }
@@ -2161,22 +2173,30 @@ window.WinMNGSettings?.registerTranslations({
 
     function createDesktopTouchController(options) {
         const now = options.now || Date.now;
-        const point = touch => ({ x: touch.clientX, y: touch.clientY });
+        const schedule = options.setTimeout || globalThis.setTimeout;
+        const unschedule = options.clearTimeout || globalThis.clearTimeout;
+        const point = touch => ({ id: touch.identifier, x: touch.clientX, y: touch.clientY });
+        const pointsFor = touches => Array.from(touches, point).sort((a, b) => a.id - b.id);
         const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
         const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
         const clamp = value => Math.max(0, Math.min(1, value));
-        let cursor = { x: 0.5, y: 0.5 }, gesture = null, blocked = false, lastTap = null, dragging = false;
-        let pendingMove = false, lastMoveAt = -Infinity, scrollRemainder = 0;
+        const tapSlop = 8, scrollStep = 12, tapWindow = 420, dragHold = 120;
+        let cursor = { x: 0.5, y: 0.5 }, gesture = null, blocked = false, pendingTap = null, dragging = false;
+        let pendingMove = false, moveTimer = null, tapTimer = null, dragTimer = null, pinchTimer = null, pinchSample = null;
+        let lastMoveAt = -Infinity, scrollRemainder = 0;
         const coordinates = () => ({ x_percent: cursor.x, y_percent: cursor.y, button: 'left' });
         function paint(follow = false) {
             options.paint?.({ ...cursor });
             if (follow) options.follow?.({ ...cursor });
         }
         function flushMove(force = false) {
+            if (moveTimer !== null) { unschedule(moveTimer); moveTimer = null; }
             if (pendingMove && (force || now() - lastMoveAt >= 20)) {
                 options.send('mousemove', coordinates());
                 pendingMove = false;
                 lastMoveAt = now();
+            } else if (pendingMove && schedule) {
+                moveTimer = schedule(() => { moveTimer = null; flushMove(true); }, Math.max(0, 20 - (now() - lastMoveAt)));
             }
         }
         function releaseDrag() {
@@ -2185,58 +2205,127 @@ window.WinMNGSettings?.registerTranslations({
             options.send('mouseup', coordinates());
             dragging = false;
         }
-        function cancel(touches = []) {
+        function clearDragTimer() {
+            if (dragTimer !== null) { unschedule(dragTimer); dragTimer = null; }
+        }
+        function takePendingTap() {
+            if (tapTimer !== null) { unschedule(tapTimer); tapTimer = null; }
+            const tap = pendingTap;
+            pendingTap = null;
+            return tap;
+        }
+        function commitPendingTap() {
+            const tap = takePendingTap();
+            if (tap) options.send('click', tap.coordinates);
+        }
+        function queueTap(location) {
+            // A tap may still be the start of a drag. Do not send an
+            // irreversible click until its second-contact window has closed.
+            const tap = pendingTap = { time: now(), point: location, coordinates: coordinates() };
+            if (schedule) tapTimer = schedule(() => {
+                if (pendingTap === tap) commitPendingTap();
+            }, tapWindow);
+            else commitPendingTap();
+        }
+        function activateDrag() {
+            clearDragTimer();
+            if (blocked || gesture?.mode !== 'single' || !gesture.dragCandidate || dragging) return;
+            // Always press at the retained cursor before applying any of the
+            // second contact's displacement, including a very small drag.
+            flushMove(true);
+            options.send('mousedown', gesture.dragOrigin);
+            dragging = true;
+        }
+        function clearPinchTimer() {
+            if (pinchTimer !== null) { unschedule(pinchTimer); pinchTimer = null; }
+            pinchSample = null;
+        }
+        function finishPendingPinch() {
+            const sample = pinchSample;
+            clearPinchTimer();
+            if (!sample || gesture?.kind !== 'pending' || gesture.finishing) return;
+            gesture.kind = 'pinch';
+            gesture.moved = true;
+            scrollRemainder = 0;
+            options.zoom(gesture.startZoom * sample.gap / gesture.startGap, sample.mid);
+        }
+        function flushScroll(final = false) {
+            if (gesture?.kind !== 'scroll') return;
+            // Keep whole wheel notches for both X11 and Windows. Round the
+            // last half-notch on lift so a short deliberate swipe is not lost.
+            const notches = final ? Math.round(Math.abs(scrollRemainder) / scrollStep) * Math.sign(scrollRemainder)
+                : Math.trunc(scrollRemainder / scrollStep);
+            if (notches) {
+                options.send('scroll', { delta: Math.max(-12000, Math.min(12000, notches * 120)) });
+                scrollRemainder -= notches * scrollStep;
+            }
+            if (final) scrollRemainder = 0;
+        }
+        function cancel(touches = [], discardMove = false) {
+            takePendingTap();
+            clearDragTimer();
+            clearPinchTimer();
+            if (discardMove) pendingMove = false;
             flushMove(true);
             releaseDrag();
             gesture = null;
             blocked = touches.length > 0;
             scrollRemainder = 0;
-            lastTap = null;
         }
         function start(touches) {
             if (touches.length > 2) { cancel(touches); return; }
             if (blocked || !touches.length) return;
-            const points = Array.from(touches, point);
+            const points = pointsFor(touches);
             if (gesture?.mode === 'multi' && gesture.finishing) { cancel(touches); return; }
             if (points.length === 1 && !gesture) {
-                const dragCandidate = !!lastTap && now() - lastTap.time <= 300 && distance(points[0], lastTap.point) <= 24;
-                gesture = { mode: 'single', last: points[0], travel: 0, moved: false, startedAt: now(), dragCandidate, dragOrigin: coordinates() };
-                lastTap = null;
+                const dragCandidate = !!pendingTap && now() - pendingTap.time < tapWindow && distance(points[0], pendingTap.point) <= 40;
+                const firstTap = dragCandidate ? takePendingTap() : null;
+                if (!dragCandidate) commitPendingTap();
+                gesture = { mode: 'single', start: points[0], last: points[0], applied: points[0], moved: false,
+                    startedAt: now(), dragCandidate, dragOrigin: firstTap?.coordinates ?? coordinates() };
+                // Briefly allow the second finger of a two-finger gesture to
+                // arrive. A held second tap presses even without movement;
+                // sliding it activates immediately instead of waiting here.
+                if (dragCandidate && schedule) dragTimer = schedule(activateDrag, dragHold);
                 paint(true);
             } else if (points.length === 2 && gesture?.mode !== 'multi') {
+                takePendingTap();
+                clearDragTimer();
                 flushMove(true);
+                const wasDragging = dragging;
                 releaseDrag();
                 const previous = gesture, mid = midpoint(...points);
                 gesture = {
-                    mode: 'multi', kind: 'pending', start: mid, last: mid, lastPoints: points,
+                    mode: 'multi', kind: 'pending', start: mid, last: mid, startPoints: points,
                     startGap: Math.max(1, distance(...points)), startZoom: options.getZoom(),
-                    travel: [0, 0], moved: !!previous?.moved,
+                    moved: !!previous?.moved || wasDragging,
                     startedAt: previous?.startedAt ?? now(), finishing: false
                 };
                 scrollRemainder = 0;
-                lastTap = null;
                 paint();
             }
         }
         function move(touches) {
             if (touches.length > 2) { cancel(touches); return; }
             if (!gesture || blocked) return;
-            const points = Array.from(touches, point);
+            const points = pointsFor(touches);
             if (points.length === 2 && gesture.mode !== 'multi') start(touches);
+            if (!gesture || blocked) return;
             if (gesture.mode === 'multi' && gesture.finishing && points.length === 1) {
-                gesture.moved ||= distance(points[0], gesture.finishingPoint) > 8;
+                gesture.moved ||= points[0].id !== gesture.finishingPoint.id || distance(points[0], gesture.finishingPoint) > tapSlop;
                 return;
             }
             if (gesture.mode === 'single' && points.length === 1) {
-                const current = points[0], dx = current.x - gesture.last.x, dy = current.y - gesture.last.y;
-                gesture.travel += Math.hypot(dx, dy);
-                gesture.moved ||= gesture.travel > 8;
+                const current = points[0];
+                if (current.id !== gesture.start.id) { cancel(touches); return; }
+                // Measure excursion, not accumulated path: a stationary finger
+                // can jitter for many samples without ceasing to be a tap.
+                gesture.moved ||= distance(current, gesture.start) > (gesture.dragCandidate ? 3 : tapSlop);
                 gesture.last = current;
-                if (gesture.moved && gesture.dragCandidate && !dragging) {
-                    options.send('mousedown', gesture.dragOrigin);
-                    dragging = true;
-                    pendingMove = true;
-                }
+                if (!gesture.moved) return;
+                activateDrag();
+                const dx = current.x - gesture.applied.x, dy = current.y - gesture.applied.y;
+                gesture.applied = current;
                 const bounds = options.getBounds();
                 const next = {
                     x: clamp(cursor.x + dx / Math.max(1, bounds.width)),
@@ -2251,14 +2340,39 @@ window.WinMNGSettings?.registerTranslations({
                 return;
             }
             if (gesture.mode !== 'multi' || points.length !== 2 || gesture.finishing) return;
+            if (points.some((p, index) => p.id !== gesture.startPoints[index].id)) { cancel(touches); return; }
             const mid = midpoint(...points), gap = distance(...points);
             const translation = distance(mid, gesture.start), pinch = Math.abs(gap - gesture.startGap);
-            for (let i = 0; i < 2; i++) gesture.travel[i] += distance(points[i], gesture.lastPoints[i]);
-            gesture.moved ||= Math.max(...gesture.travel) > 8;
+            const displacements = points.map((p, index) => ({ x: p.x - gesture.startPoints[index].x, y: p.y - gesture.startPoints[index].y }));
+            gesture.moved ||= points.some((p, index) => distance(p, gesture.startPoints[index]) > tapSlop);
             scrollRemainder += mid.y - gesture.last.y;
             if (gesture.kind === 'pending') {
-                if (pinch > Math.max(6, gesture.startGap * 0.04) && pinch > translation * 0.8) gesture.kind = 'pinch';
-                else if (translation > 8 && translation > pinch * 1.1) gesture.kind = 'scroll';
+                const vertical = Math.abs(mid.y - gesture.start.y), horizontal = Math.abs(mid.x - gesture.start.x);
+                const parallelY = displacements[0].y * displacements[1].y > 0
+                    && Math.min(...displacements.map(p => Math.abs(p.y))) >= 2;
+                const axis = { x: (gesture.startPoints[1].x - gesture.startPoints[0].x) / gesture.startGap,
+                    y: (gesture.startPoints[1].y - gesture.startPoints[0].y) / gesture.startGap };
+                const radial = displacements.map(p => p.x * axis.x + p.y * axis.y);
+                const opposed = radial[0] * radial[1] < 0 && Math.min(...radial.map(Math.abs)) >= 2;
+                // Real touchmove samples often update just one finger first.
+                // Wait for shared vertical travel or clearly opposed/large
+                // radial motion instead of locking that first sample as pinch.
+                if (parallelY && vertical > tapSlop && vertical >= horizontal * 0.5 && vertical >= pinch * 0.55) {
+                    clearPinchTimer();
+                    gesture.kind = 'scroll';
+                    options.send('mousemove', coordinates());
+                    pendingMove = false;
+                    lastMoveAt = now();
+                } else if (pinch > Math.max(8, gesture.startGap * 0.04) && pinch > translation * 1.2 && opposed) {
+                    clearPinchTimer();
+                    gesture.kind = 'pinch';
+                } else if (!parallelY && pinch > Math.max(24, gesture.startGap * 0.08) && pinch > translation * 1.2) {
+                    // One stationary finger is a valid pinch anchor, but also
+                    // looks like the leading sample of a staggered scroll.
+                    // Give its partner one short sampling interval to catch up.
+                    pinchSample = { gap, mid };
+                    if (pinchTimer === null && schedule) pinchTimer = schedule(finishPendingPinch, 80);
+                } else clearPinchTimer();
             }
             if (gesture.kind === 'pinch') {
                 gesture.moved = true;
@@ -2266,28 +2380,48 @@ window.WinMNGSettings?.registerTranslations({
                 options.zoom(gesture.startZoom * gap / gesture.startGap, mid);
             } else if (gesture.kind === 'scroll') {
                 gesture.moved = true;
-                const notches = Math.trunc(scrollRemainder / 18);
-                if (notches) {
-                    options.send('scroll', { delta: Math.max(-12000, Math.min(12000, notches * 120)) });
-                    scrollRemainder -= notches * 18;
-                }
+                flushScroll();
             }
             gesture.last = mid;
-            gesture.lastPoints = points;
         }
-        function end(touches) {
+        function end(touches, changedTouches = []) {
+            // Some fast flicks deliver their final displacement only on lift.
+            // Include ended contacts before finishing, without reviving a
+            // remaining finger after a two-finger gesture has already ended.
+            if (gesture && !gesture.finishing && changedTouches.length) {
+                const finalTouches = [...touches, ...changedTouches];
+                if (finalTouches.length === (gesture.mode === 'single' ? 1 : 2)) move(finalTouches);
+            }
+            if (gesture?.finishing && changedTouches.length) {
+                const points = pointsFor(changedTouches);
+                gesture.moved ||= points.some(p => p.id !== gesture.finishingPoint.id || distance(p, gesture.finishingPoint) > tapSlop);
+            }
+            finishPendingPinch();
             if (touches.length) {
                 if (gesture?.mode === 'multi' && touches.length === 1) {
+                    flushScroll(true);
+                    const remaining = gesture.startPoints.find(p => p.id === touches[0].identifier);
+                    if (!remaining) { cancel(touches); return; }
                     gesture.finishing = true;
-                    gesture.finishingPoint = point(touches[0]);
+                    gesture.finishingPoint = remaining;
                 }
                 return;
             }
+            // A busy event loop can deliver lift before the hold timer. Use
+            // elapsed time too, so a held second tap never becomes two clicks.
+            if (gesture?.mode === 'single' && gesture.dragCandidate && now() - gesture.startedAt >= dragHold) activateDrag();
+            clearDragTimer();
+            flushScroll(true);
             flushMove(true);
             if (dragging) releaseDrag();
             else if (gesture && !blocked && !gesture.moved && now() - gesture.startedAt <= 550) {
-                options.send('click', { ...coordinates(), button: gesture.mode === 'multi' ? 'right' : 'left' });
-                if (gesture.mode === 'single') lastTap = { time: now(), point: gesture.last };
+                if (gesture.mode === 'multi') options.send('click', { ...coordinates(), button: 'right' });
+                else if (gesture.dragCandidate) {
+                    // Two quick taps are a double-click, but a hold/slide has
+                    // already consumed both taps and emits only down/move/up.
+                    options.send('click', gesture.dragOrigin);
+                    options.send('click', coordinates());
+                } else queueTap(gesture.last);
             }
             gesture = null;
             blocked = false;
@@ -2295,8 +2429,10 @@ window.WinMNGSettings?.registerTranslations({
         }
         function sync(coords) {
             if (Number.isFinite(coords.x_percent) && Number.isFinite(coords.y_percent)) {
+                if (gesture || pendingTap) cancel(gesture ? [gesture] : [], true);
                 cursor = { x: clamp(coords.x_percent), y: clamp(coords.y_percent) };
                 pendingMove = false;
+                if (moveTimer !== null) { unschedule(moveTimer); moveTimer = null; }
                 paint();
             }
         }
@@ -2339,16 +2475,44 @@ window.WinMNGSettings?.registerTranslations({
     remoteCursorLayer.appendChild(remoteCursor);
     monitorBox.appendChild(remoteCursorLayer);
     const isRemoteSurface = event => !event.target.closest('button, input, textarea, select, #rdp-settings-modal, #tutorial-modal');
-    for (const [eventName, method] of [['touchstart', 'start'], ['touchmove', 'move'], ['touchend', 'end'], ['touchcancel', 'cancel']]) {
-        remoteViewport.addEventListener(eventName, event => {
-            if (!isRemoteSurface(event)) return;
-            event.preventDefault();
-            desktopTouch[method](event.touches);
-        }, { passive: false });
+    const remoteTouchIds = new Set();
+    function cancelRemoteTouchGesture() {
+        // Keep ownership until lift, but never carry a hold timer or a pending
+        // relative move into a different desktop or reconnected controller.
+        desktopTouch.cancel([...remoteTouchIds], true);
+    }
+    const ownedRemoteTouches = touches => Array.from(touches).filter(touch => remoteTouchIds.has(touch.identifier));
+    remoteViewport.addEventListener('touchstart', event => {
+        if (!isRemoteSurface(event)) return;
+        for (const touch of event.changedTouches) {
+            if (remoteViewport.contains(touch.target) && isRemoteSurface({ target: touch.target })) remoteTouchIds.add(touch.identifier);
+        }
+        const touches = ownedRemoteTouches(event.touches);
+        if (!touches.length) return;
+        event.preventDefault();
+        desktopTouch.start(touches);
+    }, { passive: false });
+    // Only contacts begun on the desktop belong to its gesture. Track their
+    // terminal events at window level, even after leaving the desktop, without
+    // mistaking a finger on a toolbar/key for part of a scroll or pinch.
+    for (const [eventName, method] of [['touchmove', 'move'], ['touchend', 'end'], ['touchcancel', 'cancel']]) {
+        window.addEventListener(eventName, event => {
+            const changed = ownedRemoteTouches(event.changedTouches);
+            if (!changed.length) return;
+            if (event.cancelable) event.preventDefault();
+            const touches = ownedRemoteTouches(event.touches);
+            if (method === 'cancel') desktopTouch.cancel(touches, true);
+            else desktopTouch[method](touches, changed);
+            if (method !== 'move') for (const touch of changed) remoteTouchIds.delete(touch.identifier);
+        }, { passive: false, capture: true });
     }
     for (const eventName of ['blur', 'pagehide']) window.addEventListener(eventName, () => {
         desktopTouch.cancel();
+        remoteTouchIds.clear();
         releaseNativePointer();
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) { desktopTouch.cancel(); remoteTouchIds.clear(); releaseNativePointer(); }
     });
     let wheelRemainder = 0;
     remoteViewport.addEventListener('wheel', event => {

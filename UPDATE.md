@@ -1,5 +1,140 @@
 # Nhật ký cập nhật
 
+## Chuẩn bị phát hành v2.0.13 — 2026-12-23
+
+- Theo yêu cầu phát hành mới, tăng package/lockfile lên `2.0.13`; sẽ push mã,
+  tạo tag/release mới trên GitHub sau kiểm tra. Không thay tag/release v2.0.12
+  hoặc các bản cũ; các ghi chú chưa phát hành bên dưới là lịch sử trước yêu cầu này.
+- Bao gồm CLI MSI silent nền/tự restart, giữ dữ liệu và lựa chọn MSI từ v2.0.1;
+  mobile zoom 600%, cuộn hai ngón và kéo hai-chạm không có click trước.
+  Chạm đơn vẫn chờ 420 ms; chưa đổi sang phương án giữ–rê vì chưa được xác nhận.
+- Các kết quả Linux/cross-build trước phát hành được ghi ở các mục bên dưới.
+  Chỉ công bố kết quả native Windows và tài sản phân phối sau khi CI thực sự đạt.
+  Giữ nguyên mật khẩu/hash, ID, relay, module và dữ liệu thật.
+- Kiểm lại cây `2.0.13`: **323 Rust, 421 Node đạt/2 skip**, formatting và Clippy
+  Linux all-target nghiêm ngặt đạt. Debug build, standalone, Chromium desktop/
+  mobile/IME và remote gesture smoke đạt; server debug `2.0.13` đã chạy bằng
+  cùng root tạm, HTTP 200/API chưa đăng nhập 401, cấu hình giữ nguyên từng byte.
+- Focused input X11 thật trực tiếp/qua relay và Windows GNU production-bin
+  Clippy nghiêm ngặt đạt lại. CI bộ cài thêm gate helper Windows native và hai
+  lượt nâng cấp từ **MSI v2.0.1 đã phát hành**, kiểm digest GitHub trước khi dùng:
+  CMD thoát khi worker còn chạy và `-FromShell` yêu cầu DELETE ConPTY 200 khi
+  status còn nonterminal. Chạy trước các smoke MSI cũ để không vướng registry
+  rỗng từ uninstall; giữ nguyên preflight và không dọn cưỡng bức khi thất bại.
+
+## Remote mobile: kéo hai-chạm không click nhầm trước khi kéo — 2026-12-23
+
+- `src/features/monitor/monitor.html`: không gửi click ngay ở lần chạm đầu.
+  Giữ chạm đơn trong cửa sổ phân loại 420 ms; nếu lần chạm thứ hai chuyển
+  sang giữ/rê thì tiêu thụ cả hai chạm, chỉ gửi nhấn–di chuyển–nhả tại con
+  trỏ đang giữ. Không có click mở/chọn nhầm tab/cửa sổ trước thao tác kéo.
+- Chạm đơn vẫn click đúng một lần tại tọa độ đã lưu; hai chạm nhanh vẫn
+  nhấp đúp, không để lại timer/click thứ ba. Lần chạm thứ hai giữ từ 120 ms
+  hoặc rê hơn 3 px bắt đầu kéo; dùng cả thời gian thực lúc lift nếu timer
+  bị trễ. Hủy/chuyển stream/mất điều khiển/blur hoặc thêm ngón sẽ hủy click
+  chờ; không để click trễ lọt vào desktop mới. Giữ cuộn/pinch và zoom 600%.
+- `README.md` ghi rõ kéo không có click trước và độ chờ phân loại chạm đơn.
+  Debug đã build, **323 test Rust**, **421 test Node đạt, 2 skip** (gồm 39 test
+  gesture), Clippy nghiêm ngặt Linux all-target và Windows GNU production binary,
+  standalone cùng Chromium desktop/mobile/IME đều đạt. Windows all-target test
+  `--no-run` cross-compile/link đạt với hai cảnh báo helper file-manager có sẵn;
+  không suy ra runtime Windows từ cross-check hoặc test Linux.
+- Chromium remote smoke và input X11 cô lập **trực tiếp/qua relay** đều đạt:
+  chạm đơn trì hoãn, nhấp đúp nhanh, kéo/giữ/hủy không click trước và sau,
+  chỉ đúng một cặp nhấn–nhả native, con trỏ di chuyển khi nút trái đang giữ.
+  Kiểm thêm 500 ms sau lift/cancel để bắt click thừa; test deadline 419/420/421 ms,
+  timer bị trễ và hủy theo lifecycle/stream. Các lượt native tập trung này không
+  chạy capture/network stress và không xóa giới hạn stress đã ghi bên dưới.
+- Đã thay server phát triển bằng binary debug mới tại
+  `http://127.0.0.1:28765/login`: đúng inode vừa build, HTTP 200, API chưa đăng
+  nhập 401; `config.json` cùng root tạm giữ nguyên từng byte so với baseline.
+  Chưa kiểm Android/iOS vật lý. Không tăng version, commit/push hay đổi release.
+
+## CLI cài MSI silent nền và tự khởi động lại — 2026-12-23
+
+- Thêm `winmng.exe --install-msi FILE [--root PATH] [--msi-log FILE]` cho
+  CMD đã elevated hoặc WinMNG Shell có quyền admin/LocalSystem. Luôn `/qn`,
+  `/norestart`, không mở UAC/UI; CLI trả về sau khi worker nhận việc, không
+  chờ cài xong. In đường dẫn tuyệt đối tới `status.json` và log; chỉ trạng
+  thái `completed` xác nhận MSI thành công **và** WinMNG đã khởi động lại.
+- `src/windows_installer.rs`: SCM tạo worker LocalSystem tạm, độc lập với
+  Job/process của terminal và service đang nâng cấp. Stage riêng executable,
+  MSI và kế hoạch dưới ProgramData, ACL chỉ Administrators/SYSTEM; kiểm tra
+  họ WinMNG/kiến trúc của MSI, chặn cập nhật đồng thời và tự xóa đăng ký
+  worker. Giữ status/log/worker image để chẩn đoán, xóa bản MSI/kế hoạch tạm
+  khi kết thúc; không xóa MSI nguồn. `--msi-log` chỉ xuất bản sao ra **file
+  mới** sau giao dịch, không cho msiexec ghi vào đường dẫn do caller chọn.
+- Giữ native major-upgrade/AppSearch từ MSI v2.0.1: đọc registry 64-bit theo
+  kiến trúc, giữ `INSTALLFOLDER`, `DATADIR`, service/PATH kể cả lựa chọn `0`.
+  Upgrade không truyền đè bốn thuộc tính này, không gọi setpass/reset-ID hay
+  thêm/xóa relay; không di chuyển/hợp nhất dữ liệu console với service. Root
+  truyền vào/từ Shell phải khớp DATADIR khi MSI đã chọn service. Kiểm tra cả
+  cấu hình SCM thực tế (executable, LocalSystem, mode/root), không coi registry
+  cũ là bằng chứng sở hữu service được cài tay.
+- `src/main.rs`, `src/common/process.rs`, `src/features/shell/backend.rs`:
+  dispatch installer trước runtime/config; Shell mới mang PID, creation time,
+  root, tham số, desktop và stop-event. Worker chỉ dừng sạch đúng console đã
+  xác minh, chờ launcher/agent thuộc console thoát và restart bằng token/session/
+  desktop gốc; không kill theo tên. Readiness một lần được lấy khỏi environment
+  trước khi tạo thread; bản restart không tự bàn giao LocalSystem lần nữa.
+  Ghi status retry hữu hạn khi reader khóa file; lỗi xuất trạng thái sau MSI
+  không được bỏ qua restart, lỗi MSI vẫn báo thất bại dù khôi phục app thành công.
+- `README.md`, `installer/windows/README.md` có cách dùng/giới hạn cho binary
+  cũ. Thêm source regression và smoke Windows cô lập với `-PreviousMsi` để
+  kiểm nâng cấp thật từ bản cũ, Unicode roots, config/hash/ID/modules/relay
+  giữ nguyên từng byte; `-FromShell` yêu cầu DELETE ConPTY thành công khi
+  updater còn chạy rồi theo dõi kết quả độc lập, không hạ điều kiện để báo đạt.
+- Kiểm chứng đã hoàn tất: **323 test Rust**, **415 test Node đạt, 2 skip**;
+  formatting/whitespace, standalone nhúng và Chromium desktop/mobile/IME đạt.
+  Windows GNU strict Clippy cho binary đạt; all-target check/Clippy và link
+  test `--no-run` đạt với hai cảnh báo dead-code helper file-manager có sẵn.
+  Thêm 12 test Windows helper (quote/path/service config, log xuất create-new,
+  giới hạn JSON, status thay thế nguyên tử và khóa file/retry/timeout); đã
+  cross-compile/link nhưng **chưa chạy** các test Windows này. PowerShell chỉ
+  parse/refusal Linux và bridge giả lập, không thực thi MSI trong các test đó.
+- **Giới hạn:** chưa chạy native Windows/MSI/SCM/ConPTY, đóng CMD thật hay
+  nâng cấp MSI v2.0.1 thật trong đợt này. Test source/cross-check không chứng
+  minh các đường chạy đó. Binary cũ không có cờ CLI/handoff mới: gọi bằng
+  standalone executable mới; console cũ phải dừng thủ công. Không tăng version,
+  commit/push hoặc thay tag/release v2.0.12; giữ toàn bộ thay đổi mobile trước đó.
+
+## Remote mobile: zoom 600%, cuộn hai ngón và kéo hai-chạm — 2026-12-23
+
+- `src/features/monitor/monitor.html`: nâng giới hạn zoom từ 400% lên **600%**,
+  đồng bộ thanh trượt/nút/chụm hai ngón/Ctrl+wheel; giữ Fit và điểm neo zoom.
+- Cuộn hai ngón nhận đúng ID dù thứ tự hoặc nhịp cập nhật khác nhau; phân biệt
+  với pinch, giữ pinch có một ngón làm điểm neo. Swipe ngắn không bị mất ở lúc
+  nhấc tay; đặt con trỏ thật trước khi gửi wheel để cuộn đúng vị trí đang trỏ.
+  Rung nhẹ không biến thành cuộn/click nhầm; ngón còn lại sau lift không rê chuột.
+- Kéo tab/cửa sổ bên trong desktop: chạm hai lần gần nhau, giữ lần thứ hai rồi
+  rê ngón tay. Nới khoảng nhận hai-chạm lên 420 ms/40 px; giữ 120 ms hoặc rê
+  hơn 3 px sẽ nhấn chuột tại con trỏ ban đầu, rồi mới di chuyển. Khoảng chờ ngắn
+  vẫn cho phép ngón thứ hai tham gia cuộn/nhấp phải. Nhả chuột khi lift/cancel,
+  mất điều khiển hoặc đổi stream; hủy timer/input chờ để không kéo nhầm màn mới.
+- Chỉ nhận contact bắt đầu trên desktop, không trộn ngón trên thanh công cụ;
+  theo dõi lift/cancel ngoài vùng hiển thị và gửi nốt vị trí cuối khi tay dừng.
+  Giữ thao tác một ngón kiểu bàn rê và vị trí con trỏ qua các lần nhấc tay.
+  `README.md` bổ sung cách cuộn/kéo và giới hạn zoom mới; không thay giao diện,
+  giao thức backend, H.264/Quality/Fast/FPS hay cấu hình/dữ liệu người dùng.
+- Kiểm chứng trên debug nhúng: **303 test Rust**, **397 test Node đạt, 2 skip**;
+  formatting, Clippy nghiêm ngặt, build và standalone đạt. Chromium đạt mobile
+  scroll/drag/cancel/600%, chuột PC, controls/IME/xoay màn và View only. FPS và
+  giải mã H.264 đạt; capture X11 thật H.264 Rust qua relay cũng đã đạt.
+- Bổ sung regression gesture, vòng đời control socket và input X11 thật từ
+  controller nhúng. Chế độ `NATIVE_REMOTE_GESTURES_ONLY=1` đạt trực tiếp và qua
+  relay, kiểm cả hướng/vị trí wheel, nhấn trước khi kéo và cặp nhấn/nhả cân bằng;
+  chế độ này **không** chạy stress capture/network. Lượt native tổng hợp cuối
+  đạt JPEG, cửa sổ ACK và hai viewer/input đồng thời, nhưng vẫn lỗi kiểm tra
+  backpressure sau hơn 5,9 giây dừng đọc video; chưa xác định socket đã thoát
+  theo send-timeout hay hàng đợi đã cạn. Một lượt trước còn timeout frame viewer.
+  Giữ nguyên assertion và không tuyên bố toàn bộ stress đã đạt.
+- Đã chạy debug mới tại `http://127.0.0.1:28765/login` bằng cùng root tạm cũ:
+  đúng inode binary vừa build, HTTP 200, API chưa đăng nhập 401 và `config.json`
+  giữ nguyên từng byte so với baseline trước sửa; không đổi credential/ID/relay.
+- Chưa kiểm máy Android/iOS vật lý hoặc kéo native Windows; backend hiện tại
+  chưa hỗ trợ input Wayland. Không xử lý giới hạn origin relay dùng chung trong
+  đợt này. Không tăng phiên bản, commit/push hay thay bản phát hành v2.0.12.
+
 ## Đã công bố v2.0.12 — 2026-12-23
 
 - Đã push `main` và tag `v2.0.12` tại commit `76bb96e`; release

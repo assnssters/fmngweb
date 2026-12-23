@@ -28,7 +28,7 @@ function fixture(codec = 'h264', encoder = 'cpu') {
         setRemoteInputEnabled() {}, remoteText: key => key, RDP_STORAGE_KEY: 'rdp_config_v2',
         leavingRemote: false, remoteInputEnabled: false, loading: { style: {} },
         location: { protocol: 'https:', host: 'example.test', pathname: '/monitor' },
-        cancelNativeMove() {}, clearDesktopInputSocket() {}, startClipS2C() {}, showStreamStatus() {},
+        cancelRemoteTouchGesture() {}, cancelNativeMove() {}, clearDesktopInputSocket() {}, startClipS2C() {}, showStreamStatus() {},
         canvas: {}, ctx: {}, clipC2S: false, clipS2C: false, performance: { now: () => 0 },
         VideoDecoder: class { static async isConfigSupported() { return { supported: true }; } }, EncodedVideoChunk: class {},
         setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {},

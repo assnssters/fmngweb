@@ -7,6 +7,7 @@ mod logging;
 mod relay;
 mod transport;
 mod windows_agent;
+mod windows_installer;
 mod windows_service;
 include!(concat!(env!("OUT_DIR"), "/feature_modules.rs"));
 #[cfg(winmng_feature = "dashboard")]
@@ -344,6 +345,9 @@ struct Options {
     password_file: Option<PathBuf>,
     admin: bool,
     windows_service: bool,
+    install_msi: Option<PathBuf>,
+    msi_log: Option<PathBuf>,
+    install_msi_worker: Option<PathBuf>,
     agent_session: Option<u32>,
     agent_token: Option<String>,
     agent_port: Option<u16>,
@@ -382,8 +386,25 @@ fn options() -> Result<Options, String> {
 
 fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
     let mut opts = Options::default();
+    let mut installer_conflict = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        // Installer actions must stay isolated from all server/action flags,
+        // including flags added to this parser in the future.
+        if !matches!(
+            arg.as_str(),
+            "--help"
+                | "-h"
+                | "--version"
+                | "-V"
+                | "--root"
+                | "--install-msi"
+                | "--msi-log"
+                | "--install-msi-worker"
+        ) && installer_conflict.is_none()
+        {
+            installer_conflict = Some(arg.clone());
+        }
         match arg.as_str() {
             "--help" | "-h" => opts.help = true,
             "--version" | "-V" => opts.version = true,
@@ -409,6 +430,23 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
             "--reset-id" => opts.reset_id = true,
             "--admin" => opts.admin = true,
             "--windows-service" => opts.windows_service = true,
+            "--install-msi" => {
+                opts.install_msi = Some(
+                    args.next()
+                        .ok_or("--install-msi requires an MSI file")?
+                        .into(),
+                )
+            }
+            "--msi-log" => {
+                opts.msi_log = Some(args.next().ok_or("--msi-log requires a log file")?.into())
+            }
+            "--install-msi-worker" => {
+                opts.install_msi_worker = Some(
+                    args.next()
+                        .ok_or("--install-msi-worker requires a directory")?
+                        .into(),
+                )
+            }
             "--host" => opts.host = Some(args.next().ok_or("--host requires an address")?),
             "--port" => {
                 opts.port = Some(
@@ -505,7 +543,32 @@ fn options_from(args: impl IntoIterator<Item = String>) -> Result<Options, Strin
             _ => return Err(format!("Unknown option: {arg}. Use --help.")),
         }
     }
-    if opts.windows_service && !opts.help {
+    if opts.install_msi_worker.is_some()
+        && (opts.install_msi.is_some()
+            || opts.root.is_some()
+            || opts.msi_log.is_some()
+            || installer_conflict.is_some())
+    {
+        return Err("--install-msi-worker must stand alone (except --help or --version)".into());
+    }
+    if opts.msi_log.is_some() && opts.install_msi.is_none() {
+        return Err("--msi-log requires --install-msi".into());
+    }
+    if opts.install_msi.is_some()
+        && let Some(conflict) = installer_conflict
+    {
+        return Err(format!("--install-msi cannot be combined with {conflict}"));
+    }
+    // Help/version are information-only, even for Windows-only actions.
+    if !opts.help && !opts.version && !cfg!(windows) {
+        if opts.install_msi.is_some() {
+            return Err("--install-msi requires Windows".into());
+        }
+        if opts.install_msi_worker.is_some() {
+            return Err("--install-msi-worker requires Windows".into());
+        }
+    }
+    if opts.windows_service && !opts.help && !opts.version {
         if !cfg!(windows) {
             return Err("--windows-service requires Windows".into());
         }
@@ -895,6 +958,21 @@ async fn remove_relay(
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let opts = options().map_err(std::io::Error::other)?;
+    if opts.version {
+        println!("winmng {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if opts.help {
+        println!(
+            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]
+winmng [-b|--background] [--host ADDR] [--port N] [--root PATH] [--server URL]
+winmng --install-msi FILE [--root PATH] [--msi-log FILE]
+winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]\nwinmng --add-relay IP[:PORT] | --list-relay | --remove-relay IP [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\nwinmng --agent-session ID --agent-token TOKEN --agent-port PORT (internal session agent)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.
+--install-msi is Windows only and requires an already elevated CMD or WinMNG service shell; it never prompts for UAC. Installation is always quiet and detached, with automatic WinMNG restart. Prints status/log paths; --msi-log exports a copy to a new file after completion.
+-b, --background starts the server detached from this terminal: the command returns immediately, prints nothing, and logs to <root>/winmng.log.\n--add-relay, --list-relay and --remove-relay manage relay.servers in config.json: a bare IP probes port 8766, then 80, then 443; a machine can connect to at most 50 relays.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
+        );
+        return Ok(());
+    }
     if let Some(session_id) = opts.smoke_session_agent {
         #[cfg(all(windows, winmng_feature = "monitor"))]
         {
@@ -912,19 +990,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let _ = session_id;
             return Err("--smoke-session-agent requires the Windows monitor build".into());
         }
-    }
-    if opts.version {
-        println!("winmng {}", env!("CARGO_PKG_VERSION"));
-        return Ok(());
-    }
-    if opts.help {
-        println!(
-            "WinMNG 2 — native Rust\n\nwinmng [--host 0.0.0.0] [--port 8765] [--root PATH] [--server URL]
-winmng [-b|--background] [--host ADDR] [--port N] [--root PATH] [--server URL]
-winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]\nwinmng --add-relay IP[:PORT] | --list-relay | --remove-relay IP [--root PATH]\nwinmng [--protocol http|https] [--tls-cert PEM_PATH] [--tls-key PEM_PATH]\nwinmng [--remote-backend auto|x11|wayland|gpu|windows] [--remote-fps N] [--remote-quality N] [--remote-scale N] [--allow-remote-input]\nwinmng --setpass PASSWORD\nwinmng --reg-pass-once-file PATH\nwinmng --reset-id\nwinmng --relay [--host 0.0.0.0] [--port 8766] [--state-file PATH]\nwinmng --windows-service --root ABSOLUTE_PATH (Windows SCM only)\nwinmng --agent-session ID --agent-token TOKEN --agent-port PORT (internal session agent)\n\n--outbound-only uses a private loopback endpoint without opening a public manager port.
--b, --background starts the server detached from this terminal: the command returns immediately, prints nothing, and logs to <root>/winmng.log.\n--add-relay, --list-relay and --remove-relay manage relay.servers in config.json: a bare IP probes port 8766, then 80, then 443; a machine can connect to at most 50 relays.\n--protocol, --tls-cert and --tls-key override http settings in config.json. TLS paths are relative to the data directory.\n--windows-service runs the installed WinMNG service; use the same explicit --root for password and ID commands.\n--admin requests Windows administrator privileges. An elevated Windows manager automatically tries LocalSystem; ordinary users keep their own account.\nClient HTML/CSS is embedded in this executable. Mutable configuration defaults to ~/.winmng; --root overrides that data directory."
-        );
-        return Ok(());
     }
     if let Some(id) = opts.agent_session {
         #[cfg(winmng_feature = "monitor")]
@@ -1083,7 +1148,10 @@ winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]
     {
         auth::setup_password_interactive(&root)?;
     }
-    if !opts.windows_service && windows_agent::automatic_system(&root).await? {
+    if !opts.windows_service
+        && !windows_installer::is_console_restart()
+        && windows_agent::automatic_system(&root).await?
+    {
         return Ok(());
     }
     #[cfg(winmng_feature = "modules")]
@@ -1140,6 +1208,8 @@ winmng --version\nwinmng --add-path [--outbound-only] --server URL [--root PATH]
                 format!("Cannot listen on {bind_host}:{bind_port}: {error}"),
             )
         })?;
+    #[cfg(windows)]
+    windows_installer::initialize_context(&root, &host, port, opts.windows_service)?;
     #[cfg(winmng_feature = "monitor")]
     remote::start_agents(&s.remote);
     let app = router(s.clone());
@@ -1235,6 +1305,18 @@ async fn shutdown_signal() {
             return;
         }
     }
+    #[cfg(windows)]
+    {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = async {
+                while !windows_installer::stop_requested() {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            } => {},
+        }
+    }
+    #[cfg(not(windows))]
     let _ = tokio::signal::ctrl_c().await;
 }
 
@@ -1251,6 +1333,8 @@ fn main() {
 }
 
 fn start() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    windows_installer::prepare_process_environment();
     let opts = match options() {
         Ok(opts) => opts,
         Err(error) => {
@@ -1259,8 +1343,18 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
             return Err(std::io::Error::other(error).into());
         }
     };
-    if opts.windows_service && !opts.help {
-        return windows_service::dispatch();
+    if !opts.help && !opts.version {
+        if let Some(directory) = opts.install_msi_worker.as_deref() {
+            return windows_installer::worker(directory);
+        }
+        if let Some(msi) = opts.install_msi.as_deref() {
+            #[cfg(windows)]
+            windows_agent::attach_parent_console();
+            return windows_installer::launch(msi, opts.root.as_deref(), opts.msi_log.as_deref());
+        }
+        if opts.windows_service {
+            return windows_service::dispatch();
+        }
     }
     #[cfg(windows)]
     windows_agent::attach_parent_console();
@@ -1310,6 +1404,233 @@ mod cli_tests {
                 .background
         );
         assert!(!parse(&[]).unwrap().background);
+    }
+
+    #[test]
+    fn installer_help_and_version_parse_paths_without_platform_checks() {
+        for information in ["--help", "-h", "--version", "-V"] {
+            let opts = parse(&[
+                "--install-msi",
+                r"C:\Tiếng Việt\update & tools.msi",
+                "--root",
+                r"D:\WinMNG data",
+                "--msi-log",
+                r"D:\Logs\install ' & !.log",
+                information,
+            ])
+            .unwrap();
+            assert!(opts.help || opts.version);
+            assert_eq!(
+                opts.install_msi.as_deref(),
+                Some(std::path::Path::new(r"C:\Tiếng Việt\update & tools.msi"))
+            );
+            assert_eq!(
+                opts.root.as_deref(),
+                Some(std::path::Path::new(r"D:\WinMNG data"))
+            );
+            assert_eq!(
+                opts.msi_log.as_deref(),
+                Some(std::path::Path::new(r"D:\Logs\install ' & !.log"))
+            );
+            let worker = parse(&["--install-msi-worker", "private-job", information]).unwrap();
+            assert!(worker.help || worker.version);
+            assert_eq!(
+                worker.install_msi_worker.as_deref(),
+                Some(std::path::Path::new("private-job"))
+            );
+        }
+    }
+
+    #[test]
+    fn installer_flags_require_values_and_log_requires_launch() {
+        for flag in ["--install-msi", "--msi-log", "--install-msi-worker"] {
+            let error = parse(&[flag]).err().unwrap();
+            assert!(error.starts_with(flag) && error.contains("requires"));
+        }
+        for args in [
+            vec!["--msi-log", "unused.log"],
+            vec!["--msi-log", "unused.log", "--root", "unused", "--help"],
+        ] {
+            assert_eq!(
+                parse(&args).err().unwrap(),
+                "--msi-log requires --install-msi"
+            );
+        }
+    }
+
+    #[test]
+    fn installer_actions_reject_other_commands_and_server_settings() {
+        for extra in [
+            vec!["--host", "127.0.0.1"],
+            vec!["--port", "8765"],
+            vec!["--server", "https://relay.invalid"],
+            vec!["--add-relay", "127.0.0.1"],
+            vec!["--list-relay"],
+            vec!["--remove-relay", "127.0.0.1"],
+            vec!["--relay"],
+            vec!["--outbound-only"],
+            vec!["--protocol", "http"],
+            vec!["--tls-cert", "unused.pem"],
+            vec!["--tls-key", "unused.pem"],
+            vec!["--reset-id"],
+            vec!["--setpass", "unused-password"],
+            vec!["--reg-pass-once-file", "unused"],
+            vec!["--admin"],
+            vec!["--windows-service"],
+            vec!["--agent-session", "1"],
+            vec!["--agent-token", "unused"],
+            vec!["--agent-port", "19001"],
+            vec!["--agent-parent-pid", "4242"],
+            vec!["--smoke-session-agent", "1"],
+            vec!["--smoke-report", "unused"],
+            vec!["--state-file", "unused"],
+            vec!["--remote-backend", "auto"],
+            vec!["--remote-fps", "30"],
+            vec!["--remote-quality", "80"],
+            vec!["--remote-scale", "1"],
+            vec!["--allow-remote-input"],
+            vec!["--background"],
+            vec!["-b"],
+            vec!["--add-path"],
+        ] {
+            for installer in ["--install-msi", "--install-msi-worker"] {
+                let mut args = vec![installer, "unused"];
+                args.extend(extra.iter().copied());
+                let error = parse(&args).err().unwrap();
+                let expected = if installer == "--install-msi" {
+                    "--install-msi cannot be combined with"
+                } else {
+                    "--install-msi-worker must stand alone"
+                };
+                assert!(error.starts_with(expected), "{args:?}: {error}");
+            }
+        }
+    }
+
+    #[test]
+    fn installer_worker_rejects_launch_root_and_log() {
+        for extra in [
+            vec!["--install-msi", "unused.msi"],
+            vec!["--root", "unused"],
+            vec!["--msi-log", "unused.log"],
+        ] {
+            let mut args = vec!["--install-msi-worker", "private-job"];
+            args.extend(extra);
+            assert!(
+                parse(&args)
+                    .err()
+                    .unwrap()
+                    .starts_with("--install-msi-worker must stand alone")
+            );
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn installer_actions_reject_non_windows_before_creating_data() {
+        for action in ["--install-msi", "--install-msi-worker"] {
+            assert_eq!(
+                parse(&[action, "unused"]).err().unwrap(),
+                format!("{action} requires Windows")
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installer_actions_parse_on_windows() {
+        let launch = parse(&["--install-msi", "unused.msi"]).unwrap();
+        assert!(launch.install_msi.is_some());
+        assert!(launch.root.is_none() && launch.msi_log.is_none());
+        let worker = parse(&["--install-msi-worker", "private-job"]).unwrap();
+        assert!(worker.install_msi_worker.is_some());
+    }
+
+    #[test]
+    fn installer_dispatch_is_early_and_information_only_flags_skip_actions() {
+        let source = include_str!("main.rs");
+        let start = source
+            .split_once("\nfn start()")
+            .unwrap()
+            .1
+            .split_once("\nfn run_runtime()")
+            .unwrap()
+            .0;
+        let dispatch = start
+            .split_once("if !opts.help && !opts.version {")
+            .unwrap()
+            .1;
+        let worker = dispatch.find("windows_installer::worker(").unwrap();
+        let console = dispatch
+            .find("windows_agent::attach_parent_console()")
+            .unwrap();
+        let launch = dispatch.find("windows_installer::launch(").unwrap();
+        let service = dispatch.find("windows_service::dispatch()").unwrap();
+        let runtime = dispatch.find("run_runtime()").unwrap();
+        assert!(worker < console && console < launch && launch < service && service < runtime);
+        assert!(!start.contains("data_root(") && !start.contains("config::load("));
+
+        let run = source
+            .split_once("\nasync fn run()")
+            .unwrap()
+            .1
+            .split_once("\nasync fn shutdown_signal()")
+            .unwrap()
+            .0;
+        let version = run.find("if opts.version").unwrap();
+        let help = run.find("if opts.help").unwrap();
+        let smoke = run
+            .find("if let Some(session_id) = opts.smoke_session_agent")
+            .unwrap();
+        assert!(version < help && help < smoke);
+    }
+
+    #[test]
+    fn installer_context_initializes_after_bind_before_root_is_moved() {
+        let run = include_str!("main.rs")
+            .split_once("\nasync fn run()")
+            .unwrap()
+            .1
+            .split_once("\nasync fn shutdown_signal()")
+            .unwrap()
+            .0
+            .split_whitespace()
+            .collect::<String>();
+        let bind = run
+            .find("letlistener=tokio::net::TcpListener::bind")
+            .unwrap();
+        let context = run
+            .find("#[cfg(windows)]windows_installer::initialize_context(&root,&host,port,opts.windows_service)?;")
+            .unwrap();
+        let relay = run
+            .find("relay::start_clients(relay_servers,local_addr,root,relay_token)")
+            .unwrap();
+        assert!(bind < context && context < relay);
+    }
+
+    #[test]
+    fn windows_console_shutdown_polls_installer_without_blocking_threads() {
+        let shutdown = include_str!("main.rs")
+            .split_once("\nasync fn shutdown_signal()")
+            .unwrap()
+            .1
+            .split_once("\nfn main()")
+            .unwrap()
+            .0
+            .split_whitespace()
+            .collect::<String>();
+        let service = shutdown
+            .find("windows_service::shutdown_requested().await")
+            .unwrap();
+        let poll = shutdown
+            .find("while!windows_installer::stop_requested()")
+            .unwrap();
+        assert!(service < poll);
+        assert!(
+            shutdown.contains("tokio::time::sleep(std::time::Duration::from_millis(200)).await")
+        );
+        assert!(shutdown.contains("tokio::select!{_=tokio::signal::ctrl_c()=>{},_=async{"));
+        assert!(!shutdown.contains("spawn_blocking") && !shutdown.contains("std::thread"));
     }
 
     #[test]

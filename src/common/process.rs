@@ -82,6 +82,9 @@ pub(crate) async fn execute_command(
         process
             .args(["/D", "/S", "/C", command])
             .creation_flags(0x08000000);
+        if let Some(context) = crate::windows_installer::shell_context() {
+            process.env("WINMNG_INSTALL_CONTEXT", context);
+        }
     }
     #[cfg(not(windows))]
     {
@@ -172,4 +175,22 @@ pub(crate) async fn execute_command(
         "truncated":stdout.len() == COMMAND_OUTPUT_BYTES || stderr.len() == COMMAND_OUTPUT_BYTES,
         "timed_out":timed_out,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn windows_command_children_receive_installer_context_before_spawn() {
+        let setup = include_str!("process.rs")
+            .split_once("let mut process =")
+            .unwrap()
+            .1
+            .split_once("let mut child =")
+            .unwrap()
+            .0
+            .split_whitespace()
+            .collect::<String>();
+        assert!(setup.contains("#[cfg(windows)]{"));
+        assert!(setup.contains("ifletSome(context)=crate::windows_installer::shell_context(){process.env(\"WINMNG_INSTALL_CONTEXT\",context);}"));
+    }
 }

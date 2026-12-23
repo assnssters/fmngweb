@@ -54,7 +54,7 @@ function fixture(saved) {
         remoteText: key => key, loading, showStreamStatus(key) { loading.textContent = key; },
         location: { protocol: 'https:', host: 'example.test', pathname: '/monitor' },
         canvas: {}, ctx: {}, Image: class {}, ArrayBuffer, Blob, URL, URLSearchParams, AbortController,
-        startClipS2C() {}, saveRemoteControls: async () => {}, performance: { now: () => 0 },
+        cancelRemoteTouchGesture() {}, startClipS2C() {}, saveRemoteControls: async () => {}, performance: { now: () => 0 },
         lastMoveTime: 0,
         setTimeout(fn, delay) { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; },
         clearTimeout(id) { timers.delete(id); }, setInterval() {}, clearInterval() {},

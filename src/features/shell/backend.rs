@@ -276,7 +276,12 @@ fn spawn_terminal_shell(
         #[cfg(not(windows))]
         let cwd = root;
         #[cfg(windows)]
-        configure_windows_shell(&mut command, &shell);
+        {
+            configure_windows_shell(&mut command, &shell);
+            if let Some(context) = crate::windows_installer::shell_context() {
+                command.env("WINMNG_INSTALL_CONTEXT", context);
+            }
+        }
         #[cfg(not(windows))]
         {
             command.arg("-i");
@@ -1232,6 +1237,21 @@ mod tests {
             handler.contains("axum::Extension(lease):axum::Extension<crate::auth::SessionLease>")
         );
         assert!(handler.contains("lease.run_until_revoked(attach(ws,connection,query))"));
+    }
+
+    #[test]
+    fn windows_terminal_children_receive_installer_context_before_spawn() {
+        let setup = include_str!("backend.rs")
+            .split_once("fn spawn_terminal_shell(")
+            .unwrap()
+            .1
+            .split_once("match slave.spawn_command(command)")
+            .unwrap()
+            .0
+            .split_whitespace()
+            .collect::<String>();
+        assert!(setup.contains("#[cfg(windows)]{configure_windows_shell(&mutcommand,&shell);"));
+        assert!(setup.contains("ifletSome(context)=crate::windows_installer::shell_context(){command.env(\"WINMNG_INSTALL_CONTEXT\",context);}"));
     }
 
     #[test]

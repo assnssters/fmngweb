@@ -3,6 +3,7 @@
 // node tests/native_remote_smoke.cjs ./target/debug/winmng
 // NATIVE_REMOTE_RELAY=1 repeats the same native checks through an outbound tunnel.
 // NATIVE_REMOTE_CODECS_ONLY=1 runs only JPEG, legacy request and frame window checks.
+// NATIVE_REMOTE_GESTURES_ONLY=1 isolates embedded mobile scroll/drag → real X11 input.
 // NATIVE_REMOTE_H264=1 tests built-in Rust protocol-1 with FFmpeg disabled.
 // An absolute installed FFmpeg is used only by this test as a decoding oracle.
 // NATIVE_REMOTE_H264=ffmpeg opts into explicit FFmpeg/libx264 legacy checks.
@@ -16,6 +17,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const net = require('node:net');
+const vm = require('node:vm');
 const crypto = require('node:crypto');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
@@ -103,7 +105,7 @@ int main(void) {
             } else if (e.type==ButtonPress || e.type==ButtonRelease) {
                 printf("{\"kind\":\"button\",\"down\":%s,\"button\":%u,\"x\":%d,\"y\":%d}\n",e.type==ButtonPress?"true":"false",e.xbutton.button,e.xbutton.x,e.xbutton.y);
             } else if (e.type==MotionNotify) {
-                printf("{\"kind\":\"motion\",\"x\":%d,\"y\":%d}\n",e.xmotion.x,e.xmotion.y);
+                printf("{\"kind\":\"motion\",\"x\":%d,\"y\":%d,\"state\":%u}\n",e.xmotion.x,e.xmotion.y,e.xmotion.state);
             } else if (e.type==SelectionRequest) {
                 XSelectionRequestEvent *r=&e.xselectionrequest;
                 XEvent reply; memset(&reply,0,sizeof(reply));
@@ -1102,6 +1104,7 @@ async function main() {
     const nativeH264 = process.env.NATIVE_REMOTE_H264 === '1';
     const ffmpegH264 = process.env.NATIVE_REMOTE_H264 === 'ffmpeg';
     const h264Only = nativeH264 || ffmpegH264;
+    const gesturesOnly = process.env.NATIVE_REMOTE_GESTURES_ONLY === '1';
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-native-remote-'));
     let xvfb, fixture, server, relay, desktop, control, secondDesktop, secondControl, blockedVideo;
     let serverOutput = '', relayOutput = '', fixtureErrors = '';
@@ -1219,11 +1222,13 @@ async function main() {
         if (['1', 'ack'].includes(process.env.NATIVE_REMOTE_BENCH)) {
             return await benchmarkScrolling(base, cookie, paint, frameColor, process.env.NATIVE_REMOTE_BENCH === 'ack');
         }
-        await paint(0x00ff00);
-        await verifyFrameWindow(base, cookie, codecCapabilities, paint, frameColor);
-        await verifyJpeg(base, cookie, paint, frameColor);
-        assert.equal(await fs.readFile(trace, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }), '', 'no invocation of external capture/encoding helpers');
-        console.log(`Native X11 JPEG smoke passed ${viaRelay ? 'through outbound relay' : 'directly'} with legacy requests, damage rectangles, idle suppression and fresh pixels after delayed ACKs.`);
+        if (!gesturesOnly) {
+            await paint(0x00ff00);
+            await verifyFrameWindow(base, cookie, codecCapabilities, paint, frameColor);
+            await verifyJpeg(base, cookie, paint, frameColor);
+            assert.equal(await fs.readFile(trace, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }), '', 'no invocation of external capture/encoding helpers');
+            console.log(`Native X11 JPEG smoke passed ${viaRelay ? 'through outbound relay' : 'directly'} with legacy requests, damage rectangles, idle suppression and fresh pixels after delayed ACKs.`);
+        }
         if (process.env.NATIVE_REMOTE_CODECS_ONLY === '1') {
             return;
         }
@@ -1235,6 +1240,175 @@ async function main() {
         const down = await until(() => events.slice(mark).find(event => event.kind === 'button' && event.down && event.button === 1), 'native button press');
         assert.ok(Math.abs(down.x - 160) <= 2 && Math.abs(down.y - 240) <= 2, JSON.stringify(down));
         await until(() => events.slice(mark).some(event => event.kind === 'button' && !event.down && event.button === 1), 'native button release');
+        // Run the controller embedded in this exact binary through the real
+        // input API, never through the user's desktop. Browser event ownership
+        // is covered separately by remote_browser_smoke.cjs.
+        const viewerResponse = await fetch(base + '/monitor', { headers: { cookie }, signal: AbortSignal.timeout(10000) });
+        assert.equal(viewerResponse.status, 200);
+        const viewerHtml = await viewerResponse.text();
+        const touchFrom = viewerHtml.indexOf('    function createDesktopTouchController(');
+        const touchTo = viewerHtml.indexOf('    const desktopTouch =', touchFrom);
+        assert.ok(touchFrom >= 0 && touchTo > touchFrom, 'binary embeds the touch controller being tested');
+        const touchSandbox = vm.createContext({});
+        vm.runInContext(viewerHtml.slice(touchFrom, touchTo), touchSandbox);
+        const finger = (identifier, clientX, clientY) => ({ identifier, clientX, clientY });
+        const touchPad = () => {
+            const packets = [], zooms = [];
+            const timers = new Map();
+            let clock = 1000, nextTimer = 0, sent = 0;
+            const controller = touchSandbox.createDesktopTouchController({
+                now: () => clock, getBounds: () => ({ width: 400, height: 200 }), getZoom: () => 2,
+                zoom: value => zooms.push(value), send: (action, fields) => packets.push({ action, ...fields, monitor: 1 }),
+                setTimeout(fn, delay) { timers.set(++nextTimer, { fn, due: clock + delay }); return nextTimer; },
+                clearTimeout(id) { timers.delete(id); }
+            });
+            controller.sync({ x_percent: .35, y_percent: .4 });
+            return { controller, packets, zooms, pendingTimers: () => timers.size,
+                advance(ms) {
+                    const target = clock + ms;
+                    let callbacks = 0;
+                    // Run newly scheduled due callbacks too, in deadline order,
+                    // so a large advance cannot hide a trailing click timer.
+                    for (;;) {
+                        const next = [...timers].filter(([, timer]) => timer.due <= target)
+                            .sort((a, b) => a[1].due - b[1].due || a[0] - b[0])[0];
+                        if (!next) break;
+                        assert.ok(++callbacks <= 1000, 'controller timers must settle');
+                        const [id, timer] = next;
+                        timers.delete(id); clock = timer.due; timer.fn();
+                    }
+                    clock = target;
+                },
+                async flush() {
+                    // Keep the complete packet history for exact assertions,
+                    // but inject each new packet into the isolated X server once.
+                    while (sent < packets.length) await action(packets[sent++]);
+                }
+            };
+        };
+        for (const direction of [-1, 1]) {
+            const pad = touchPad();
+            pad.controller.start([finger(1, 80, 80)]); pad.controller.end([]);
+            assert.deepEqual(pad.packets, [], 'tap before a two-finger join sends no precursor left click');
+            pad.advance(350);
+            pad.controller.start([finger(1, 80, 80)]);
+            pad.advance(60);
+            assert.deepEqual(pad.packets, [], 'second contact remains tentative before its partner joins');
+            pad.controller.start([finger(1, 80, 80), finger(2, 160, 160)]);
+            pad.controller.move([finger(1, 80, 80 + direction * 20), finger(2, 160, 160)]);
+            pad.controller.move([finger(2, 160, 160 + direction * 12), finger(1, 80, 80 + direction * 20)]);
+            pad.controller.end([]);
+            assert.equal(pad.zooms.length, 0, 'staggered scroll does not pinch');
+            assert.equal(pad.packets[0]?.action, 'mousemove', 'scroll explicitly establishes the remote cursor');
+            const wheels = pad.packets.filter(packet => packet.action === 'scroll');
+            assert.ok(wheels.length > 0 && wheels.every(packet => packet.delta * direction > 0));
+            const expected = wheels.reduce((sum, packet) => sum + Math.abs(packet.delta) / 120, 0);
+            mark = events.length;
+            pad.advance(500);
+            await pad.flush();
+            const button = direction < 0 ? 5 : 4;
+            await until(() => events.slice(mark).filter(event => event.kind === 'button' && event.button === button).length >= expected * 2, 'native two-finger wheel press and release');
+            await pause(500);
+            assert.ok(pad.packets.every(packet => ['mousemove', 'scroll'].includes(packet.action)), 'two-finger join suppresses precursor clicks and drag buttons, including delayed packets');
+            assert.equal(pad.pendingTimers(), 0, 'two-finger join leaves no tentative tap or hold timer');
+            const received = events.slice(mark).filter(event => event.kind === 'button');
+            assert.equal(received.length, expected * 2);
+            assert.ok(received.every(event => event.button === button && Math.abs(event.x - 224) <= 2 && Math.abs(event.y - 192) <= 2), 'wheel reaches the retained cursor, in the intended direction');
+        }
+        for (const kind of ['single', 'double']) {
+            const pad = touchPad();
+            mark = events.length;
+            pad.controller.start([finger(1, 80, 80)]); pad.controller.end([]);
+            assert.deepEqual(pad.packets, [], `${kind}: first lift sends nothing immediately`);
+            if (kind === 'single') {
+                pad.advance(419);
+                assert.deepEqual(pad.packets, [], 'single tap still sends nothing before the 420 ms deadline');
+                pad.advance(1);
+            } else {
+                pad.advance(350);
+                pad.controller.start([finger(2, 80, 80)]);
+                assert.deepEqual(pad.packets, [], 'quick second contact suspends the pending first click');
+                pad.advance(119);
+                assert.deepEqual(pad.packets, [], 'neither quick tap clicks while the second contact crosses the original tap deadline');
+                pad.controller.end([]);
+            }
+            const expected = kind === 'single' ? ['click'] : ['click', 'click'];
+            assert.deepEqual(pad.packets.map(packet => packet.action), expected, `${kind}: clicks commit together at the intended deadline or terminal batch`);
+            assert.equal(pad.pendingTimers(), 0, `${kind}: commit leaves no trailing timer`);
+            await pad.flush();
+            await until(() => events.slice(mark).filter(event => event.kind === 'button').length >= expected.length * 2, `native ${kind} tap clicks`);
+            pad.advance(500);
+            await pad.flush();
+            await pause(500);
+            assert.deepEqual(pad.packets.map(packet => packet.action), expected, `${kind}: no ghost click after delayed flush`);
+            const buttons = events.slice(mark).filter(event => event.kind === 'button');
+            assert.deepEqual(buttons.map(event => event.down), expected.flatMap(() => [true, false]), `${kind}: native click count remains exact after the delay`);
+            assert.ok(buttons.every(event => event.button === 1 && Math.abs(event.x - 224) <= 2 && Math.abs(event.y - 192) <= 2), `${kind}: clicks stay at the retained remote cursor`);
+        }
+        for (const finish of ['hold', 'slide', 'cancel']) {
+            const pad = touchPad();
+            mark = events.length;
+            pad.controller.start([finger(1, 80, 80)]);
+            for (let i = 0; i < 12; i++) { pad.advance(10); pad.controller.move([finger(1, 80 + (i % 2 ? 0 : 2), 80)]); }
+            pad.controller.end([]);
+            assert.deepEqual(pad.packets, [], `${finish}: jitter-safe first tap sends no click`);
+            pad.advance(350);
+            assert.deepEqual(pad.packets, [], `${finish}: first click is still tentative before the second start`);
+            pad.controller.start([finger(2, 110, 80)]);
+            assert.deepEqual(pad.packets, [], `${finish}: second start suspends rather than flushes the first click`);
+            if (finish === 'slide') {
+                pad.advance(40);
+                pad.controller.move([finger(2, 114, 80)]);
+                assert.deepEqual(pad.packets.map(packet => packet.action), ['mousedown', 'mousemove'], '4 px slide presses before moving, without waiting for the hold timer');
+            } else {
+                pad.advance(119);
+                assert.deepEqual(pad.packets, [], `${finish}: no click or press during the second-contact grace, even past the first deadline`);
+                pad.advance(1);
+                assert.deepEqual(pad.packets.map(packet => packet.action), ['mousedown'], `${finish}: held second contact emits only down at 120 ms`);
+            }
+            await pad.flush();
+            await until(() => events.slice(mark).some(event => event.kind === 'button'), `${finish}: second contact holds native left button`);
+            const firstButtons = events.slice(mark).filter(event => event.kind === 'button');
+            assert.deepEqual(firstButtons.map(event => event.down), [true], `${finish}: native press has no precursor click/release`);
+            assert.ok(firstButtons.every(event => event.button === 1 && Math.abs(event.x - 224) <= 2 && Math.abs(event.y - 192) <= 2), 'drag presses at the original remote cursor');
+            pad.advance(650);
+            await pad.flush();
+            assert.deepEqual(pad.packets.filter(packet => packet.action !== 'mousemove').map(packet => packet.action), ['mousedown'], `${finish}: holding beyond all tap deadlines cannot emit a click`);
+            if (finish === 'cancel') pad.controller.cancel();
+            else {
+                if (finish === 'hold') pad.controller.move([finger(2, 114, 80)]);
+                pad.advance(25);
+                pad.controller.move([finger(2, 130, 86)]);
+                pad.controller.end([]);
+            }
+            await pad.flush();
+            await until(() => events.slice(mark).filter(event => event.kind === 'button').length >= 2, `native touch ${finish} release`);
+            // Deliver any late packet too: checking only the pre-delay buffer
+            // would miss a real ghost click in the isolated X11 event stream.
+            pad.advance(500);
+            await pad.flush();
+            await pause(500);
+            assert.deepEqual(pad.packets.filter(packet => packet.action !== 'mousemove').map(packet => packet.action), ['mousedown', 'mouseup'], `${finish}: only down/moves/up, including 500 ms after release`);
+            assert.equal(pad.packets[0]?.action, 'mousedown', 'drag presses before every move');
+            assert.equal(pad.packets.at(-1)?.action, 'mouseup', 'drag ends with its one release');
+            assert.equal(pad.pendingTimers(), 0, `${finish}: release leaves no trailing tap timer`);
+            const dragEvents = events.slice(mark), buttons = dragEvents.filter(event => event.kind === 'button');
+            assert.deepEqual(buttons.map(event => event.down), [true, false], `${finish}: native drag has exactly one press/release, never a precursor or ghost click`);
+            assert.ok(buttons.every(event => event.button === 1), 'drag never emits another mouse button');
+            if (finish === 'cancel') {
+                assert.deepEqual(pad.packets.map(packet => packet.action), ['mousedown', 'mouseup'], 'stationary cancellation only releases the held button');
+                assert.ok(Math.abs(buttons.at(-1).x - 224) <= 2 && Math.abs(buttons.at(-1).y - 192) <= 2, 'cancel releases at the unchanged retained cursor');
+            } else {
+                assert.ok(dragEvents.some(event => event.kind === 'motion' && event.state & 256 && event.x > 225), 'pointer moves while X11 Button1 is held');
+                assert.ok(Math.abs(buttons.at(-1).x - 256) <= 2 && Math.abs(buttons.at(-1).y - 206) <= 2, 'drag releases at its final relative coordinate');
+            }
+        }
+        console.log('Embedded mobile controller → real isolated X11 input passed: two-finger joins/short staggered scroll, deferred single/quick double-tap, click-free jitter-safe hold/slide/cancel, held motion and exact native press/release with 500 ms ghost checks.');
+        if (gesturesOnly) {
+            assert.equal(await fs.readFile(trace, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; }), '', 'mobile input never invokes external capture/input helpers');
+            console.log(`Focused native mobile input smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}; capture/network stress checks are excluded from this mode.`);
+            return;
+        }
         mark = events.length;
         await action({ action: 'key', key: 'Return' });
         await until(() => events.slice(mark).some(event => event.kind === 'key' && event.keysym === 0xff0d), 'native Return');

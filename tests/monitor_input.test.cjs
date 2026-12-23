@@ -255,7 +255,7 @@ test('canvas draw failures recover instead of stranding the frame acknowledgemen
 
 test('dedicated desktop control socket negotiates independently, retries and releases its resources', () => {
     const connections = [], configured = [], cleared = [], acknowledgements = [], scheduled = new Map();
-    let timerId = 0;
+    let timerId = 0, disconnects = 0;
     class WebSocket {
         constructor(url) { this.url = url; this.sent = []; connections.push(this); }
         send(packet) { this.sent.push(JSON.parse(packet)); }
@@ -273,7 +273,7 @@ test('dedicated desktop control socket negotiates independently, retries and rel
     vm.runInContext(section('    const DESKTOP_RECONNECT_MS =', '    let wsConn =')
         + section('    function createDesktopControlSocket(', '    function createDesktopFrameRenderer('), sandbox);
     const config = { monitor: 2, session_id: 7 };
-    const stop = sandbox.createDesktopControlSocket(config, () => true);
+    const stop = sandbox.createDesktopControlSocket(config, () => true, () => { disconnects++; });
     assert.equal(connections[0].url, 'wss://relay.invalid/winmng/test/wsp/ws/rdp/input');
     connections[0].onopen();
     assert.deepEqual(connections[0].sent, [config]);
@@ -285,10 +285,12 @@ test('dedicated desktop control socket negotiates independently, retries and rel
     connections[0].message({ type: 'input_ack', id: 3, ok: true });
     assert.equal(acknowledgements[0].id, 3);
     connections[0].onclose();
+    assert.equal(disconnects, 1, 'control loss cancels local gestures before reconnect');
     const [id, retry] = [...scheduled].find(([, item]) => item.delay === 2000);
     scheduled.delete(id); retry.fn();
     assert.equal(connections.length, 2, 'control lane retries without reopening capture');
     stop();
+    assert.equal(disconnects, 1, 'explicit stop does not invoke a stale disconnect callback');
     assert.equal(connections[1].closed, true);
     assert.equal(connections[1].onclose, null);
     assert.equal(scheduled.size, 0, 'leaving the desktop cancels control connection timers');

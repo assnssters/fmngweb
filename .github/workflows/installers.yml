@@ -43,7 +43,7 @@ jobs:
   installer:
     name: ${{ matrix.os }} ${{ matrix.arch }} installer
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.os == 'windows' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -160,6 +160,19 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Test Windows installer helpers on the native target
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Start-Transcript -Path 'artifacts/windows-installer-tests-${{ matrix.arch }}.log' -Force | Out-Null
+          try {
+            cargo test --locked --target ${{ matrix.target }} windows_installer::
+            if ($LASTEXITCODE -ne 0) { throw 'Native Windows installer helper tests failed' }
+          } finally {
+            Stop-Transcript | Out-Null
+          }
+
       - name: Build static release
         run: cargo build --release --locked --target ${{ matrix.target }}
 
@@ -252,6 +265,44 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
+      - name: Download and verify the released v2.0.1 Windows MSI
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INSTALLER_ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repository = 'assnssters/fmngweb'
+          $tag = 'v2.0.1'
+          if ($env:INSTALLER_ARCH -notin @('x64', 'arm64')) { throw 'Unsupported baseline MSI architecture' }
+          $assetName = "winmng-2.0.1-windows-$env:INSTALLER_ARCH.msi"
+          $metadata = & gh api "repos/$repository/releases/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot read the v2.0.1 release metadata' }
+          $release = ($metadata -join "`n") | ConvertFrom-Json
+          if ($release.tag_name -cne $tag -or $release.draft) { throw 'Expected the published v2.0.1 release' }
+          $assets = @($release.assets | Where-Object { $_.name -ceq $assetName })
+          if ($assets.Count -ne 1) { throw "Expected exactly one released asset named $assetName" }
+          $asset = $assets[0]
+          # Use the real release asset, never a freshly rebuilt old-version fixture.
+          # All gh arguments are data, with a fixed repository/tag and validated arch.
+          $destination = Join-Path $env:RUNNER_TEMP ('winmng-msi-baseline-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $destination | Out-Null
+          & gh release download $tag --repo $repository --pattern $assetName --dir $destination
+          if ($LASTEXITCODE -ne 0) { throw "Cannot download $assetName from $repository" }
+          $previousMsi = Join-Path $destination $assetName
+          if ((Get-Item -LiteralPath $previousMsi).Length -ne $asset.size) { throw 'Baseline MSI size does not match GitHub metadata' }
+          $digest = [string]$asset.digest
+          if ($digest) {
+            if ($digest -notmatch '^sha256:[0-9a-fA-F]{64}$') { throw 'Unsupported GitHub baseline asset digest' }
+            $actual = (Get-FileHash -LiteralPath $previousMsi -Algorithm SHA256).Hash
+            if ($actual -ine $digest.Substring(7)) { throw 'Baseline MSI SHA-256 does not match GitHub metadata' }
+            Write-Output "Verified $assetName against GitHub asset digest $digest"
+          } else {
+            Write-Output "::warning::GitHub supplied no digest for $assetName; downloaded from the authenticated release endpoint"
+          }
+          "WINMNG_PREVIOUS_MSI=$previousMsi" | Out-File -FilePath $env:GITHUB_ENV -Append
+
       - name: Build and verify Windows MSI
         if: runner.os == 'Windows'
         shell: pwsh
@@ -260,14 +311,25 @@ jobs:
           $transcript = 'artifacts/msi-smoke-${{ matrix.arch }}.log'
           Start-Transcript -Path $transcript -Force | Out-Null
           try {
+            if (-not $env:WINMNG_PREVIOUS_MSI) { throw 'A verified v2.0.1 MSI is required for upgrade smoke tests' }
             Write-Output '== Windows MSI: unit tests'
-            node --test tests/windows_installer.test.cjs
+            node --test tests/windows_installer.test.cjs tests/windows_installer_cli.test.cjs
             if ($LASTEXITCODE -ne 0) { throw 'Windows installer tests failed' }
             $installer = "artifacts/winmng-$env:INSTALLER_VERSION-windows-${{ matrix.arch }}.msi"
             Write-Output "== Windows MSI: building $installer"
             & ./installer/windows/build.ps1 -Binary 'target/${{ matrix.target }}/release/winmng.exe' -Architecture '${{ matrix.arch }}' -Version $env:INSTALLER_VERSION -Output $installer
             if ($LASTEXITCODE -ne 0) { throw 'MSI build failed' }
             Write-Output "== Windows MSI: built $installer ($((Get-Item -LiteralPath $installer).Length) bytes)"
+            # Run sequentially before the other MSI smokes: background preflight
+            # rejects even empty WinMNG registry containers, which those smokes
+            # can leave behind. Each script cleans only its owned installation
+            # on success; a failure aborts here and retains staging/data for logs.
+            Write-Output '== Windows MSI: v2.0.1 -> current background CMD handoff'
+            & ./installer/windows_background_smoke.ps1 -Binary 'target/${{ matrix.target }}/release/winmng.exe' -Msi $installer -PreviousMsi $env:WINMNG_PREVIOUS_MSI
+            if ($LASTEXITCODE -ne 0) { throw 'Background CMD v2.0.1 upgrade smoke failed' }
+            Write-Output '== Windows MSI: v2.0.1 -> current FromShell / ConPTY DELETE'
+            & ./installer/windows_background_smoke.ps1 -Binary 'target/${{ matrix.target }}/release/winmng.exe' -Msi $installer -PreviousMsi $env:WINMNG_PREVIOUS_MSI -FromShell
+            if ($LASTEXITCODE -ne 0) { throw 'FromShell v2.0.1 upgrade smoke failed' }
             Write-Output '== Windows MSI: UI install/abort smoke'
             & ./installer/windows_ui_smoke.ps1 -Msi $installer
             if ($LASTEXITCODE -ne 0) { throw 'MSI UI smoke failed' }
@@ -299,26 +361,40 @@ jobs:
         if: failure() && runner.os == 'Windows'
         shell: pwsh
         run: |
-          # windows_smoke.ps1 removes its isolated temp folder in finally, so the
-          # transcript above is the guaranteed log. Retained msiexec /l*v logs
-          # from the UI smoke (or a failed cleanup) are copied when present.
+          $ErrorActionPreference = 'Stop'
+          # Copy only top-level diagnostic allowlists, never whole staging/data
+          # trees: config, password hashes, private plans, secrets and binaries
+          # must not enter the failure artifact. Do not clean up failed installs.
           $destination = 'artifacts/msi-logs'
           New-Item -ItemType Directory -Path $destination -Force | Out-Null
-          Get-ChildItem -Path 'artifacts' -Filter '*.log' -File -ErrorAction SilentlyContinue |
-            Copy-Item -Destination $destination -Force
-          Get-ChildItem -Path ([IO.Path]::GetTempPath()) -Filter 'winmng-msi-*' -Directory -ErrorAction SilentlyContinue |
-            ForEach-Object {
-              Get-ChildItem -LiteralPath $_.FullName -Filter '*.log' -Recurse -ErrorAction SilentlyContinue |
-                Copy-Item -Destination $destination -Force
+          function Copy-SmokeDiagnostics([IO.DirectoryInfo]$Directory, [string[]]$Patterns) {
+            if ($Directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+            foreach ($pattern in $Patterns) {
+              Get-ChildItem -LiteralPath $Directory.FullName -Filter $pattern -File | ForEach-Object {
+                if ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+                $target = Join-Path $destination $Directory.Name
+                New-Item -ItemType Directory -Path $target -Force | Out-Null
+                Copy-Item -LiteralPath $_.FullName -Destination $target -Force
+              }
             }
-          Get-ChildItem -Path $destination -File | ForEach-Object { Write-Output ("MSI log for upload: " + $_.Name) }
+          }
+          Copy-SmokeDiagnostics (Get-Item -LiteralPath 'artifacts') @('msi-smoke-${{ matrix.arch }}.log', 'windows-installer-tests-${{ matrix.arch }}.log', 'failed-*.log')
+          # The existing UI/install smokes keep their msiexec logs at the top level.
+          Get-ChildItem -Path ([IO.Path]::GetTempPath()) -Filter 'winmng-msi-*' -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-SmokeDiagnostics $_ @('*.log') }
+          Get-ChildItem -Path ([IO.Path]::GetTempPath()) -Filter 'winmng-background-msi-*' -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-SmokeDiagnostics $_ @('baseline-install.log', 'owned-uninstall.log', 'choices-before.json', 'completed-status.json', 'cmd.stdout.txt', 'cmd.stderr.txt', 'shell.stdout.json', 'shell.stderr.txt') }
+          $programData = [Environment]::GetFolderPath([Environment+SpecialFolder]::CommonApplicationData)
+          Get-ChildItem -LiteralPath $programData -Filter 'WinMNG-update-*' -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Copy-SmokeDiagnostics $_ @('msi.log', 'status.json') }
+          Get-ChildItem -Path $destination -File -Recurse | ForEach-Object { Write-Output ("MSI diagnostic for upload: " + $_.FullName) }
 
       - name: Upload MSI smoke logs on failure
         if: failure() && runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: winmng-msi-logs-${{ matrix.os }}-${{ matrix.arch }}
-          path: artifacts/msi-logs/*.log
+          path: artifacts/msi-logs/
           if-no-files-found: warn
           compression-level: 6
           retention-days: 14

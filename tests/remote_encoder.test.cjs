@@ -33,7 +33,7 @@ function fixture(saved, apiSettings) {
         RDP_STORAGE_KEY: 'rdp_config_v2', clipC2S: false, clipS2C: false,
         remoteText: key => key, loading, showStreamStatus(key) { loading.textContent = key; loading.style.display = ''; },
         leavingRemote: false, remoteInputEnabled: false, location: { protocol: 'https:', pathname: '/monitor', host: 'example.test' },
-        cancelNativeMove() {}, clearDesktopInputSocket() {}, startClipS2C() {}, saveRemoteControls: async input => saves.push(input),
+        cancelRemoteTouchGesture() {}, cancelNativeMove() {}, clearDesktopInputSocket() {}, startClipS2C() {}, saveRemoteControls: async input => saves.push(input),
         canvas: {}, ctx: { drawImage(image, x, y) { draws.push([x, y]); } },
         ArrayBuffer, Blob, URL, Image: class {
             constructor() { images.push(this); }
