@@ -1321,14 +1321,14 @@ async function main() {
             pad.controller.start([finger(1, 80, 80)]); pad.controller.end([]);
             assert.deepEqual(pad.packets, [], `${kind}: first lift sends nothing immediately`);
             if (kind === 'single') {
-                pad.advance(419);
-                assert.deepEqual(pad.packets, [], 'single tap still sends nothing before the 420 ms deadline');
+                pad.advance(199);
+                assert.deepEqual(pad.packets, [], 'single tap still sends nothing before the 200 ms deadline');
                 pad.advance(1);
             } else {
                 pad.advance(350);
                 pad.controller.start([finger(2, 80, 80)]);
                 assert.deepEqual(pad.packets, [], 'quick second contact suspends the pending first click');
-                pad.advance(119);
+                pad.advance(79);
                 assert.deepEqual(pad.packets, [], 'neither quick tap clicks while the second contact crosses the original tap deadline');
                 pad.controller.end([]);
             }

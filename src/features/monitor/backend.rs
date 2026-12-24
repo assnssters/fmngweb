@@ -207,11 +207,14 @@ struct CaptureConfig {
     // configured fast cap, lowers quality, and forces the fastest preset so
     // remote desktop stays smooth on weak links.
     fast_mode: bool,
+    // Turbo mode: send every captured frame immediately, even unchanged
+    // pixels, for maximum FPS at higher CPU cost.
+    turbo_mode: bool,
 }
 impl Default for CaptureConfig {
     fn default() -> Self {
         Self {
-            fps: 25,
+            fps: 30,
             quality: 70,
             monitor: 1,
             scale: 0.7,
@@ -230,6 +233,7 @@ impl Default for CaptureConfig {
             encoder: "auto".into(),
             preset: "auto".into(),
             fast_mode: false,
+            turbo_mode: false,
         }
     }
 }
@@ -272,6 +276,9 @@ impl CaptureConfig {
         }
         if let Some(fast) = v.get("fast_mode").and_then(Value::as_bool) {
             self.fast_mode = fast;
+        }
+        if let Some(turbo) = v.get("turbo_mode").and_then(Value::as_bool) {
+            self.turbo_mode = turbo;
         }
         if let Some(ack) = v.get("frame_ack").and_then(Value::as_bool) {
             self.frame_ack = ack;
@@ -318,7 +325,10 @@ impl CaptureConfig {
         }
     }
     fn encoding_settings(&self) -> (u32, u8, &str) {
-        if self.fast_mode {
+        if self.turbo_mode {
+            // Turbo mode: maximum FPS with good quality and fastest preset.
+            (60, 90, "ultrafast")
+        } else if self.fast_mode {
             (config::MAX_REMOTE_FPS, 30, "ultrafast")
         } else {
             (self.fps, self.quality, &self.preset)
@@ -382,7 +392,7 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         backend: c.backend,
         allow_input: c.allow_input,
         frame_ack: false,
-        frame_window: 1,
+        frame_window: if c.turbo_mode { 4 } else { 1 },
         // Preferences are not a protocol handshake. Old viewers must remain
         // on JPEG until this connection explicitly negotiates video_protocol 1.
         h264: None,
@@ -390,6 +400,7 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         encoder: c.encoder,
         preset: c.preset,
         fast_mode: c.fast_mode,
+        turbo_mode: c.turbo_mode,
     }
 }
 fn remember(state: &RemoteState, key: &str, cfg: &CaptureConfig) {
@@ -1311,13 +1322,24 @@ fn capture_loop(
             || last_size != (width, height)
             || last_full.elapsed() >= Duration::from_secs(10);
         let h264 = cfg.h264.filter(|_| !video_failed);
+        // Turbo mode: always send a full frame even when nothing changed,
+        // for maximum FPS at higher CPU cost.
+        if cfg.turbo_mode && h264.is_none() {
+            force = true;
+        }
         // Video always encodes the entire image. Stop at the first changed RGB
         // pixel instead of finding a tight JPEG rectangle across every row.
-        let damage = if h264.is_some() {
+        let mut damage = if h264.is_some() {
             full_frame_damage(pixels, &previous, width, height, force)
         } else {
             damage_rect(pixels, &previous, width, height, force)
         };
+        // Turbo mode with JPEG: synthesize a full-frame damage rect when none
+        // was detected, so every captured frame is transmitted.
+        if cfg.turbo_mode && h264.is_none() && damage.is_none() {
+            damage = Some(Rect { x: 0, y: 0, width, height });
+            force = true;
+        }
         if let Some(mut rect) = damage {
             let mut fallback = None;
             let mut format = None;
@@ -1407,7 +1429,11 @@ fn capture_loop(
                 }
             }
         }
-        if let Some(wait) = Duration::from_secs_f64(1. / fps as f64).checked_sub(tick.elapsed()) {
+        // Turbo mode: send frames as fast as possible, only yielding briefly
+        // to avoid a busy loop. Otherwise pace to the configured FPS.
+        if cfg.turbo_mode {
+            std::thread::sleep(Duration::from_millis(1));
+        } else if let Some(wait) = Duration::from_secs_f64(1. / fps as f64).checked_sub(tick.elapsed()) {
             std::thread::sleep(wait)
         }
     }

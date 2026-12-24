@@ -1,5 +1,45 @@
 # Nhật ký cập nhật
 
+## Sửa Remote Desktop FPS, direct touch/native mouse, module UI, Lua — 2026-12-24
+
+- `src/features/monitor/backend.rs`: tối ưu FPS Remote Desktop lên 30-50 FPS:
+  - Mặc định FPS: 25 → 30; **Fast mode**: 60 FPS, chất lượng 90, preset ultrafast.
+  - **Turbo mode** mới: gửi mọi khung hình ngay lập tức (không chờ FPS), chỉ
+    sleep 1ms giữa các khung, frame_window = 4 cho pipelining. Bật qua tuỳ chọn
+    **Turbo mode** trên thanh cài Remote.
+  - `frame_window` mặc định: 1 → 4 khi bật turbo mode.
+- `src/features/monitor/monitor.html`: tối ưu trực tiếp (direct touch/native mouse):
+  - Chuột: giảm độ trễ từ 30ms/24ms xuống **16ms** (~60fps) cho mousemove và
+    nhấn/chụp; gửi trực tiếp qua WebSocket input khi socket sẵn sàng (bỏ qua
+    hàng đợi HTTP), fallback về hàng đợi khi socket chưa sẵn sàng.
+  - Chạm: giảm tapWindow từ 420ms xuống **200ms**, dragHold từ 120ms xuống
+    **80ms** để phản hồi nhanh hơn trên thiết bị cảm ứng.
+  - Giao diện mới: nút **Turbo mode** trên thanh cài Remote Desktop.
+- `src/features/monitor/monitor.html`: đơn giản hóa trang chi tiết module:
+  - Tab module chỉ hiện giao diện module (index.html trong iframe) kèm theo
+    theme chính của WinMNG và topbar. Không còn nút quay lại kho module, không
+    có tab Cấu hình/Tệp/Đầu ra/Cập nhật ZIP.
+  - Nếu module không có GUI, hiện thông báo lỗi thay vì iframe trống.
+- `src/features/modules/lua.rs` (m mới): nhúng Lua 5.4 runtime (không JIT) vào
+  binary. Biên dịch `main.lua` thành bytecode và chạy vài trăm miligiây. API
+  toàn cục `winmng`: `call_api`, `get_config`, `set_config`, `call_action`,
+  `list_files`, `read_file`, `write_file`, `open_terminal`, `open_file_manager`.
+- `modules/qemu-emulator/` (m mới): module máy ảo QEMU thử nghiệm chạy qua Lua.
+  Chứa `main.json` (manifest), `main.lua` (logic), `index.html` (giao diện).
+  Các chức năng: phát hiện QEMU, khởi động/tắt VM, chọn đĩa, mở terminal,
+  quản lý tệp.
+- `src/features/modules/app_module_detail.html`: viết lại trang chi tiết module
+  thành giao diện đơn giản (iframe toàn màn hình, không tab phụ).
+- `tests/modules_ui.test.cjs`, `tests/files_picker_integration.test.cjs`:
+  cập nhật kiểm thử cho giao diện module đơn giản mới.
+- Kiểm chứng: `cargo fmt --all -- --check`, `cargo clippy --all-targets --locked
+  -D warnings`, `cargo test --locked` **329 đạt**; Node `tests/*.test.cjs`
+  **415 đạt, 2 bỏ qua**. Debug server `2.0.14` chạy lại với binary mới, HTTP
+  `/login` 200, `config.json` giữ nguyên.
+- Giới hạn: chưa kiểm Chromium thật sau sửa HTML (cần Xvfb/Chromium), chưa
+  kiểm điện thoại vật lý hoặc kéo desktop Windows. Lua API gọi API WinMNG chưa
+  kết nối thực (placeholder), cần tích hợp backend khi có yêu cầu cụ thể.
+
 ## Đã công bố v2.0.14 — 2026-12-24
 
 - [WinMNG v2.0.14](https://github.com/assnssters/fmngweb/releases/tag/v2.0.14)

@@ -198,7 +198,7 @@ async function main() {
         await touches('touchEnd', []);
         await settle();
         assert.deepEqual(await evaluate('__remoteActions'), [], 'single tap defers its click while a second contact can still turn it into a drag');
-        await until(() => evaluate('__remoteActions.length > 0'), 'single tap commits after its 420 ms window');
+        await until(() => evaluate('__remoteActions.length > 0'), 'single tap commits after its 200 ms window');
         let actions = await evaluate('__remoteActions');
         assert.deepEqual(actions.map(item => item.action), ['click'], 'an independent single tap still clicks exactly once');
         const click = actions[0];

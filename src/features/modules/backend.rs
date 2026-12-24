@@ -1058,6 +1058,8 @@ pub fn router() -> Router<AppState> {
         .route("/api/modules/shell_exec", post(shell_exec))
         .route("/api/modules/config", post(config_set))
         .route("/api/modules/action", post(action))
+        .route("/api/modules/lua/call", post(lua_call))
+        .route("/api/modules/lua/main", post(lua_main))
         .route(
             "/api/modules/upload_data",
             post(upload_data).layer(DefaultBodyLimit::disable()),
@@ -1274,6 +1276,50 @@ async fn action(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<
             run_foreground(command, dir, log, action["timeout"].as_u64().unwrap_or(300)).await?,
         ))
     }
+}
+
+async fn lua_main(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let id = id(&v)?;
+    let _op = s.modules.operation(id)?;
+    let m = s.modules.manifest(id).await?;
+    if m["runtime"].as_str() != Some("builtin:lua") {
+        return Err(bad("module is not a Lua module"));
+    }
+    let dir = s.modules.dir(id)?;
+    let entry = m["entry"].as_str().unwrap_or("main.lua");
+    let path = resolve(&dir, entry)?;
+    let source = fs::read_to_string(&path).await
+        .map_err(|e| bad(format!("cannot read module entry: {e}")))?;
+    let args_json = serde_json::to_string(&v.get("args").unwrap_or(&Value::Null))
+        .unwrap_or("{}".to_string());
+    let result = crate::modules::lua::run_lua_main(&source, &args_json)
+        .map_err(|e| bad(format!("Lua execution error: {e}")))?;
+    let result_value: Value = serde_json::from_str(&result).unwrap_or(Value::Null);
+    Ok(Json(json!({"status":"ok","result":result_value})))
+}
+
+async fn lua_call(State(s): State<AppState>, Json(v): Json<Value>) -> Result<Json<Value>> {
+    let id = id(&v)?;
+    let _op = s.modules.operation(id)?;
+    let m = s.modules.manifest(id).await?;
+    if m["runtime"].as_str() != Some("builtin:lua") {
+        return Err(bad("module is not a Lua module"));
+    }
+    let function_name = v["function"].as_str().unwrap_or("");
+    if function_name.is_empty() {
+        return Err(bad("function name is required"));
+    }
+    let dir = s.modules.dir(id)?;
+    let entry = m["entry"].as_str().unwrap_or("main.lua");
+    let path = resolve(&dir, entry)?;
+    let source = fs::read_to_string(&path).await
+        .map_err(|e| bad(format!("cannot read module entry: {e}")))?;
+    let args_json = serde_json::to_string(&v.get("args").unwrap_or(&Value::Null))
+        .unwrap_or("{}".to_string());
+    let result = crate::modules::lua::run_lua_function(&source, function_name, &args_json)
+        .map_err(|e| bad(format!("Lua execution error: {e}")))?;
+    let result_value: Value = serde_json::from_str(&result).unwrap_or(Value::Null);
+    Ok(Json(json!({"status":"ok","function":function_name,"result":result_value})))
 }
 
 struct Uploaded {

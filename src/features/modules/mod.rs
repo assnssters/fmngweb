@@ -1,5 +1,7 @@
 mod backend;
+mod lua;
 pub use backend::*;
+pub use lua::{run_lua_main, run_lua_function};
 
 pub const SECTION: crate::builtins::Section = crate::builtins::Section {
     id: "modules",

@@ -4,423 +4,95 @@
 {% block content %}
 <script>
 window.WinMNGSettings?.registerTranslations({vi:{
-  'Loading…':'Đang tải…','This module has no HTML interface.':'Module này không có giao diện HTML.',
-  'Save configuration':'Lưu cấu hình','Delete module':'Xoá module','(empty)':'(trống)',
-  'Save file':'Lưu tệp','Error: ':'Lỗi: ','Delete this module?':'Xoá module này?',
-  'Refresh':'Tải lại','Module interface':'Giao diện module',
-  'Parent folder':'Thư mục cha',
-  'The module interface is unavailable. Configuration is still available. Update the module in Module Store or upload its complete ZIP to restore the interface.':'Không tải được giao diện module. Bạn vẫn có thể chỉnh cấu hình. Hãy cập nhật module trong Kho module hoặc tải lên gói ZIP đầy đủ để khôi phục giao diện.',
-  'Interface':'Giao diện','Configuration':'Cấu hình','Output':'Đầu ra','Files':'Tệp','Upload':'Tải lên','Update ZIP':'Cập nhật ZIP',
-  'Running':'Đang chạy','Stopped':'Đã dừng','Previous':'Trang trước','Next':'Trang sau','Filter files':'Lọc tên tệp',
-  'Choose ZIP':'Chọn tệp ZIP','No file selected':'Chưa chọn tệp','Choose a ZIP file first.':'Hãy chọn tệp ZIP trước.',
-  'Browse':'Chọn…','File picker is unavailable.':'Không mở được hộp chọn tệp.',
-  'ZIP packages must be no larger than 128 MiB.':'Gói ZIP không được quá 128 MiB.',
-  'Uploading…':'Đang tải lên…','Updating…':'Đang cập nhật…','Update complete':'Đã cập nhật xong',
-  'Update failed: ':'Cập nhật thất bại: ','Configuration saved':'Đã lưu cấu hình','Saving…':'Đang lưu…',
-  'File saved':'Đã lưu tệp','Action completed. See the Output tab.':'Đã thực hiện xong. Xem kết quả ở tab Đầu ra.',
-  'An operation is already in progress.':'Đang có thao tác khác chạy. Hãy chờ thao tác đó xong.',
-  'Module is running or an installation is busy. Finish that operation, then retry.':'Module đang chạy hoặc đang cài gói. Hãy kết thúc thao tác đó rồi thử lại.',
-  'The request timed out. Refresh to check the result before retrying.':'Yêu cầu đã hết thời gian chờ. Hãy tải lại để kiểm tra kết quả trước khi thử lại.',
-  'Upload failed. Check your connection and try again.':'Tải lên thất bại. Kiểm tra kết nối rồi thử lại.',
-  'Upload cancelled':'Đã huỷ tải lên',
-  'Auto refresh':'Tự động tải lại','No matching files':'Không có tệp phù hợp',
-  'The ZIP must contain a manifest with the same module ID.':'Gói ZIP phải chứa manifest có cùng ID module.',
-  'Existing configuration, data/ and files outside the package are kept. Other package files replace files with the same path.':'Cấu hình hiện có, thư mục data/ và các tệp nằm ngoài gói được giữ nguyên. Các tệp khác trong gói sẽ thay thế tệp có cùng đường dẫn.',
-  'Use this module’s own actions to stop it before updating.':'Hãy dùng chính các hành động của module để dừng nó trước khi cập nhật.'
+  'Module interface':'Giao diện module','Module':'Module','Running':'Đang chạy','Stopped':'Đã dừng',
+  'The module interface is unavailable.':'Không tải được giao diện module.',
+  'Update the module in Module Store or upload its complete ZIP to restore the interface.':'Hãy cập nhật module trong Kho module hoặc tải lên gói ZIP đầy đủ để khôi phục giao diện.',
 }});
 </script>
+<style>
+  .module-workspace{width:100%;height:100dvh;margin:0;padding:0;overflow:hidden;background:var(--bg-color)}
+  .module-detail{display:flex;flex-direction:column;height:100%}
+  .module-head{display:flex;align-items:center;gap:10px;padding:8px 16px;background:var(--card-bg);border-bottom:1px solid var(--card-border);flex-shrink:0}
+  .module-head h2{margin:0;font-size:16px;overflow-wrap:anywhere}
+  .module-muted{font-size:12px;color:var(--text-secondary,#888);overflow-wrap:anywhere}
+  .module-gui{flex:1;width:100%;border:none;background:var(--bg-color)}
+  .module-notice{padding:8px 16px;color:var(--text-secondary,#888);font-size:13px;flex-shrink:0}
+  .module-notice[data-error=true]{color:#d9534f}
+  [hidden]{display:none!important}
+</style>
 <div class="module-detail">
-  <style>
-    .module-workspace{width:calc(100% - 24px);max-width:1600px;height:auto;margin:12px auto}
-    .module-detail .module-gui{display:block;box-sizing:border-box;width:100%;height:calc(100dvh - 238px);min-height:360px;border:1px solid var(--card-border);border-radius:7px;background:var(--bg-color)}
-    .module-detail .module-notice:empty{display:none}.module-detail .module-configuration{max-width:900px}
-    @media(max-width:720px){.module-workspace{width:calc(100% - 16px);margin:8px auto}.module-detail .module-gui{height:calc(100dvh - 244px);min-height:320px}}
-    .module-detail .theme-btn{width:auto;flex-shrink:0}
-    .module-detail{display:grid;gap:12px}.module-head,.module-tabs{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.module-tabs{justify-content:flex-start;border-bottom:1px solid var(--card-border);padding-bottom:10px}.module-tabs [aria-selected=true]{background:var(--primary-color,#3478f6);color:#fff}.module-panel{border:1px solid var(--card-border);border-radius:8px;background:var(--card-bg);padding:12px;min-width:0}.module-fields{display:grid;gap:10px}.module-field{display:grid;gap:4px}.module-field label{font-weight:600;font-size:13px}.module-field small{color:var(--text-secondary,#888)}.module-input{box-sizing:border-box;width:100%;padding:7px 9px;border:1px solid var(--card-border);border-radius:6px;background:var(--bg-color);color:var(--text-color)}.module-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}.module-actions button.busy{opacity:.55}.module-log{margin:0;max-height:65vh;overflow:auto;white-space:pre-wrap;word-break:break-word;background:#0b0b0b;color:#b8e8b8;border-radius:6px;padding:10px;font:12px/1.45 ui-monospace,Consolas,monospace}.module-files{display:grid;gap:3px;max-height:55vh;overflow:auto;font:12px ui-monospace,Consolas,monospace}.module-file{padding:5px 7px;border-bottom:1px solid var(--card-border);flex-wrap:nowrap}.module-file button{overflow-wrap:anywhere;min-width:0}.module-muted{font-size:12px;color:var(--text-secondary,#888);overflow-wrap:anywhere}.module-notice{min-height:1.3em;font-size:13px;overflow-wrap:anywhere}.module-notice[data-error=true]{color:#d9534f}.module-progress{width:100%;max-width:460px}.module-detail button:focus-visible,.module-detail a:focus-visible{outline:2px solid var(--primary-color,#3478f6);outline-offset:3px}.module-detail [hidden]{display:none!important}@media(max-width:720px){.module-panel{padding:10px}.module-tabs{gap:6px}.module-tabs button{flex:1;padding:8px 6px}}
-  </style>
-  <div class="module-head"><h2 style="margin:0;overflow-wrap:anywhere"><i class="fas fa-puzzle-piece"></i> <span id="module-name">{{ module_name|default('Module') }}</span></h2></div>
-  <div class="module-head"><div class="module-muted" id="module-meta">Loading…</div><span class="module-muted" id="module-running"></span></div>
+  <div class="module-head">
+    <i class="fas fa-puzzle-piece"></i>
+    <h2 id="module-name">{{ module_name|default('Module') }}</h2>
+    <span id="module-running" class="module-muted"></span>
+  </div>
   <div id="module-status" class="module-notice" role="status" aria-live="polite"></div>
-  <div class="module-tabs" role="tablist" aria-label="Module">
-    <button id="module-tab-interface" type="button" class="theme-btn" role="tab" aria-selected="true" aria-controls="module-panel-interface" data-i18n="Interface">Interface</button>
-    <button id="module-tab-overview" type="button" class="theme-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="module-panel-overview" data-i18n="Configuration">Configuration</button>
-    <button id="module-tab-files" type="button" class="theme-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="module-panel-files" data-i18n="Files">Files</button>
-    <button id="module-tab-output" type="button" class="theme-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="module-panel-output" data-i18n="Output">Output</button>
-    <button id="module-tab-update" type="button" class="theme-btn" role="tab" aria-selected="false" tabindex="-1" aria-controls="module-panel-update" data-i18n="Update ZIP">Update ZIP</button>
-  </div>
-  <section id="module-panel-interface" role="tabpanel" aria-labelledby="module-tab-interface">
-    <iframe id="module-gui" class="module-gui" title="Module interface" data-i18n-title="Module interface" allow="fullscreen" allowfullscreen hidden></iframe>
-  </section>
-  <div id="module-panel-overview" class="module-panel module-configuration" role="tabpanel" aria-labelledby="module-tab-overview" hidden>
-    <div id="module-no-gui" class="module-muted" data-i18n="This module has no HTML interface.">This module has no HTML interface.</div>
-    <div id="module-fields" class="module-fields"></div><div id="module-actions" class="module-actions"></div><button id="module-save" type="button" class="theme-btn" style="margin-top:10px" data-i18n="Save configuration">Save configuration</button><button id="module-delete" type="button" class="theme-btn" style="margin-top:8px;background:#b42318" data-i18n="Delete module">Delete module</button>
-  </div>
-  <section class="module-panel" id="module-panel-output" role="tabpanel" aria-labelledby="module-tab-output" hidden>
-    <div class="module-head"><b data-i18n="Output">Output</b><div class="module-head"><label class="module-muted"><input id="module-log-auto" type="checkbox" checked> <span data-i18n="Auto refresh">Auto refresh</span></label><button id="module-log-refresh" type="button" class="theme-btn" data-i18n="Refresh">Refresh</button></div></div>
-    <pre id="module-log" class="module-log" style="margin-top:8px">(empty)</pre>
-  </section>
-  <section class="module-panel" id="module-panel-files" role="tabpanel" aria-labelledby="module-tab-files" hidden>
-    <div class="module-head"><b data-i18n="Files">Files</b><div class="module-head"><button id="module-file-up" type="button" class="theme-btn" aria-label="Parent folder">↑</button><button id="module-file-refresh" type="button" class="theme-btn" data-i18n="Refresh">Refresh</button><button id="module-file-upload" type="button" class="theme-btn" data-i18n="Upload">Upload</button><input id="module-upload" type="file" multiple hidden></div></div>
-    <div id="module-file-path" class="module-muted" style="margin-top:6px">/</div>
-    <input id="module-file-filter" type="search" class="module-input" style="margin-top:8px" placeholder="Filter files" data-i18n-placeholder="Filter files" aria-label="Filter files" data-i18n-aria-label="Filter files" autocomplete="off">
-    <div id="module-files" class="module-files" style="margin-top:8px">Loading…</div>
-    <div class="module-head" style="margin-top:8px"><span id="module-file-count" class="module-muted" role="status"></span><div class="module-head"><button id="module-files-prev" type="button" class="theme-btn" data-i18n="Previous">Previous</button><button id="module-files-next" type="button" class="theme-btn" data-i18n="Next">Next</button></div></div>
-    <div id="module-editor" hidden style="margin-top:10px"><div class="module-head"><b id="module-editor-name" style="overflow-wrap:anywhere"></b><button id="module-editor-save" class="theme-btn" type="button" data-i18n="Save file">Save file</button></div><textarea id="module-editor-text" class="module-input" spellcheck="false" style="min-height:220px;margin-top:8px;font-family:ui-monospace,monospace"></textarea></div>
-  </section>
-  <section class="module-panel" id="module-panel-update" role="tabpanel" aria-labelledby="module-tab-update" hidden>
-    <h3 style="margin-top:0" data-i18n="Update ZIP">Update ZIP</h3>
-    <p class="module-muted" data-i18n="The ZIP must contain a manifest with the same module ID.">The ZIP must contain a manifest with the same module ID.</p>
-    <p class="module-muted" data-i18n="Existing configuration, data/ and files outside the package are kept. Other package files replace files with the same path.">Existing configuration, data/ and files outside the package are kept. Other package files replace files with the same path.</p>
-    <p class="module-muted" data-i18n="Use this module’s own actions to stop it before updating.">Use this module’s own actions to stop it before updating.</p>
-    <div class="module-head" style="justify-content:flex-start"><input id="module-update-file" type="file" accept=".zip,application/zip" hidden><button id="module-update-pick" type="button" class="theme-btn" data-i18n="Choose ZIP">Choose ZIP</button><span id="module-update-name" class="module-muted" data-i18n="No file selected">No file selected</span><button id="module-update-submit" type="button" class="theme-btn" data-i18n="Update ZIP">Update ZIP</button></div>
-    <progress id="module-update-progress" class="module-progress" max="100" value="0" aria-label="Upload" data-i18n-aria-label="Upload" style="margin-top:12px" hidden></progress>
-    <p id="module-update-status" class="module-notice" role="status" aria-live="polite"></p>
-  </section>
+  <iframe id="module-gui" class="module-gui" title="Module interface" data-i18n-title="Module interface" allow="fullscreen" allowfullscreen hidden></iframe>
 </div>
 <script>
 (() => {
   const text = value => window.WinMNGSettings?.t(value, value) || value;
   const moduleId = {{ module_id|tojson }};
   const $ = id => document.getElementById(id);
-  const tabs = ['interface','overview','files','output','update'], controllers = new Set();
-  const FILE_PAGE_SIZE = 100;
-  let detail = null, activeTab = 'interface', stopped = false;
-  let filePath = '', editorPath = '', fileItems = [], filePage = 0, filesLoaded = false;
-  let fileController = null, fileGeneration = 0, editorController = null, editorGeneration = 0;
-  let logBusy = false, logTimer = null, actionBusy = false, updating = false, updatePending = false, uploadBusy = false, updateXHR = null;
-  let saveTimer = null, saveChain = Promise.resolve(), saveVersion = 0;
-  function notice(message, error = false) { $('module-status').textContent = message; $('module-status').dataset.error = String(error); }
-  function showError(error) { if (!stopped && error.name !== 'AbortError') notice(text('Error: ') + error.message, true); }
+  const nameEl = $('module-name');
+  const runningEl = $('module-running');
+  const statusEl = $('module-status');
+  const frame = $('module-gui');
+  let stopped = false;
+
+  function notice(message, error = false) {
+    statusEl.textContent = message;
+    statusEl.dataset.error = String(error);
+    statusEl.hidden = !message;
+  }
+  function showError(error) {
+    if (!stopped && error.name !== 'AbortError') notice(text('Error: ') + error.message, true);
+  }
   async function api(url, options = {}, timeout = 20000) {
-    if (stopped) throw new DOMException('Page closed','AbortError');
-    const controller = new AbortController(), external = options.signal;
-    const abort = () => controller.abort();
-    if (external?.aborted) abort(); else external?.addEventListener('abort',abort,{once:true});
-    controllers.add(controller);
-    const timer = setTimeout(() => controller.abort(),timeout);
+    if (stopped) throw new DOMException('Page closed', 'AbortError');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeout);
     try {
-      const response = await fetch(url,{...options,signal:controller.signal});
+      const response = await fetch(url, { ...options, signal: controller.signal });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || data.error) { const error = new Error(data.error || `HTTP ${response.status}`); error.status = response.status; throw error; }
       return data;
     } catch (error) {
-      if (error.name === 'AbortError' && !stopped && !external?.aborted) throw new Error(text('The request timed out. Refresh to check the result before retrying.'));
+      if (error.name === 'AbortError' && !stopped) throw new Error(text('The request timed out. Refresh to check the result before retrying.'));
       throw error;
-    } finally { clearTimeout(timer); controllers.delete(controller); external?.removeEventListener('abort',abort); }
+    } finally { clearTimeout(timer); }
   }
-  function post(url,values,options = {}) { return api(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values),...options}); }
-  function showTab(selected) {
-    if (!tabs.includes(selected) || $(`module-tab-${selected}`).hidden) return;
-    if (detail && selected === 'overview' && activeTab !== 'overview') setFields(guiValues());
-    if (detail && activeTab === 'overview' && selected !== 'overview') applyGuiConfig(getValues());
-    activeTab = selected;
-    for (const tab of tabs) { const active = tab === selected, button = $(`module-tab-${tab}`); button.setAttribute('aria-selected',String(active)); button.tabIndex = active ? 0 : -1; $(`module-panel-${tab}`).hidden = !active; }
-    clearTimeout(logTimer);
-    if (detail && selected === 'files' && !filesLoaded) files();
-    if (detail && selected === 'output') logs();
-  }
-  for (const tab of tabs) {
-    const button = $(`module-tab-${tab}`);
-    button.addEventListener('click',() => showTab(tab));
-    button.addEventListener('keydown',event => {
-      if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
-      event.preventDefault(); const available = tabs.filter(name => !$(`module-tab-${name}`).hidden), index = available.indexOf(tab);
-      const next = event.key === 'Home' ? available[0] : event.key === 'End' ? available.at(-1) : available[(index + (event.key === 'ArrowRight' ? 1 : available.length - 1)) % available.length];
-      showTab(next); $(`module-tab-${next}`).focus();
-    });
-  }
-  function schemaFields() {
-    const fields = detail?.manifest?.ui?.fields;
-    if (Array.isArray(fields) && fields.length) return fields;
-    if (detail?.gui_available !== false || !detail?.gui_error) return [];
-    // Older packages may have declared only an HTML interface. Their saved
-    // primitive settings remain editable while that file is being repaired.
-    return Object.entries(detail?.config || {}).slice(0,256)
-      .filter(([,value]) => ['string','number','boolean'].includes(typeof value))
-      .map(([key,value]) => ({key,label:key,type:typeof value === 'boolean' ? 'toggle' : typeof value === 'number' ? 'number' : 'text'}));
-  }
-  function setFields(values) {
-    for (const field of schemaFields()) {
-      const key = String(field.key || field.id || field.name || ''), input = $(`module-field-${key}`);
-      if (!input || !Object.prototype.hasOwnProperty.call(values,key)) continue;
-      if (input.type === 'checkbox') input.checked = !!values[key];
-      else input.value = values[key] == null ? '' : String(values[key]);
-    }
-  }
-  function guiValues() {
-    try {
-      const frame = $('module-gui');
-      if (!frame.hidden && typeof frame.contentWindow?.moduleGetConfig === 'function') return frame.contentWindow.moduleGetConfig() || {};
-    } catch (_) {}
-    return {};
-  }
-  function getValues(overrides = {}) {
-    const out = Object.assign({},detail?.config || {});
-    for (const field of schemaFields()) {
-      const key = String(field.key || field.id || field.name || ''), input = $(`module-field-${key}`);
-      if (!key || !input) continue;
-      out[key] = input.type === 'checkbox' ? input.checked : input.type === 'number' ? (input.value === '' ? null : Number(input.value)) : input.value;
-    }
-    if (activeTab !== 'overview') Object.assign(out,guiValues());
-    if (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) Object.assign(out,overrides);
-    return out;
-  }
-  function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => save().then(() => notice(text('Configuration saved'))).catch(showError),300); }
-  function renderFields() {
-    const host = $('module-fields'); host.replaceChildren();
-    for (const f of schemaFields()) {
-      const key = String(f.key || f.id || f.name || ''); if (!key) continue;
-      const row = document.createElement('div'); row.className = 'module-field';
-      const label = document.createElement('label'); label.htmlFor = `module-field-${key}`; label.textContent = String(f.label || key); row.append(label);
-      if (f.description) { const description = document.createElement('small'); description.textContent = String(f.description); row.append(description); }
-      const input = document.createElement('input'); input.id = `module-field-${key}`; input.className = 'module-input';
-      const type = String(f.type || 'text').toLowerCase(), value = detail.config?.[key] === undefined ? f.default : detail.config[key];
-      if (['toggle','checkbox','boolean'].includes(type)) { input.type = 'checkbox'; input.checked = !!value; input.style.width = 'auto'; }
-      else { input.type = ['number','password','email','url'].includes(type) ? type : 'text'; input.value = value == null ? '' : String(value); }
-      input.addEventListener('change',scheduleSave); row.append(input);
-      if (['file','directory','folder'].includes(type)) {
-        const browse = document.createElement('button'); browse.type = 'button'; browse.className = 'theme-btn'; browse.textContent = text('Browse'); browse.setAttribute('data-i18n','Browse');
-        browse.setAttribute('aria-label',`${text('Browse')}: ${label.textContent}`);
-        browse.addEventListener('click',async () => {
-          if (browse.disabled || stopped || updating || updatePending) return;
-          browse.disabled = true;
-          try {
-            if (!window.WinMNGFiles?.pick) throw new Error(text('File picker is unavailable.'));
-            const mode = type === 'file' ? 'file' : 'directory';
-            let path = input.value;
-            if (mode === 'file') {
-              const windows = detail?.platform?.os === 'windows', parts = path.split(windows ? /[\\/]/ : '/');
-              parts.pop(); path = parts.join(windows ? '\\' : '/');
-              if (!path && input.value.startsWith('/')) path = '/';
-              if (windows && /^[a-z]:$/i.test(path)) path += '\\';
-            }
-            const selected = await window.WinMNGFiles.pick({mode,path});
-            if (!selected || typeof selected.path !== 'string' || stopped || updating || updatePending || $(`module-field-${key}`) !== input) return;
-            input.value = selected.path; await save({[key]:selected.path});
-            if (!stopped) notice(text('Configuration saved'));
-          } catch (error) { showError(error); }
-          finally { browse.disabled = false; }
-        });
-        row.append(browse);
-      }
-      host.append(row);
-    }
-    host.hidden = !host.children.length;
-  }
-  function applyGuiConfig(values = detail?.config || {}) {
-    const frame = $('module-gui');
-    if (!frame.hidden) {
-      try {
-        if (typeof frame.contentWindow?.moduleApplyConfig === 'function') { frame.contentWindow.moduleApplyConfig(values); return; }
-      } catch (_) {}
-      frame.contentWindow?.postMessage({type:'am-module-apply-config',moduleId,config:values},location.origin);
-    }
-  }
-  function save(overrides,allowUpdate = false) {
-    clearTimeout(saveTimer);
-    if (updating || (updatePending && !allowUpdate)) return Promise.reject(new Error(text('An operation is already in progress.')));
-    // The manifest and its iframe share the same saved configuration. Keep
-    // visible fields in sync with explicit updates from moduleSaveConfig.
-    if (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) {
-      setFields(overrides);
-    }
-    const values = getValues(overrides), version = ++saveVersion;
-    // Serialize saves so a slow older response cannot overwrite a newer edit.
-    saveChain = saveChain.catch(() => {}).then(async () => {
-      const data = await post('/api/modules/config',{id:moduleId,values});
-      if (detail) detail.config = data.config || values;
-      if (version === saveVersion) applyGuiConfig(); return data;
-    });
-    return saveChain;
-  }
-  function setActionButtons(disabled) { for (const button of $('module-actions').querySelectorAll('button')) button.disabled = disabled; }
-  function output(data) { const lines = [data?.stdout,data?.stderr,data?.error,data?.message].filter(Boolean); if (lines.length) $('module-log').textContent = lines.join('\n').slice(-80000); }
-  async function action(id,button,overrides) {
-    if (actionBusy || updating || updatePending) throw new Error(text('An operation is already in progress.'));
-    actionBusy = true; setActionButtons(true); button?.classList.add('busy');
-    try {
-      const values = getValues(overrides); await save(values);
-      const result = await api('/api/modules/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:moduleId,action_id:String(id),values})},920000);
-      output(result); filesLoaded = false; notice(text('Action completed. See the Output tab.'));
-      if (activeTab === 'files') await files();
-      if (activeTab === 'output') await logs();
-      const current = await api(`/api/modules/detail?id=${encodeURIComponent(moduleId)}`);
-      if (detail) { detail.running = current.running; renderRunning(); }
-      return result;
-    } catch (error) { output({error:error.message}); throw error; }
-    finally { actionBusy = false; setActionButtons(false); button?.classList.remove('busy'); }
-  }
-  function renderActions() {
-    const host = $('module-actions'); host.replaceChildren();
-    const actions = Array.isArray(detail?.manifest?.ui?.actions) ? detail.manifest.ui.actions : Array.isArray(detail?.manifest?.actions) ? detail.manifest.actions : [];
-    for (const item of actions) { const id = String(item.id || ''); if (!id) continue; const button = document.createElement('button'); button.type = 'button'; button.className = 'theme-btn'; button.textContent = String(item.label || id); button.addEventListener('click',() => action(id,button).catch(showError)); host.append(button); }
-  }
-  function renderRunning() { $('module-running').textContent = text(detail?.running ? 'Running' : 'Stopped'); }
-  function scheduleLogs() {
-    clearTimeout(logTimer);
-    if (!stopped && activeTab === 'output' && !document.hidden && $('module-log-auto').checked) logTimer = setTimeout(logs,2500);
-  }
-  async function logs() {
-    if (logBusy || stopped) return;
-    clearTimeout(logTimer); logBusy = true; $('module-log-refresh').disabled = true;
-    try {
-      const data = await api(`/api/modules/logs?id=${encodeURIComponent(moduleId)}`);
-      const pre = $('module-log'), content = Array.isArray(data.lines) && data.lines.length ? data.lines.join('\n').slice(-80000) : text('(empty)');
-      if (pre.textContent !== content) { const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 32; pre.textContent = content; if (atEnd) pre.scrollTop = pre.scrollHeight; }
-    } catch (error) { showError(error); }
-    finally { logBusy = false; $('module-log-refresh').disabled = false; scheduleLogs(); }
-  }
-  function joinPath(base,name) { return base ? `${base.replace(/\/+$/,'')}/${name}` : String(name); }
-  async function openFile(name,directory,base = filePath) {
-    const relative = joinPath(base,name);
-    if (directory) { await files(relative); return; }
-    const generation = ++editorGeneration; editorController?.abort(); editorController = new AbortController();
-    try {
-      const result = await post('/api/modules/files/read',{id:moduleId,path:relative},{signal:editorController.signal});
-      if (generation !== editorGeneration || stopped) return;
-      editorPath = relative; $('module-editor-name').textContent = relative; $('module-editor-text').value = result.content || ''; $('module-editor').hidden = false;
-    } catch (error) { showError(error); }
-  }
-  function renderFiles() {
-    const query = $('module-file-filter').value.trim().toLocaleLowerCase();
-    const filtered = fileItems.filter(item => String(item.name).toLocaleLowerCase().includes(query));
-    filePage = Math.max(0,Math.min(filePage,Math.ceil(filtered.length / FILE_PAGE_SIZE) - 1));
-    const start = filePage * FILE_PAGE_SIZE, visible = filtered.slice(start,start + FILE_PAGE_SIZE), base = filePath;
-    const fragment = document.createDocumentFragment();
-    for (const item of visible) {
-      const row = document.createElement('div'); row.className = 'module-file module-head';
-      const open = document.createElement('button'); open.type = 'button'; open.className = 'theme-btn'; open.style.textAlign = 'left'; open.style.flex = '1'; open.textContent = `${item.is_dir ? '[dir] ' : ''}${item.name}`;
-      open.addEventListener('click',() => openFile(String(item.name),!!item.is_dir,base).catch(showError)); row.append(open);
-      if (!item.is_dir) { const download = document.createElement('a'); download.className = 'theme-btn'; download.textContent = '↓'; download.setAttribute('aria-label',String(item.name)); download.href = `/api/modules/files/download?id=${encodeURIComponent(moduleId)}&path=${encodeURIComponent(joinPath(base,item.name))}`; row.append(download); }
-      fragment.append(row);
-    }
-    if (!visible.length) { const empty = document.createElement('div'); empty.className = 'module-muted'; empty.textContent = text(query ? 'No matching files' : '(empty)'); fragment.append(empty); }
-    $('module-files').replaceChildren(fragment);
-    $('module-file-count').textContent = `${filtered.length ? start + 1 : 0}–${Math.min(start + FILE_PAGE_SIZE,filtered.length)} / ${filtered.length}`;
-    $('module-files-prev').disabled = filePage === 0; $('module-files-next').disabled = start + FILE_PAGE_SIZE >= filtered.length;
-  }
-  async function files(path = filePath) {
-    if (stopped) return;
-    const generation = ++fileGeneration; fileController?.abort(); fileController = new AbortController();
-    $('module-files').setAttribute('aria-busy','true');
-    try {
-      const result = await post('/api/modules/files/list',{id:moduleId,path},{signal:fileController.signal});
-      if (generation !== fileGeneration || stopped) return;
-      const changed = filePath !== (result.path || '');
-      filePath = result.path || ''; fileItems = Array.isArray(result.items) ? result.items : []; filesLoaded = true;
-      if (changed) { filePage = 0; $('module-file-filter').value = ''; }
-      $('module-file-path').textContent = '/' + filePath; $('module-file-up').disabled = !filePath; renderFiles();
-    } catch (error) { if (generation === fileGeneration) showError(error); }
-    finally { if (generation === fileGeneration) $('module-files').setAttribute('aria-busy','false'); }
-  }
-  function gui(manifest) {
-    const frame = $('module-gui'), declared = typeof manifest?.html === 'string' || typeof manifest?.gui?.html === 'string' || typeof manifest?.gui?.file === 'string' || String(manifest?.gui?.kind || manifest?.gui?.type || '').toLowerCase() === 'html';
-    const html = declared && detail?.gui_available !== false;
-    frame.hidden = !html; $('module-no-gui').hidden = html;
-    $('module-tab-interface').hidden = !html;
-    if (html) { frame.addEventListener('load',() => applyGuiConfig(),{once:true}); frame.src = `/app_modules/${encodeURIComponent(moduleId)}/gui_frame`; }
-    else frame.removeAttribute('src');
-    if (declared && !html) notice(text('The module interface is unavailable. Configuration is still available. Update the module in Module Store or upload its complete ZIP to restore the interface.'),true);
-    return html;
-  }
+
   async function load() {
-    const data = await api(`/api/modules/detail?id=${encodeURIComponent(moduleId)}`);
-    if (stopped) return;
-    const firstLoad = detail === null;
-    detail = data; const manifest = detail.manifest || {}, name = String(manifest.name || moduleId);
-    $('module-name').textContent = name;
-    const sectionName = document.querySelector('.nav-current-section');
-    if (sectionName) sectionName.textContent = name;
-    document.title = 'WinMNG ' + name;
-    $('module-meta').textContent = `${moduleId} · ${String(manifest.version || '')}${detail.platform ? ` · ${detail.platform.os}/${detail.platform.arch}` : ''}`;
-    renderFields(); renderActions(); renderRunning(); const hasGUI = gui(manifest);
-    if (firstLoad) showTab(hasGUI ? 'interface' : 'overview');
-    else if (!hasGUI && activeTab === 'interface') showTab('overview');
-    if (activeTab === 'files') await files();
-    if (activeTab === 'output') await logs();
-  }
-  window.moduleGetConfig = getValues;
-  window.moduleSaveConfig = overrides => save(overrides);
-  window.moduleAction = (id,overrides) => action(String(id),null,overrides);
-  window.addEventListener('message',event => {
-    if (event.origin !== location.origin || event.source !== $('module-gui').contentWindow || event.data?.moduleId !== moduleId) return;
-    if (event.data.type === 'am-module-console-refresh' && activeTab === 'output') logs();
-    if (event.data.type === 'am-module-console-append') { const pre = $('module-log'); pre.textContent = ((pre.textContent === '(empty)' || pre.textContent === text('(empty)') ? '' : pre.textContent + '\n') + String(event.data.line || '')).slice(-80000); }
-  });
-  $('module-file-up').addEventListener('click',() => files(filePath.split('/').slice(0,-1).join('/')));
-  $('module-file-refresh').addEventListener('click',() => files());
-  $('module-file-filter').addEventListener('input',() => { filePage = 0; renderFiles(); });
-  $('module-files-prev').addEventListener('click',() => { filePage--; renderFiles(); $('module-files').scrollTop = 0; });
-  $('module-files-next').addEventListener('click',() => { filePage++; renderFiles(); $('module-files').scrollTop = 0; });
-  $('module-file-upload').addEventListener('click',() => $('module-upload').click());
-  $('module-upload').addEventListener('change',async event => {
-    if (uploadBusy || updating || updatePending) return;
-    const selected = Array.from(event.target.files || []), path = filePath;
-    uploadBusy = true; $('module-file-upload').disabled = true;
     try {
-      for (const file of selected) { const form = new FormData(); form.append('id',moduleId); form.append('path',path); form.append('file',file); await api('/api/modules/files/upload',{method:'POST',body:form},600000); }
-      event.target.value = ''; filesLoaded = false; if (activeTab === 'files') await files();
-    } catch (error) { showError(error); }
-    finally { uploadBusy = false; $('module-file-upload').disabled = false; }
-  });
-  $('module-editor-save').addEventListener('click',async () => {
-    const button = $('module-editor-save'); if (!editorPath || button.disabled || updating || updatePending) return;
-    button.disabled = true;
-    try { await post('/api/modules/files/write',{id:moduleId,path:editorPath,content:$('module-editor-text').value}); notice(text('File saved')); filesLoaded = false; if (activeTab === 'files') await files(); }
-    catch (error) { showError(error); } finally { button.disabled = false; }
-  });
-  $('module-save').addEventListener('click',async () => {
-    const button = $('module-save'); if (button.disabled || updating || updatePending) return;
-    button.disabled = true; notice(text('Saving…'));
-    try { await save(); notice(text('Configuration saved')); } catch (error) { showError(error); } finally { button.disabled = false; }
-  });
-  $('module-log-refresh').addEventListener('click',logs);
-  $('module-log-auto').addEventListener('change',scheduleLogs);
-  $('module-delete').addEventListener('click',async () => {
-    const button = $('module-delete'); if (button.disabled || updating || updatePending || actionBusy || uploadBusy) return;
-    if (!confirm(text('Delete this module?'))) return;
-    button.disabled = true;
-    try { clearTimeout(saveTimer); await saveChain.catch(() => {}); await post('/api/modules/delete',{id:moduleId}); window.dispatchEvent(new Event('winmng:modules-changed')); location.href = '/app_modules'; }
-    catch (error) { showError(error); } finally { button.disabled = false; }
-  });
-  function updatePackage(form) {
-    return new Promise((resolve,reject) => {
-      const xhr = new XMLHttpRequest(); updateXHR = xhr; xhr.open('POST','/api/modules/update'); xhr.timeout = 600000;
-      xhr.upload.onprogress = event => { if (stopped) return; $('module-update-progress').value = event.lengthComputable ? event.loaded / event.total * 100 : 0; $('module-update-status').textContent = text(event.lengthComputable && event.loaded === event.total ? 'Updating…' : 'Uploading…'); };
-      xhr.onload = () => { let data; try { data = JSON.parse(xhr.responseText); } catch (_) { data = {}; } if (xhr.status < 200 || xhr.status >= 300 || data.error) { const error = new Error(data.error || `HTTP ${xhr.status}`); error.status = xhr.status; reject(error); } else resolve(data); };
-      xhr.onerror = () => reject(new Error(text('Upload failed. Check your connection and try again.')));
-      xhr.ontimeout = () => reject(new Error(text('The request timed out. Refresh to check the result before retrying.')));
-      xhr.onabort = () => reject(new Error(text('Upload cancelled'))); xhr.send(form);
-    });
-  }
-  $('module-update-pick').addEventListener('click',() => $('module-update-file').click());
-  $('module-update-file').addEventListener('change',() => { $('module-update-name').textContent = $('module-update-file').files?.[0]?.name || text('No file selected'); $('module-update-status').textContent = ''; });
-  $('module-update-submit').addEventListener('click',async () => {
-    const status = $('module-update-status'), selected = $('module-update-file').files?.[0]; status.dataset.error = 'false';
-    if (updating || updatePending || actionBusy || uploadBusy || $('module-delete').disabled || $('module-editor-save').disabled) return;
-    if (!selected || !/\.zip$/i.test(selected.name) || selected.size > 128 * 1024 * 1024) { status.dataset.error = 'true'; status.textContent = text(!selected || !/\.zip$/i.test(selected.name) ? 'Choose a ZIP file first.' : 'ZIP packages must be no larger than 128 MiB.'); return; }
-    // Flush pending configuration before replacing the package.
-    updatePending = true; $('module-update-submit').disabled = true; $('module-update-pick').disabled = true; $('module-update-file').disabled = true;
-    setActionButtons(true); $('module-save').disabled = true; $('module-delete').disabled = true;
-    const progress = $('module-update-progress'); progress.hidden = false; progress.value = 0; status.textContent = text('Uploading…');
-    try {
-      await save(undefined,true); updating = true;
-      const form = new FormData(); form.append('id',moduleId); form.append('file',selected);
-      await updatePackage(form);
+      const data = await api(`/api/modules/detail?id=${encodeURIComponent(moduleId)}`);
       if (stopped) return;
-      filesLoaded = false; editorGeneration++; editorController?.abort(); $('module-editor').hidden = true; editorPath = '';
-      await load(); window.dispatchEvent(new Event('winmng:modules-changed')); $('module-update-file').value = ''; $('module-update-name').textContent = text('No file selected'); status.textContent = text('Update complete');
+      const manifest = data.manifest || {};
+      const name = String(manifest.name || moduleId);
+      nameEl.textContent = name;
+      document.title = 'WinMNG ' + name;
+      runningEl.textContent = text(data.running ? 'Running' : 'Stopped');
+
+      const hasGUI = typeof manifest.html === 'string' || typeof manifest.gui?.html === 'string' || typeof manifest.gui?.file === 'string';
+      frame.hidden = !hasGUI;
+      if (hasGUI) {
+        frame.addEventListener('load', () => {
+          try {
+            if (typeof frame.contentWindow?.moduleApplyConfig === 'function') {
+              frame.contentWindow.moduleApplyConfig(data.config || {});
+            }
+          } catch (_) {}
+        }, { once: true });
+        frame.src = `/app_modules/${encodeURIComponent(moduleId)}/gui_frame`;
+      } else {
+        notice(text('The module interface is unavailable. ') + text('Update the module in Module Store or upload its complete ZIP to restore the interface.'), true);
+      }
     } catch (error) {
-      if (!stopped) { status.dataset.error = 'true'; status.textContent = text('Update failed: ') + (error.status === 409 ? text('Module is running or an installation is busy. Finish that operation, then retry.') : error.message); }
-    } finally {
-      updating = false; updatePending = false; updateXHR = null; progress.hidden = true;
-      $('module-update-submit').disabled = false; $('module-update-pick').disabled = false; $('module-update-file').disabled = false; $('module-save').disabled = false; $('module-delete').disabled = false; setActionButtons(false);
+      showError(error);
     }
-  });
-  document.addEventListener('visibilitychange',() => { clearTimeout(logTimer); if (!document.hidden && activeTab === 'output') logs(); });
-  window.addEventListener('pagehide',() => { stopped = true; clearTimeout(logTimer); clearTimeout(saveTimer); for (const controller of controllers) controller.abort(); updateXHR?.abort(); });
-  window.addEventListener('pageshow',event => { if (event.persisted) { stopped = false; filesLoaded = false; load().catch(showError); } });
-  window.addEventListener('winmng:settings',() => { renderRunning(); if (filesLoaded) renderFiles(); });
+  }
+
+  window.addEventListener('pagehide', () => { stopped = true; });
   load().catch(showError);
 })();
 </script>

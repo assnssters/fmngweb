@@ -1,0 +1,11 @@
+{
+  "id": "qemu-emulator",
+  "name": "QEMU Emulator Test",
+  "version": "1.0.0",
+  "description": "Test QEMU emulator module running via Lua runtime",
+  "runtime": "builtin:lua",
+  "entry": "main.lua",
+  "gui": { "kind": "html", "file": "index.html" },
+  "config": { },
+  "ui": { "fields": [], "actions": [] }
+}

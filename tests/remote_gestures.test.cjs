@@ -90,7 +90,7 @@ test('one-finger movement is relative and lifting/repositioning keeps the cursor
     pad.start(finger(2, 310, 140));
     pad.end();
     assert.equal(clicks(pad).length, 0, 'the retained-cursor tap waits for a possible drag');
-    pad.advance(419);
+    pad.advance(199);
     assert.equal(clicks(pad).length, 0, 'no click before the full second-tap window');
     pad.advance(1);
     const [click] = clicks(pad);
@@ -100,7 +100,7 @@ test('one-finger movement is relative and lifting/repositioning keeps the cursor
     near(click.y_percent, 0.6, 'tap uses retained cursor y');
 });
 
-test('a single jittery tap clicks its captured remote cursor exactly once at 420ms', () => {
+test('a single jittery tap clicks its captured remote cursor exactly once at 200ms', () => {
     const pad = trackpad();
     pad.controller.sync({ x_percent: 0.2, y_percent: 0.7 });
     pad.start(finger(4, 30, 40));
@@ -108,8 +108,8 @@ test('a single jittery tap clicks its captured remote cursor exactly once at 420
     pad.end();
     assert.deepEqual(pad.sent, [], 'first lift cannot send an irreversible click');
     assert.equal(pad.timers.size, 1, 'one pending single-tap timer');
-    pad.advance(419);
-    assert.deepEqual(pad.sent, [], 'the single click is still deferred at 419ms');
+    pad.advance(199);
+    assert.deepEqual(pad.sent, [], 'the single click is still deferred at 199ms');
     pad.advance(1);
     assert.equal(clicks(pad).length, 1);
     assert.equal(clicks(pad)[0].button, 'left');
@@ -223,7 +223,7 @@ test('cancel and a third finger suppress the whole contact sequence and recover'
         pad.start(finger(4, 100, 100));
         pad.end();
         assert.equal(clicks(pad).length, 0, 'independent tap still defers its click');
-        pad.advance(419);
+        pad.advance(199);
         assert.equal(clicks(pad).length, 0);
         pad.advance(1);
         assert.equal(clicks(pad).length, 1, 'next independent tap works');
@@ -242,7 +242,7 @@ test('relative cursor clamps to desktop bounds and follows physical mouse sync',
     pad.start(finger(2, 99, 99));
     pad.end();
     assert.equal(clicks(pad).length, 0);
-    pad.advance(420);
+    pad.advance(200);
     const last = clicks(pad).at(-1);
     near(last.x_percent, 0.2, 'synchronized cursor x');
     near(last.y_percent, 0.8, 'synchronized cursor y');
@@ -298,25 +298,25 @@ test('late or physically distant taps do not accidentally engage dragging', () =
     }
 });
 
-test('the second tap window expires at 420ms even when its click timer has not run', () => {
-    for (const delayedTimer of [false, true]) for (const elapsed of [419, 420, 421]) {
+test('the second tap window expires at 200ms even when its click timer has not run', () => {
+    for (const delayedTimer of [false, true]) for (const elapsed of [199, 200, 201]) {
         const pad = trackpad();
         pad.start(finger(1, 80, 80)); pad.end();
         assert.deepEqual(pad.sent, []);
         if (delayedTimer) pad.elapse(elapsed);
         else pad.advance(elapsed);
-        assert.equal(clicks(pad).length, !delayedTimer && elapsed >= 420 ? 1 : 0,
+        assert.equal(clicks(pad).length, !delayedTimer && elapsed >= 200 ? 1 : 0,
             `click timer at ${elapsed}ms, delayed=${delayedTimer}`);
         pad.start(finger(2, 80, 80));
-        const expired = elapsed >= 420;
+        const expired = elapsed >= 200;
         assert.deepEqual(pad.sent.map(item => item.action), expired ? ['click'] : [],
             'an expired precursor commits at the next start; an in-window precursor is suspended');
-        pad.advance(119);
-        assert.equal(pad.sent.some(item => item.action === 'mousedown'), false, 'stationary drag waits the full 120ms');
+        pad.advance(79);
+        assert.equal(pad.sent.some(item => item.action === 'mousedown'), false, 'stationary drag waits the full 80ms');
         assert.equal(clicks(pad).length, expired ? 1 : 0, 'suspended first tap cannot fire while holding the second');
         pad.advance(1);
         assert.equal(pad.sent.some(item => item.action === 'mousedown'), !expired,
-            `only a contact beginning before 420ms arms dragging (${elapsed}ms, delayed=${delayedTimer})`);
+            `only a contact beginning before 200ms arms dragging (${elapsed}ms, delayed=${delayedTimer})`);
         pad.move(finger(2, 96, 80)); pad.end();
         pad.advance(500);
         assert.deepEqual(pad.sent.map(item => item.action), expired
@@ -347,7 +347,7 @@ test('second-tap slide activates only beyond 3px and never clicks before or afte
 });
 
 test('a held second lift cannot double-click when the event loop delays the hold timer', () => {
-    for (const held of [119, 120, 550, 700]) {
+    for (const held of [79, 80, 550, 700]) {
         const pad = trackpad();
         pad.controller.sync({ x_percent: 0.3, y_percent: 0.4 });
         pad.start(finger(1, 80, 80)); pad.end();
@@ -356,7 +356,7 @@ test('a held second lift cannot double-click when the event loop delays the hold
         pad.elapse(held); // Deliberately do not run any scheduled callback.
         assert.deepEqual(pad.sent, [], 'no precursor click while the event loop is busy');
         pad.controller.end([]);
-        const expected = held >= 120 ? ['mousedown', 'mouseup'] : ['click', 'click'];
+        const expected = held >= 80 ? ['mousedown', 'mouseup'] : ['click', 'click'];
         assert.deepEqual(pad.sent.map(item => item.action), expected, `second contact lasted ${held}ms`);
         for (const item of pad.sent) {
             near(item.x_percent, 0.3, 'delayed lift uses the captured remote cursor x');
@@ -466,12 +466,12 @@ test('jitter around the initial tap does not lose the following slow double-tap 
     pad.end();
     assert.deepEqual(pad.sent, [], 'jittery first tap is deferred, not clicked');
     assert.equal(pad.timers.size, 1, 'jitter excursion, not path length, leaves a pending tap');
-    pad.advance(350);
-    assert.deepEqual(pad.sent, [], 'slow second tap still arrives before an irreversible click');
+    pad.advance(199);
+    assert.deepEqual(pad.sent, [], 'jittery first tap is deferred, not clicked');
     pad.start(finger(2, 110, 80));
     assert.equal(pad.sent.filter(item => item.action === 'mousedown').length, 0, 'brief grace period permits a second finger to arrive');
-    pad.advance(119);
-    assert.deepEqual(pad.sent, [], 'pending click stays consumed through the original 420ms deadline and hold grace');
+    pad.advance(79);
+    assert.deepEqual(pad.sent, [], 'pending click stays consumed through the original 200ms deadline and hold grace');
     pad.advance(1);
     const down = pad.sent.find(item => item.action === 'mousedown');
     assert.ok(down, 'second contact presses during a stationary hold before any displacement');
@@ -492,7 +492,7 @@ test('jitter around the initial tap does not lose the following slow double-tap 
 });
 
 test('quick double tap commits exactly two clicks at second lift with no leftover timer', () => {
-    for (const duration of [20, 119]) {
+    for (const duration of [20, 79]) {
         const pad = trackpad();
         pad.controller.sync({ x_percent: 0.2, y_percent: 0.7 });
         pad.start(finger(1, 80, 80)); pad.end();
@@ -527,7 +527,7 @@ test('a quick double click leaves no third-tap drag candidate', () => {
     assert.deepEqual(pad.sent.map(item => item.action), ['click', 'click'], 'immediate third contact cannot inherit the completed pair');
     pad.end();
     assert.equal(clicks(pad).length, 2, 'third independent tap queues instead of immediately clicking');
-    pad.advance(419);
+    pad.advance(199);
     assert.equal(clicks(pad).length, 2);
     pad.advance(1);
     assert.deepEqual(pad.sent.map(item => item.action), ['click', 'click', 'click']);
@@ -552,7 +552,7 @@ test('stationary armed drag cancels with exactly one release and no later ghost 
         assert.equal(pad.timers.size, 0);
         pad.start(finger(4, 80, 80)); pad.end();
         assert.equal(clicks(pad).length, 0, 'independent tap defers after cancellation');
-        pad.advance(420);
+        pad.advance(200);
         assert.deepEqual(pad.sent.map(item => item.action), ['mousedown', 'mouseup', 'click']);
         assert.equal(clicks(pad).length, 1, 'independent tap works after cancellation');
     }
@@ -609,7 +609,7 @@ test('a tentative second contact becoming scroll or pinch consumes the precursor
         pad.controller.sync({ x_percent: 0.2, y_percent: 0.7 });
         pad.start(finger(1, 80, 100)); pad.end();
         assert.deepEqual(pad.sent, [], 'precursor is still reversible');
-        pad.advance(350);
+        pad.advance(199);
         if (!simultaneous) {
             pad.start(finger(2, 80, 100));
             pad.advance(35);

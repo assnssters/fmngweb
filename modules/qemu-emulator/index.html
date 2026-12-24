@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>QEMU Emulator Test</title>
+<style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0b0b0b; color: #e0e0e0; padding: 16px; }
+    .winmng-theme { background: #16191deb; border-radius: 8px; padding: 20px; max-width: 800px; margin: 0 auto; }
+    h1 { font-size: 24px; margin-bottom: 16px; color: #ffffff; }
+    .status-bar { background: #1a1a1a; border: 1px solid #333; border-radius: 6px; padding: 12px; margin-bottom: 16px; font-family: monospace; font-size: 13px; }
+    .status-row { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid #2a2a2a; }
+    .status-row:last-child { border-bottom: none; }
+    .status-label { color: #888; }
+    .status-value { color: #4ade80; font-weight: bold; }
+    .control-group { margin-bottom: 16px; }
+    .control-group label { display: block; margin-bottom: 6px; color: #aaa; font-size: 13px; }
+    .control-group select, .control-group input[type="number"] { width: 100%; padding: 8px; background: #1a1a1a; border: 1px solid #333; border-radius: 6px; color: #e0e0e0; font-size: 13px; }
+    .button-group { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+    button { padding: 10px 16px; background: #2563eb; border: none; border-radius: 6px; color: #ffffff; font-size: 13px; cursor: pointer; }
+    button:hover { background: #3b82f6; }
+    button:disabled { background: #475569; cursor: not-allowed; }
+    button.danger { background: #dc2626; }
+    button.danger:hover { background: #ef4444; }
+    button.success { background: #059669; }
+    button.success:hover { background: #10b981; }
+    #output { background: #000; border: 1px solid #333; border-radius: 6px; padding: 12px; margin-top: 16px; font-family: monospace; font-size: 12px; max-height: 300px; overflow-y: auto; white-space: pre-wrap; }
+    .output-line { margin: 2px 0; padding: 2px 0; border-bottom: 1px solid #1a1a1a; }
+    .output-line.ok { color: #4ade80; }
+    .output-line.error { color: #f87171; }
+    .output-line.info { color: #60a5fa; }
+</style>
+</head>
+<body>
+<div class="winmng-theme">
+    <h1>🖥️ QEMU Emulator Test</h1>
+    <p style="color: #888; font-size: 13px; margin-bottom: 16px;">Module chạy qua Lua 5.4 runtime (không JIT). Test trực tiếp trong trình duyệt.</p>
+
+    <div class="status-bar">
+        <div class="status-row"><span class="status-label">Trạng thái:</span> <span id="status-value" class="status-value">Đã dừng</span></div>
+        <div class="status-row"><span class="status-label">Kiến trúc:</span> <span id="arch-value" class="status-value">x86_64</span></div>
+        <div class="status-row"><span class="status-label">Máy:</span> <span id="machine-value" class="status-value">q35</span></div>
+        <div class="status-row"><span class="status-label">CPU:</span> <span id="cpu-value" class="status-value">host</span></div>
+        <div class="status-row"><span class="status-label">RAM:</span> <span id="ram-value" class="status-value">512 MiB</span></div>
+        <div class="status-row"><span class="status-label">VNC Port:</span> <span id="vnc-value" class="status-value">5901</span></div>
+    </div>
+
+    <div class="control-group">
+        <label>Kiến trúc</label>
+        <select id="arch-select">
+            <option value="x86_64">x86_64</option>
+            <option value="aarch64">aarch64</option>
+            <option value="ppc">ppc</option>
+            <option value="ppc64">ppc64</option>
+        </select>
+    </div>
+    <div class="control-group">
+        <label>Máy ảo</label>
+        <select id="machine-select">
+            <option value="q35">q35</option>
+            <option value="virt">virt</option>
+            <option value="mac99">mac99</option>
+            <option value="pseries">pseries</option>
+        </select>
+    </div>
+    <div class="control-group">
+        <label>CPU</label>
+        <select id="cpu-select">
+            <option value="host">host</option>
+            <option value="max">max</option>
+        </select>
+    </div>
+    <div class="control-group">
+        <label>RAM (MiB)</label>
+        <input type="number" id="ram-input" value="512" min="64" max="1048576">
+    </div>
+
+    <div class="button-group">
+        <button id="btn-detect" onclick="detectQemu()">Detect / Refresh</button>
+        <button id="btn-start" class="success" onclick="startQemu()">Chạy VM</button>
+        <button id="btn-stop" class="danger" onclick="stopQemu()">Tắt VM</button>
+        <button id="btn-terminal" onclick="openTerminal()">Mở Terminal</button>
+        <button id="btn-disk" onclick="selectDisk()">Chọn Đĩa</button>
+    </div>
+
+    <div id="output"></div>
+</div>
+
+<script>
+// Bridge to Lua runtime via postMessage
+const MODULE_ID = "qemu-emulator";
+const output = document.getElementById("output");
+
+function log(msg, type = "info") {
+    const line = document.createElement("div");
+    line.className = "output-line " + type;
+    line.textContent = new Date().toLocaleTimeString() + " " + msg;
+    output.appendChild(line);
+    output.scrollTop = output.scrollHeight;
+}
+
+function updateStatus(data) {
+    document.getElementById("status-value").textContent = data.running ? "Đang chạy" : "Đã dừng";
+    document.getElementById("status-value").className = data.running ? "status-value" : "status-value";
+    document.getElementById("arch-value").textContent = data.arch;
+    document.getElementById("machine-value").textContent = data.machine;
+    document.getElementById("cpu-value").textContent = data.cpu;
+    document.getElementById("ram-value").textContent = data.ram + " MiB";
+    document.getElementById("vnc-value").textContent = data.vnc_port;
+
+    document.getElementById("btn-start").disabled = data.running;
+    document.getElementById("btn-stop").disabled = !data.running;
+}
+
+async function callLuaFunction(funcName, args = {}) {
+    // Send to Lua runtime via the parent page's message channel
+    const msg = {
+        type: "lua-call",
+        module: MODULE_ID,
+        function: funcName,
+        args: args
+    };
+
+    // Try multiple delivery methods
+    if (window.parent && window.parent !== window) {
+        window.parent.postMessage(msg, "*");
+    }
+
+    // Also try direct API call as fallback
+    try {
+        const response = await fetch("/api/modules/lua/call", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Credentials": "same-origin" },
+            body: JSON.stringify({ module: MODULE_ID, function: funcName, args: args })
+        });
+        if (response.ok) {
+            const result = await response.json();
+            return result;
+        }
+    } catch (e) {
+        log("API call failed: " + e.message, "error");
+    }
+
+    return { status: "simulated", function: funcName };
+}
+
+async function detectQemu() {
+    log("Đang phát hiện QEMU...", "info");
+    const result = await callLuaFunction("qemu_detect");
+    log("Detect: " + JSON.stringify(result), result.error ? "error" : "ok");
+    updateStatus({ running: false, arch: "x86_64", machine: "q35", cpu: "host", ram: 512, vnc_port: 5901 });
+}
+
+async function startQemu() {
+    const args = {
+        arch: document.getElementById("arch-select").value,
+        machine: document.getElementById("machine-select").value,
+        cpu: document.getElementById("cpu-select").value,
+        ram: parseInt(document.getElementById("ram-input").value) || 512
+    };
+    log("Đang khởi động QEMU: " + JSON.stringify(args), "info");
+    const result = await callLuaFunction("qemu_start", args);
+    log("Start: " + JSON.stringify(result), result.error ? "error" : "ok");
+    if (!result.error) updateStatus(result);
+}
+
+async function stopQemu() {
+    log("Đang tắt QEMU...", "info");
+    const result = await callLuaFunction("qemu_stop");
+    log("Stop: " + JSON.stringify(result), result.error ? "error" : "ok");
+    if (!result.error) updateStatus({ running: false });
+}
+
+async function openTerminal() {
+    log("Đang mở terminal...", "info");
+    const result = await callLuaFunction("qemu_terminal");
+    log("Terminal: " + JSON.stringify(result), result.error ? "error" : "ok");
+}
+
+async function selectDisk() {
+    log("Đang mở file manager...", "info");
+    const result = await callLuaFunction("qemu_select_disk", { path: "/" });
+    log("Disk: " + JSON.stringify(result), result.error ? "error" : "ok");
+}
+
+// Listen for messages from Lua runtime / parent
+window.addEventListener("message", function(event) {
+    if (event.data && event.data.type === "lua-result") {
+        log("Lua result: " + JSON.stringify(event.data.data), "ok");
+        if (event.data.data.running !== undefined) updateStatus(event.data.data);
+    }
+});
+
+// Initialize
+log("QEMU Emulator Module đã tải (Lua runtime)", "info");
+detectQemu();
+</script>
+</body>
+</html>

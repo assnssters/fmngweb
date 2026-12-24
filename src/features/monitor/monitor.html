@@ -69,6 +69,7 @@ window.WinMNGSettings?.registerTranslations({
         "FFmpeg / libx264 (optional)": "FFmpeg / libx264 (tùy chọn)",
         "Preset": "Thiết lập mã hóa",
         "Fast mode": "Chế độ nhanh",
+        "Turbo mode": "Chế độ 터bo",
         "On": "Bật",
         "Off": "Tắt",
         "H.264 needs WebCodecs on HTTPS or localhost. Using JPEG for this connection.": "H.264 cần WebCodecs qua HTTPS hoặc localhost. Phiên này đang dùng JPEG.",
@@ -554,8 +555,8 @@ window.WinMNGSettings?.registerTranslations({
                         </select>
                     </div>
                     <div class="rdp-setting">
-                        <label for="setting-fps" class="rdp-label">FPS: <b id="val-fps">25</b></label>
-                        <input type="range" id="setting-fps" min="1" max="120" value="25" oninput="document.getElementById('val-fps').innerText=this.value" onchange="updateRDPConfig()">
+                        <label for="setting-fps" class="rdp-label">FPS: <b id="val-fps">30</b></label>
+                        <input type="range" id="setting-fps" min="1" max="120" value="30" oninput="document.getElementById('val-fps').innerText=this.value" onchange="updateRDPConfig()">
                     </div>
                     <div class="rdp-setting">
                         <label for="setting-scale" class="rdp-label"><span data-i18n="Scale">Scale</span>: <b id="val-scale">70</b>%</label>
@@ -621,6 +622,13 @@ window.WinMNGSettings?.registerTranslations({
                             <span data-i18n="Fast mode">Fast mode</span>
                             <input type="checkbox" id="setting-fast-mode" onchange="updateRDPConfig('fast_mode')">
                             <span id="val-fast-mode" data-i18n="Off">Off</span>
+                        </label>
+                    </div>
+                    <div class="rdp-setting">
+                        <label class="rdp-toggle" style="display:flex;align-items:center;gap:8px;">
+                            <span data-i18n="Turbo mode">Turbo mode</span>
+                            <input type="checkbox" id="setting-turbo-mode" onchange="updateRDPConfig('turbo_mode')">
+                            <span id="val-turbo-mode" data-i18n="Off">Off</span>
                         </label>
                     </div>
                     <section class="rdp-section">
@@ -1040,6 +1048,11 @@ window.WinMNGSettings?.registerTranslations({
             // Missing local fields still inherit the server's saved settings.
             restoreStreamChoices({ ...remoteControls, ...localStreamChoices });
         }
+        if (typeof remoteControls.turbo_mode === 'boolean') {
+            const turbo = document.getElementById('setting-turbo-mode');
+            if (turbo) turbo.checked = remoteControls.turbo_mode;
+            document.getElementById('val-turbo-mode').textContent = remoteControls.turbo_mode ? 'On' : 'Off';
+        }
     }
 
     async function loadRemoteControls(applyQuality = false) {
@@ -1186,7 +1199,8 @@ window.WinMNGSettings?.registerTranslations({
             codec: cfg.codec === 'h264' ? 'h264' : 'jpeg',
             encoder: encoders.includes(cfg.encoder) ? cfg.encoder : 'auto',
             preset: presets.includes(cfg.preset) ? cfg.preset : 'auto',
-            fast_mode: cfg.fast_mode === true
+            fast_mode: cfg.fast_mode === true,
+            ...(cfg.turbo_mode === true ? { turbo_mode: true } : {})
         };
     }
     function getStreamChoices() {
@@ -1194,7 +1208,8 @@ window.WinMNGSettings?.registerTranslations({
             codec: document.getElementById('setting-codec').value,
             encoder: document.getElementById('setting-encoder').value,
             preset: document.getElementById('setting-preset').value,
-            fast_mode: document.getElementById('setting-fast-mode').checked
+            fast_mode: document.getElementById('setting-fast-mode').checked,
+            turbo_mode: document.getElementById('setting-turbo-mode')?.checked === true
         });
     }
     function validSavedStreamChoices(cfg) {
@@ -1203,6 +1218,7 @@ window.WinMNGSettings?.registerTranslations({
             if (cfg[name] === normalized[name]) choices[name] = normalized[name];
         }
         if (typeof cfg.fast_mode === 'boolean') choices.fast_mode = cfg.fast_mode;
+        if (cfg.turbo_mode === true) choices.turbo_mode = true;
         return choices;
     }
     function desktopVideoAvailable() {
@@ -1326,6 +1342,10 @@ window.WinMNGSettings?.registerTranslations({
             const [fps, scale, quality] = streamProfiles[button.dataset.profile];
             button.setAttribute('aria-pressed', String(auto && cfg.fps === fps && cfg.scale === scale / 100 && cfg.quality === quality));
         }
+        const turbo = document.getElementById('setting-turbo-mode');
+        if (turbo) turbo.checked = cfg.turbo_mode === true;
+        const turboVal = document.getElementById('val-turbo-mode');
+        if (turboVal) turboVal.textContent = turbo && turbo.checked ? 'On' : 'Off';
     }
     function setStreamProfile(profile) {
         const values = streamProfiles[profile];
@@ -2099,7 +2119,7 @@ window.WinMNGSettings?.registerTranslations({
         if (!pendingNativeMove) return;
         const { coords, pointerType } = pendingNativeMove;
         pendingNativeMove = null; lastMoveTime = Date.now();
-        sendAction('mousemove', coords, pointerType);
+        sendDesktopActionDirect('mousemove', coords, pointerType);
     }
     function queueNativeMove(coords, pointerType, interval) {
         pendingNativeMove = { coords, pointerType };
@@ -2135,7 +2155,7 @@ window.WinMNGSettings?.registerTranslations({
             const coords = nativeCoords(event, button);
             if (down) nativeButtons.set(button, event.pointerType);
             else nativeButtons.delete(button);
-            sendAction(down ? 'mousedown' : 'mouseup', coords, event.pointerType);
+            sendDesktopActionDirect(down ? 'mousedown' : 'mouseup', coords, event.pointerType);
         }
     }
 
@@ -2155,11 +2175,11 @@ window.WinMNGSettings?.registerTranslations({
         if (e.pointerType === 'touch') return;
         if (nativePointerId === e.pointerId) syncNativeButtons(e);
         if (!nativeButtons.size) {
-            queueNativeMove(nativeCoords(e), e.pointerType, 30);
+            queueNativeMove(nativeCoords(e), e.pointerType, 16);
             return;
         }
         if (nativePointerId !== e.pointerId || !nativeButtons.size) return;
-        queueNativeMove(nativeCoords(e), e.pointerType, 24);
+        queueNativeMove(nativeCoords(e), e.pointerType, 16);
     });
 
     img.addEventListener('pointerup', e => {
@@ -2174,7 +2194,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function releaseNativePointer() {
         flushNativeMove();
-        for (const [button, pointerType] of nativeButtons) sendAction('mouseup', getCoords(lastX, lastY, button), pointerType);
+        for (const [button, pointerType] of nativeButtons) sendDesktopActionDirect('mouseup', getCoords(lastX, lastY, button), pointerType);
         nativeButtons.clear();
         const pointerId = nativePointerId;
         nativePointerId = null;
@@ -2187,6 +2207,34 @@ window.WinMNGSettings?.registerTranslations({
         if (e.pointerType !== 'touch') releaseNativePointer();
     });
 
+    function sendDesktopActionDirect(action, coords, pointerType = 'mouse') {
+        if (!remoteInputEnabled) return;
+        let config = getCurrentCfg();
+        const button = coords?.button || 'left';
+        if (action === 'mouseup') {
+            if (!pointerButtons.has(button)) return;
+            config = pointerButtons.get(button);
+        }
+        const payload = { action, type: pointerType, monitor: config.monitor, session_id: config.session_id,
+            ...(config.source ? { source: config.source } : {}), ...coords };
+        if (action === 'mousedown') {
+            if (pointerButtons.has(button) || pointerButtons.size >= 3) return;
+            pointerButtons.set(button, { monitor: config.monitor, session_id: config.session_id,
+                ...(config.source ? { source: config.source } : {}) });
+        } else if (action === 'mouseup') {
+            pointerButtons.delete(button);
+        }
+        // Send directly on the input WebSocket without the HTTP fallback path
+        // for lowest latency on local and fast links.
+        const socket = desktopInputSocket;
+        if (socket?.readyState === 1 && desktopSocketTarget === JSON.stringify([config.monitor, config.session_id ?? null, config.source || null])) {
+            socket.send(JSON.stringify({ type: 'input', data: payload }));
+            return;
+        }
+        // Fall back to the queued HTTP/socket path if the input lane is not ready.
+        return sendAction(action, coords, pointerType);
+    }
+
     function createDesktopTouchController(options) {
         const now = options.now || Date.now;
         const schedule = options.setTimeout || globalThis.setTimeout;
@@ -2196,7 +2244,7 @@ window.WinMNGSettings?.registerTranslations({
         const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
         const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
         const clamp = value => Math.max(0, Math.min(1, value));
-        const tapSlop = 8, scrollStep = 12, tapWindow = 420, dragHold = 120;
+        const tapSlop = 8, scrollStep = 12, tapWindow = 200, dragHold = 80;
         let cursor = { x: 0.5, y: 0.5 }, gesture = null, blocked = false, pendingTap = null, dragging = false;
         let pendingMove = false, moveTimer = null, tapTimer = null, dragTimer = null, pinchTimer = null, pinchSample = null;
         let lastMoveAt = -Infinity, scrollRemainder = 0;
@@ -2455,7 +2503,8 @@ window.WinMNGSettings?.registerTranslations({
         return { start, move, end, cancel, sync, position: () => ({ ...cursor }) };
     }
     const desktopTouch = createDesktopTouchController({
-        send: (action, fields) => sendAction(action, fields, 'mouse'),
+        send: (action, fields) => sendDesktopActionDirect(action, fields, 'mouse'),
+        sendDirect: (action, fields, pointerType) => sendDesktopActionDirect(action, fields, pointerType),
         getBounds: () => img.getBoundingClientRect(),
         getZoom: () => zoomLevel,
         zoom: (value, point) => {

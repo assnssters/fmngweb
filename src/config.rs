@@ -69,6 +69,9 @@ pub struct RemoteDesktopConfig {
     pub fps: u32,
     /// JPEG quality, bounded to 10..=100.
     pub quality: u8,
+    /// Turbo mode: send every captured frame immediately, even unchanged
+    /// pixels, for maximum FPS on fast links at higher CPU cost.
+    pub turbo_mode: bool,
     /// Capture scale, bounded to 0.1..=1.0.
     pub scale: f64,
     /// Preferred codec. H.264 still requires per-connection protocol negotiation.
@@ -87,13 +90,14 @@ impl Default for RemoteDesktopConfig {
     fn default() -> Self {
         Self {
             backend: "auto".into(),
-            fps: 25,
+            fps: 30,
             quality: 70,
             scale: 0.7,
             codec: "jpeg".into(),
             encoder: "auto".into(),
             preset: "auto".into(),
             fast_mode: false,
+            turbo_mode: false,
             allow_input: false,
         }
     }

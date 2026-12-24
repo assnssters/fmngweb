@@ -212,14 +212,34 @@ test('continuous cursor motion converges after two host acknowledgements without
 
 test('native mouse throttle always sends the final position when movement stops within its interval', () => {
     const from = html.indexOf('    let pendingNativeMove =');
-    const to = html.indexOf('    function getCoords(', from);
+    const to = html.indexOf('    function createDesktopTouchController(', from);
     const sent = [], timers = new Map();
     let now = 1000, id = 0;
     const sandbox = vm.createContext({
         lastMoveTime: 0, Date: { now: () => now },
         setTimeout(fn, delay) { timers.set(++id, { fn, at: now + delay }); return id; },
         clearTimeout(id) { timers.delete(id); },
-        sendAction: (action, coords, pointerType) => sent.push({ action, ...coords, pointerType })
+        sendAction: (action, coords, pointerType) => sent.push({ action, ...coords, pointerType }),
+        desktopInputSocket: { 
+            readyState: 1, 
+            send: (data) => {
+                const parsed = JSON.parse(data);
+                if (parsed.type === 'input' && parsed.data) {
+                    sent.push({ action: parsed.data.action, ...parsed.data, pointerType: parsed.data.type });
+                }
+            }
+        },
+        desktopSocketTarget: JSON.stringify([1, null, null]),
+        getCurrentCfg: () => ({ monitor: 1, session_id: null, source: null }),
+        pointerButtons: new Map(),
+        img: { 
+            getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 200 }),
+            addEventListener: () => {},
+            setPointerCapture: () => {},
+            releasePointerCapture: () => {},
+            hasPointerCapture: () => false
+        },
+        remoteInputEnabled: true
     });
     vm.runInContext(html.slice(from, to), sandbox);
     sandbox.queueNativeMove(point(0.1), 'mouse', 30);
