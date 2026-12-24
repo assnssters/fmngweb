@@ -27,7 +27,10 @@ window.WinMNGSettings?.registerTranslations({vi:{
     <span id="module-running" class="module-muted"></span>
   </div>
   <div id="module-status" class="module-notice" role="status" aria-live="polite"></div>
-  <iframe id="module-gui" class="module-gui" title="Module interface" data-i18n-title="Module interface" allow="fullscreen" allowfullscreen hidden></iframe>
+  <div id="module-tab-interface" class="module-tab-interface" hidden></div>
+  <div id="module-panel-interface" class="module-panel-interface" hidden>
+    <iframe id="module-gui" class="module-gui" title="Module interface" data-i18n-title="Module interface" allow="fullscreen" allowfullscreen hidden></iframe>
+  </div>
 </div>
 <script>
 (() => {
@@ -38,6 +41,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
   const runningEl = $('module-running');
   const statusEl = $('module-status');
   const frame = $('module-gui');
+  const panel = $('module-panel-interface');
   let stopped = false;
 
   function notice(message, error = false) {
@@ -74,6 +78,7 @@ window.WinMNGSettings?.registerTranslations({vi:{
       runningEl.textContent = text(data.running ? 'Running' : 'Stopped');
 
       const hasGUI = typeof manifest.html === 'string' || typeof manifest.gui?.html === 'string' || typeof manifest.gui?.file === 'string';
+      panel.hidden = !hasGUI;
       frame.hidden = !hasGUI;
       if (hasGUI) {
         frame.addEventListener('load', () => {
