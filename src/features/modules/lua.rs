@@ -3,8 +3,8 @@
 //! global `winmng` table. No JIT: scripts are compiled to bytecode and
 //! executed by the embedded interpreter. A new Lua instance is created per
 //! call because mlua's Lua type is not thread-safe (uses Rc internally).
-use mlua::{Lua, Value, Table, Function};
-use serde_json::{Value as JsonValue, json};
+use mlua::{Lua, Table, Function};
+use serde_json::Value as JsonValue;
 
 /// Create a new Lua runtime, load source, and call the `main` function.
 pub fn run_lua_main(source: &str, args_json: &str) -> Result<String, String> {
@@ -67,12 +67,12 @@ fn setup_winmng_api(lua: &Lua) -> Result<(), String> {
 }
 
 /// Parse a JSON string into an mlua table.
-fn json_to_lua_table<'lua>(lua: &'lua Lua, json_str: &str) -> Result<Table, String> {
+fn json_to_lua_table(lua: &Lua, json_str: &str) -> Result<Table, String> {
     let value: JsonValue = serde_json::from_str(json_str).map_err(|e| e.to_string())?;
     json_value_to_lua_table(lua, &value)
 }
 
-fn json_value_to_lua_table<'lua>(lua: &'lua Lua, value: &JsonValue) -> Result<Table, String> {
+fn json_value_to_lua_table(lua: &Lua, value: &JsonValue) -> Result<Table, String> {
     match value {
         JsonValue::Null => Ok(lua.create_table().map_err(|e| e.to_string())?),
         JsonValue::Array(arr) => {
@@ -93,12 +93,12 @@ fn json_value_to_lua_table<'lua>(lua: &'lua Lua, value: &JsonValue) -> Result<Ta
     }
 }
 
-fn json_value_to_lua<'lua>(lua: &'lua Lua, table: &Table, key: mlua::Integer, value: &JsonValue) -> Result<(), String> {
+fn json_value_to_lua(lua: &Lua, table: &Table, key: mlua::Integer, value: &JsonValue) -> Result<(), String> {
     let variant = json_value_to_lua_variant(lua, value)?;
     table.set(key, variant).map_err(|e| e.to_string())
 }
 
-fn json_value_to_lua_variant<'lua>(lua: &'lua Lua, value: &JsonValue) -> Result<mlua::Value, String> {
+fn json_value_to_lua_variant(lua: &Lua, value: &JsonValue) -> Result<mlua::Value, String> {
     match value {
         JsonValue::Null => Ok(mlua::Value::Nil),
         JsonValue::Bool(b) => Ok(mlua::Value::Boolean(*b)),
@@ -122,40 +122,6 @@ fn json_value_to_lua_variant<'lua>(lua: &'lua Lua, value: &JsonValue) -> Result<
             }
             Ok(mlua::Value::Table(t))
         }
-    }
-}
-
-/// Convert an mlua Value to a JSON string.
-fn mlua_value_to_json_string(value: &Value) -> String {
-    match value {
-        Value::Nil => "null".to_string(),
-        Value::Boolean(b) => b.to_string(),
-        Value::Integer(n) => n.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => format!("\"{}\"", s.to_string_lossy().replace('"', "\\\"")),
-        Value::Table(t) => {
-            let len = t.raw_len();
-            if len > 0 {
-                let mut parts = Vec::new();
-                for i in 1..=len {
-                    if let Ok(v) = t.raw_get(mlua::Value::Integer(i as i64)) {
-                        parts.push(mlua_value_to_json_string(&v));
-                    }
-                }
-                format!("[{}]", parts.join(","))
-            } else {
-                let mut parts = Vec::new();
-                let pairs: Vec<(Value, Value)> = t.pairs().filter_map(|r| r.ok()).collect();
-                for (k, v) in pairs {
-                    if let Value::String(ks) = k {
-                        parts.push(format!("\"{}\":{}", ks.to_string_lossy().replace('"', "\\\""), mlua_value_to_json_string(&v)));
-                    }
-                }
-                format!("{{{}}}", parts.join(","))
-            }
-        }
-        Value::Thread(_) | Value::UserData(_) | Value::LightUserData(_)
-        | Value::Function(_) | Value::Error(_) | Value::Other(_) => "null".to_string(),
     }
 }
 
