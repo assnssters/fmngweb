@@ -1378,7 +1378,7 @@ window.WinMNGSettings?.registerTranslations({
                 wsConn.desktopVideoNegotiated ||= wire.codec === 'h264';
                 wsConn.send(JSON.stringify({ ...wire, source: cfg.source || undefined }));
             }
-            if (!change || codecChange || change === 'fast_mode') await saveRemoteControls(false);
+            if (!change || codecChange || change === 'fast_mode' || change === 'turbo_mode') await saveRemoteControls(false);
         } catch (e) {
             console.error(e);
         }
