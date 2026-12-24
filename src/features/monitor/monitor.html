@@ -2119,7 +2119,7 @@ window.WinMNGSettings?.registerTranslations({
         if (!pendingNativeMove) return;
         const { coords, pointerType } = pendingNativeMove;
         pendingNativeMove = null; lastMoveTime = Date.now();
-        sendDesktopActionDirect('mousemove', coords, pointerType);
+        sendAction('mousemove', coords, pointerType);
     }
     function queueNativeMove(coords, pointerType, interval) {
         pendingNativeMove = { coords, pointerType };
@@ -2155,7 +2155,7 @@ window.WinMNGSettings?.registerTranslations({
             const coords = nativeCoords(event, button);
             if (down) nativeButtons.set(button, event.pointerType);
             else nativeButtons.delete(button);
-            sendDesktopActionDirect(down ? 'mousedown' : 'mouseup', coords, event.pointerType);
+            sendAction(down ? 'mousedown' : 'mouseup', coords, event.pointerType);
         }
     }
 
@@ -2192,50 +2192,15 @@ window.WinMNGSettings?.registerTranslations({
         }
     });
 
-    function releaseNativePointer() {
-        flushNativeMove();
-        for (const [button, pointerType] of nativeButtons) sendDesktopActionDirect('mouseup', getCoords(lastX, lastY, button), pointerType);
-        nativeButtons.clear();
-        const pointerId = nativePointerId;
-        nativePointerId = null;
-        if (pointerId !== null && img.hasPointerCapture?.(pointerId)) img.releasePointerCapture(pointerId);
-    }
-    img.addEventListener('pointercancel', e => {
-        if (e.pointerType !== 'touch') releaseNativePointer();
-    });
-    img.addEventListener('lostpointercapture', e => {
-        if (e.pointerType !== 'touch') releaseNativePointer();
-    });
-
-    function sendDesktopActionDirect(action, coords, pointerType = 'mouse') {
-        if (!remoteInputEnabled) return;
-        let config = getCurrentCfg();
-        const button = coords?.button || 'left';
-        if (action === 'mouseup') {
-            if (!pointerButtons.has(button)) return;
-            config = pointerButtons.get(button);
-        }
-        const payload = { action, type: pointerType, monitor: config.monitor, session_id: config.session_id,
-            ...(config.source ? { source: config.source } : {}), ...coords };
-        if (action === 'mousedown') {
-            if (pointerButtons.has(button) || pointerButtons.size >= 3) return;
-            pointerButtons.set(button, { monitor: config.monitor, session_id: config.session_id,
-                ...(config.source ? { source: config.source } : {}) });
-        } else if (action === 'mouseup') {
-            pointerButtons.delete(button);
-        }
-        // Send directly on the input WebSocket without the HTTP fallback path
-        // for lowest latency on local and fast links.
-        const socket = desktopInputSocket;
-        if (socket?.readyState === 1 && desktopSocketTarget === JSON.stringify([config.monitor, config.session_id ?? null, config.source || null])) {
-            socket.send(JSON.stringify({ type: 'input', data: payload }));
-            return;
-        }
-        // Fall back to the queued HTTP/socket path if the input lane is not ready.
-        return sendAction(action, coords, pointerType);
-    }
-
     function createDesktopTouchController(options) {
+        function releaseNativePointer() {
+            flushNativeMove();
+            for (const [button, pointerType] of nativeButtons) sendAction('mouseup', getCoords(lastX, lastY, button), pointerType);
+            nativeButtons.clear();
+            const pointerId = nativePointerId;
+            nativePointerId = null;
+            if (pointerId !== null && img.hasPointerCapture?.(pointerId)) img.releasePointerCapture(pointerId);
+        }
         const now = options.now || Date.now;
         const schedule = options.setTimeout || globalThis.setTimeout;
         const unschedule = options.clearTimeout || globalThis.clearTimeout;
@@ -2503,8 +2468,7 @@ window.WinMNGSettings?.registerTranslations({
         return { start, move, end, cancel, sync, position: () => ({ ...cursor }) };
     }
     const desktopTouch = createDesktopTouchController({
-        send: (action, fields) => sendDesktopActionDirect(action, fields, 'mouse'),
-        sendDirect: (action, fields, pointerType) => sendDesktopActionDirect(action, fields, pointerType),
+        send: (action, fields) => sendAction(action, fields, 'mouse'),
         getBounds: () => img.getBoundingClientRect(),
         getZoom: () => zoomLevel,
         zoom: (value, point) => {
