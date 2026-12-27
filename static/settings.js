@@ -1,12 +1,8 @@
 (function () {
     'use strict';
     const STORAGE_KEY = 'winmng.settings';
-    const REMOTE_KEY = 'winmng.remoteDesktop';
     const defaults = Object.freeze({
         language: 'en', terminalFontSize: 14
-    });
-    const remoteDefaults = Object.freeze({
-        backend: 'auto', fps: 25, quality: 70, scale: 0.7, allow_input: false
     });
     const listeners = new Set();
     const originalText = new WeakMap();
@@ -21,10 +17,6 @@
             'settings.light': 'Sáng', 'settings.dark': 'Tối', 'settings.toggleTheme': 'Chuyển sáng / tối',
             'settings.all': 'Tất cả cài đặt', 'settings.terminal': 'Terminal', 'settings.fontSize': 'Cỡ chữ',
             'settings.reset': 'Đặt lại tùy chọn', 'settings.saved': 'Đã lưu tùy chọn.',
-            'settings.remoteDesktop': 'Điều khiển màn hình từ xa',
-            'settings.fps': 'Khung hình / giây',
-            'settings.quality': 'Chất lượng JPEG', 'settings.scale': 'Tỷ lệ màn hình',
-            'settings.allowInput': 'Cho phép bàn phím và chuột từ xa',
             'settings.serverTransport': 'Kết nối HTTP / HTTPS',
             'settings.transportHint': 'Lưu cấu hình máy này. Khởi động lại WinMNG để áp dụng; đường dẫn tương đối nằm trong thư mục dữ liệu.',
             'settings.protocol': 'Giao thức',
@@ -36,8 +28,7 @@
             'settings.relayAdmin': 'Quản trị relay',
             'settings.relayAdminHint': 'HTTP / HTTPS, danh sách máy và xoá máy được quản lý ở trang quản trị của relay. Mở trang và đăng nhập bằng mật khẩu quản trị.',
             'settings.relayAdminOpen': 'Mở trang quản trị relay',
-            'settings.relayAdminButton': 'Mở quản trị',
-            'settings.remoteTimeout': 'Máy chủ chưa xác nhận cài đặt Remote. Hãy thử lại.'
+            'settings.relayAdminButton': 'Mở quản trị'
         })
     };
 
@@ -61,68 +52,6 @@
     }
     function decode(raw) {
         try { return normalize(JSON.parse(raw)); } catch (_) { return { ...defaults }; }
-    }
-    function normalizeRemote(value) {
-        value = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-        const number = (raw, fallback, min, max, integer) => {
-            if (raw === '' || raw == null || typeof raw === 'boolean') return fallback;
-            const parsed = Number(raw);
-            if (!Number.isFinite(parsed)) return fallback;
-            const boundedValue = Math.min(max, Math.max(min, parsed));
-            return integer ? Math.round(boundedValue) : boundedValue;
-        };
-        return {
-            backend: 'auto',
-            fps: number(value.fps, remoteDefaults.fps, 1, 120, true),
-            quality: number(value.quality, remoteDefaults.quality, 10, 100, true),
-            scale: number(value.scale, remoteDefaults.scale, 0.1, 1, false),
-            allow_input: typeof value.allow_input === 'boolean' ? value.allow_input : remoteDefaults.allow_input
-        };
-    }
-    function readRemote() {
-        try { return normalizeRemote(JSON.parse(read(REMOTE_KEY) || '{}')); } catch (_) { return { ...remoteDefaults }; }
-    }
-    let remoteRevision = 0;
-    function writeRemote(value) {
-        remoteRevision++;
-        const remote = normalizeRemote(value);
-        const { backend: _, ...preferences } = remote;
-        write(REMOTE_KEY, JSON.stringify(preferences));
-        return remote;
-    }
-    async function remoteRequest(options, timeout) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeout);
-        try {
-            const response = await window.fetch('/api/rdp/settings', { ...options, credentials: 'same-origin', signal: controller.signal });
-            const data = await response.json();
-            if (!response.ok) throw new Error(data.error || t('settings.saveFailed', 'Could not save preferences.'));
-            return data;
-        } catch (error) {
-            if (controller.signal.aborted) throw new Error(t('settings.remoteTimeout', 'Remote settings were not confirmed in time. Please retry.'));
-            throw error;
-        } finally { clearTimeout(timer); }
-    }
-    async function loadRemoteDesktop() {
-        if (typeof window.fetch !== 'function') return readRemote();
-        const revision = ++remoteRevision;
-        try {
-            const value = await remoteRequest({}, 5000);
-            // A settings refresh may finish after the user has saved a new choice.
-            if (revision === remoteRevision) return writeRemote(value);
-        } catch (_) { /* A slow or disconnected relay can still use cached settings. */ }
-        return readRemote();
-    }
-    async function saveRemoteDesktop(value) {
-        value = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-        const patch = {};
-        Object.keys(remoteDefaults).forEach(key => { if (key !== 'backend' && Object.hasOwn(value, key)) patch[key] = value[key]; });
-        if (typeof window.fetch !== 'function') return writeRemote({ ...readRemote(), ...patch });
-        const data = await remoteRequest({
-            method: 'PUT',
-            headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch)
-        }, 12000);
-        return writeRemote(data);
     }
     async function serverRequest(method, http) {
         if (typeof window.fetch !== 'function') throw new Error(t('settings.saveFailed', 'Could not save preferences.'));
@@ -189,8 +118,6 @@
     }
     window.WinMNGSettings = Object.freeze({
         get, set, t, translate,
-        getRemoteDesktop: readRemote, setRemoteDesktop: writeRemote,
-        loadRemoteDesktop, saveRemoteDesktop,
         loadServerSettings: () => serverRequest('GET'),
         saveServerSettings: value => serverRequest('PUT', value),
         getTheme: () => theme,

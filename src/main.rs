@@ -1358,7 +1358,44 @@ fn start() -> Result<(), Box<dyn std::error::Error>> {
     }
     #[cfg(windows)]
     windows_agent::attach_parent_console();
+    #[cfg(all(winmng_feature = "monitor", target_os = "linux", target_env = "gnu"))]
+    configure_manager_allocator(&opts);
     run_runtime()
+}
+
+#[cfg(all(winmng_feature = "monitor", target_os = "linux", target_env = "gnu"))]
+fn configure_manager_allocator(opts: &Options) {
+    if opts.relay
+        || opts.help
+        || opts.version
+        || opts.reset_id
+        || opts.setpass.is_some()
+        || opts.password_file.is_some()
+        || opts.add_relay.is_some()
+        || opts.remove_relay.is_some()
+        || opts.list_relay
+        || glibc_malloc_configured(std::env::vars_os())
+    {
+        return;
+    }
+    // Keep glibc's initial 128 KiB mmap threshold. Adaptive growth can strand
+    // raw frames and smaller I420 planes in separate arenas on every reconnect.
+    // SAFETY: process-wide, once before Tokio starts any worker threads.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 128 * 1024) };
+}
+
+#[cfg(all(winmng_feature = "monitor", target_os = "linux", target_env = "gnu"))]
+fn glibc_malloc_configured(
+    mut vars: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> bool {
+    vars.any(|(key, value)| {
+        key.as_encoded_bytes().starts_with(b"MALLOC_")
+            || key == "GLIBC_TUNABLES"
+                && value
+                    .as_encoded_bytes()
+                    .split(|&c| c == b':')
+                    .any(|s| s.starts_with(b"glibc.malloc."))
+    })
 }
 
 fn run_runtime() -> Result<(), Box<dyn std::error::Error>> {
@@ -1380,6 +1417,22 @@ fn run_runtime() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod cli_tests {
+    #[cfg(all(winmng_feature = "monitor", target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn manager_preserves_explicit_glibc_allocator_tuning() {
+        let configured = |key: &str, value: &str| {
+            super::glibc_malloc_configured(std::iter::once((key.into(), value.into())))
+        };
+        assert!(configured("MALLOC_MMAP_THRESHOLD_", "131072"));
+        assert!(configured("MALLOC_ARENA_MAX", "2"));
+        assert!(configured(
+            "GLIBC_TUNABLES",
+            "glibc.cpu.hwcaps=-AVX:glibc.malloc.mmap_threshold=65536"
+        ));
+        assert!(!configured("GLIBC_TUNABLES", "glibc.cpu.hwcaps=-AVX"));
+        assert!(!configured("HOME", "/tmp"));
+    }
+
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Options, String> {

@@ -1,10 +1,12 @@
-require('./source_paths.cjs').withSourceTemplates(['monitor.html'], () => {
+require('./source_paths.cjs').withSourceTemplates(['monitor.html', 'remote_tools.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
 const { sourcePath } = require('./source_paths.cjs');
-const html = fs.readFileSync(sourcePath('monitor.html'), 'utf8');
+const html = fs.readFileSync(sourcePath('monitor.html'), 'utf8').replace("{% include 'remote_tools.html' %}",
+    fs.readFileSync(sourcePath('remote_tools.html'), 'utf8'));
+const tools = fs.readFileSync(require.resolve('../static/remote-tools.js'), 'utf8');
 const from = html.indexOf('    let desktopMonitorPreference =');
 const to = html.indexOf('    const AUDIO_SR =', from);
 assert.ok(from >= 0 && to > from);
@@ -20,22 +22,25 @@ function fixture(saved, apiSettings) {
         'setting-codec': { value: 'jpeg' }, 'setting-encoder': { value: 'auto' }, 'setting-preset': { value: 'auto' },
         'setting-fast-mode': { checked: false }, 'val-fast-mode': {}, 'rdp-codec-status': {},
         'setting-encoder-group': { style: {} }, 'setting-preset-group': { style: {} },
-        'setting-clip-c2s': { checked: false }, 'setting-clip-s2c': { checked: false },
-        'rdp-stream-stats': {}, 'rdp-settings-status': {}, 'val-fps': {}, 'val-scale': {}, 'val-quality': {}
+        'tool-paste': { checked: false }, 'tool-receive': { checked: false },
+        'tool-status': {}, 'val-fps': {}, 'val-scale': {}, 'val-quality': {}
     };
     const buttons = ['low', 'balanced', 'smooth'].map(profile => ({ dataset: { profile }, setAttribute(name, value) { this[name] = value; } }));
     const sockets = [], images = [], saves = [], draws = [], timers = new Map(), intervals = new Set();
-    let stored = JSON.stringify(saved), now = 0;
+    let stored = JSON.stringify(saved), now = 0, presentation;
     const loading = { style: {} };
     const sandbox = vm.createContext({
-        document: { getElementById: id => fields[id], querySelectorAll: () => buttons },
+        window: {}, document: { getElementById: id => fields[id], querySelectorAll: () => buttons },
+        requestAnimationFrame(fn) { presentation = fn; return fn; },
+        cancelAnimationFrame(fn) { if (presentation === fn) presentation = null; },
         localStorage: { getItem: () => stored, setItem(key, value) { assert.equal(key, 'rdp_config_v2'); stored = value; } },
         RDP_STORAGE_KEY: 'rdp_config_v2', clipC2S: false, clipS2C: false,
         remoteText: key => key, loading, showStreamStatus(key) { loading.textContent = key; loading.style.display = ''; },
         leavingRemote: false, remoteInputEnabled: false, location: { protocol: 'https:', pathname: '/monitor', host: 'example.test' },
-        cancelRemoteTouchGesture() {}, cancelNativeMove() {}, clearDesktopInputSocket() {}, startClipS2C() {}, saveRemoteControls: async input => saves.push(input),
+        cancelRemoteTouchGesture() {}, desktopInputSocket: null, endDesktopInput() { vm.runInContext('desktopFrameReady = false', sandbox); },
+        resetDesktopGestures() {}, clearDesktopInputSocket() {}, startClipS2C() {}, saveRemoteControls: async input => saves.push(input),
         canvas: {}, ctx: { drawImage(image, x, y) { draws.push([x, y]); } },
-        ArrayBuffer, Blob, URL, Image: class {
+        ArrayBuffer, Blob, URL, AbortController, fetch: async () => ({ status: 200 }), Image: class {
             constructor() { images.push(this); }
             complete(w, h) { this.naturalWidth = w; this.naturalHeight = h; this.onload?.(); }
         },
@@ -56,15 +61,10 @@ function fixture(saved, apiSettings) {
         setTimeout(fn, ms) { timers.set(fn, ms); return fn; }, clearTimeout(fn) { timers.delete(fn); },
         setInterval(fn) { intervals.add(fn); return fn; }, clearInterval(fn) { intervals.delete(fn); }
     });
-    const settingsReads = [], cached = [];
+    const settingsReads = [];
     let serverSettings = apiSettings && { ...apiSettings };
     if (serverSettings) {
         Object.assign(sandbox, {
-            window: { WinMNGSettings: {
-                loadRemoteDesktop() { assert.fail('legacy helper filters the new settings fields'); },
-                saveRemoteDesktop() { assert.fail('legacy helper filters the new settings fields'); },
-                setRemoteDesktop(value) { cached.push(JSON.parse(JSON.stringify(value))); return { allow_input: value.allow_input }; }
-            } },
             remoteControls: { backend: 'auto', allow_input: false, fps: 25, quality: 70, scale: 0.7 },
             remoteControlsRevision: 0, remoteSave: Promise.resolve(), desktopHttpCleanup: Promise.resolve(),
             setRemoteInputEnabled(value) { sandbox.remoteInputEnabled = value; },
@@ -84,6 +84,8 @@ function fixture(saved, apiSettings) {
         vm.runInContext(html.slice(html.indexOf('    function applyRemoteControls('), from), sandbox);
     }
     vm.runInContext(html.slice(from, to) + '\ninitialDiscovery = false;', sandbox);
+    vm.runInContext(tools, sandbox);
+    const stats = sandbox.remoteTools = sandbox.createRemoteStatistics();
     const start = async () => {
         await sandbox.startWebSocketRDP(sandbox.getCurrentCfg());
         return sockets.at(-1);
@@ -96,10 +98,10 @@ function fixture(saved, apiSettings) {
         assert.ok(foundFn, `expected a ${delay} ms timer among ${[...timers.values()].join(', ')}`);
         timers.delete(foundFn); foundFn();
     }
-    function tick() { now += 1000; for (const fn of intervals) fn(); }
-    return { fields, buttons, sandbox, sockets, images, saves, draws, intervals, loading, tick, start, retry,
-        settingsReads, cached, serverSettings: () => ({ ...serverSettings }),
-        saved: () => stored === undefined ? undefined : JSON.parse(stored), stats: () => fields['rdp-stream-stats'].textContent };
+    function tick() { now += 1000; presentation?.(); presentation = null; for (const fn of intervals) fn(); }
+    return { fields, buttons, sandbox, sockets, images, saves, draws, intervals, timers, loading, tick, start, retry,
+        settingsReads, serverSettings: () => ({ ...serverSettings }),
+        saved: () => stored === undefined ? undefined : JSON.parse(stored), stats: stats.report };
 }
 
 const defaultSettings = { backend: 'auto', allow_input: false, fps: 25, quality: 70, scale: 0.7,
@@ -121,14 +123,45 @@ test('valid local choices beat new server defaults; Fast persists the full choic
     assert.deepEqual(f.saves, [{ fps: 25, quality: 70, scale: 0.7, ...expected }]);
     assert.equal(f.fields['val-fast-mode'].textContent, 'Off');
     assert.equal(f.serverSettings().allow_input, false);
-    assert.deepEqual(choicesOf(f), expected, 'full PUT response and legacy cache normalization cannot reset the selection');
+    assert.deepEqual(choicesOf(f), expected, 'a full PUT response cannot reset the selection');
     await f.sandbox.loadRemoteControls(true);
     assert.deepEqual(choicesOf(f), expected);
     const next = fixture(undefined, f.serverSettings());
     next.sandbox.loadRDPConfig(); await next.sandbox.loadRemoteControls(true);
     assert.deepEqual(choicesOf(next), expected, 'a browser with no local preferences restores the API choices');
     assert.equal(next.saves.length, 0);
-    assert.equal(next.cached.at(-1).preset, 'p6', 'the complete API value is passed to the legacy cache without using its filtered return');
+    assert.equal(next.saved(), undefined, 'reading server defaults creates no browser override');
+});
+
+test('Tools never forwards a capture provider, obsolete startup fields or manager grants from browser storage', async () => {
+    const old = { backend: 'wayland', default_xstartup: 'unused', allow_input: true, allow_power: true };
+    const f = fixture(old, { ...defaultSettings, backend: 'x11', default_xstartup: 'server' });
+    f.sandbox.loadRDPConfig(); await f.sandbox.loadRemoteControls(true);
+    const socket = (await f.start()).open();
+    await f.sandbox.updateRDPQuality();
+    assert.equal(f.sandbox.remoteInputEnabled, false);
+    for (const value of [f.saved(), ...socket.sent, ...f.saves]) {
+        for (const name of Object.keys(old)) assert.equal(Object.hasOwn(value, name), false, name);
+    }
+});
+
+test('a stuck Tools save times out, leaves control disabled and releases the next save', async () => {
+    const f = fixture(undefined, defaultSettings);
+    vm.runInContext(html.slice(html.indexOf('    async function remoteJson('), html.indexOf('    function applyRemoteControls(')), f.sandbox);
+    f.sandbox.fetch = (url, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+    f.fields['setting-view-only'].checked = false;
+    const stuck = f.sandbox.saveRemoteControls();
+    await new Promise(resolve => setImmediate(resolve));
+    f.retry(12000);
+    await assert.rejects(stuck, /not confirmed in time/);
+    assert.match(f.fields['tool-status'].textContent, /not confirmed in time/);
+    assert.equal(f.sandbox.remoteControls.allow_input, false);
+    f.sandbox.fetch = async (url, options) => {
+        assert.equal(options.credentials, 'same-origin');
+        return { ok: true, json: async () => JSON.parse(options.body) };
+    };
+    assert.equal((await f.sandbox.saveRemoteControls()).allow_input, true);
+    assert.equal(f.timers.size, 0);
 });
 
 test('missing and obsolete local fields inherit server settings while each valid saved field retains precedence', async () => {
@@ -364,6 +397,44 @@ test('profiles and resolution update in place while changing monitors opens a fr
     assert.equal(f.saved().monitorKey, 'session:9:monitor:2');
 });
 
+test('disconnecting a hidden Picture-in-Picture viewer can pause the stream during reconnect', async () => {
+    const f = fixture(), socket = (await f.start()).open();
+    socket.message({ type: 'desktop_size', width: 20, height: 10 });
+    socket.frame(); f.images[0].complete(20, 10);
+    assert.equal(f.intervals.size, 1);
+    f.sandbox.document.hidden = true;
+    // Closing the floating player fires the tools callback synchronously.
+    // With background pause enabled this takes ownership of cleanup/resume.
+    f.sandbox.remoteTools = { retry: () => f.sandbox.closeDesktopStream(), closed() {} };
+    socket.close();
+    assert.equal(f.intervals.size, 0);
+    assert.equal(f.loading.style.display, 'none');
+    f.sandbox.document.hidden = false;
+    await f.start();
+    assert.equal(f.sockets.length, 2);
+});
+
+test('restarting a stream does not open a replacement behind a hidden Picture-in-Picture pause', async () => {
+    const f = fixture(), socket = (await f.start()).open();
+    f.sandbox.document.hidden = true;
+    f.sandbox.remoteTools = {
+        suspended: false,
+        closed() {
+            if (this.suspended || !f.sandbox.document.hidden) return;
+            this.suspended = true;
+            f.sandbox.closeDesktopStream();
+        }
+    };
+    await f.start();
+    assert.equal(socket.readyState, 3);
+    assert.equal(f.sockets.length, 1);
+    assert.equal(vm.runInContext('rdpRunning', f.sandbox), false);
+    f.sandbox.document.hidden = false;
+    f.sandbox.remoteTools.suspended = false;
+    await f.start();
+    assert.equal(f.sockets.length, 2);
+});
+
 test('JPEG ACKs follow ordered draws and stats show capture errors until the next successful draw', async () => {
     const f = fixture(), socket = (await f.start()).open();
     socket.message({ type: 'capabilities', frame_ack: true, frame_window: 2 });
@@ -375,9 +446,9 @@ test('JPEG ACKs follow ordered draws and stats show capture errors until the nex
     f.images[1].complete(3, 4);
     assert.deepEqual(f.draws, [[0, 0], [1, 2]]);
     assert.deepEqual(socket.sent.slice(1), [{ type: 'frame_ack' }, { type: 'frame_ack' }]);
-    f.tick(); assert.match(f.stats(), /20×10 · JPEG · 1 FPS · [\d.]+ Mb\/s/);
+    f.tick(); assert.match(f.stats(), /^JPEG · 1 FPS · [\d.]+ Mb\/s · — ms\n20×10 · builtin/);
     socket.message({ code: 'capture_busy', error: 'Capture unavailable' });
-    f.tick(); assert.equal(f.stats(), 'Capture unavailable');
+    f.tick(); assert.equal(f.stats().split('\n')[0], 'Capture unavailable');
     assert.equal(f.loading.style.display, '');
     socket.frame(); f.images[2].complete(20, 10); f.tick();
     assert.equal(f.loading.style.display, 'none');
@@ -398,7 +469,37 @@ test('ACKs need server support and a closed socket cannot repaint a replacement 
     assert.equal(f.draws.length, 1);
     assert.equal(next.sent[0].codec, 'jpeg');
     assert.equal(next.readyState, 1);
-    assert.notEqual(f.stats(), 'stale');
+    assert.doesNotMatch(f.stats(), /stale/);
+});
+
+test('a capture error after first paint blocks input and still expires a silent video connection', async () => {
+    const f = fixture(), socket = (await f.start()).open();
+    socket.frame(); f.images[0].complete(20, 10);
+    assert.equal(vm.runInContext('desktopFrameReady', f.sandbox), true);
+    socket.message({ code: 'capture_error', error: 'Display lost' });
+    assert.equal(vm.runInContext('desktopFrameReady', f.sandbox), false);
+    for (let i = 0; i < 26; i++) f.tick();
+    assert.equal(socket.readyState, 3);
+    assert.equal(f.intervals.size, 0);
+    f.retry(2000);
+    assert.equal(f.sockets.length, 2);
+});
+
+test('a late decode after capture failure cannot reactivate input or acknowledge obsolete pixels', async () => {
+    for (const firstPaint of [false, true]) {
+        const f = fixture(), socket = (await f.start()).open();
+        socket.message({ type: 'capabilities', frame_ack: true, frame_window: 2 });
+        if (firstPaint) { socket.frame(); f.images[0].complete(20, 10); }
+        socket.frame(); socket.frame(1, 2, 3, 4);
+        socket.message({ code: 'capture_error', error: 'Display lost during decoding' });
+        f.images.at(-1).complete(20, 10);
+        assert.equal(vm.runInContext('desktopFrameReady', f.sandbox), false);
+        assert.equal(f.draws.length, Number(firstPaint));
+        assert.equal(socket.sent.length, 1 + Number(firstPaint));
+        assert.equal(f.stats().split('\n')[0], 'Display lost during decoding');
+        f.retry(2000);
+        assert.equal(f.sockets.length, 2);
+    }
 });
 
 test('transport, malformed frames and decode failures always wait two seconds before reconnecting', async () => {
@@ -439,5 +540,75 @@ test('switching monitors supersedes a pending reconnect', async () => {
     // Monitor switch cancels the pending 2 s reconnect and starts a new 6 s connect timer.
     f.retry(6000);
     assert.equal(f.sockets.length, 2);
+});
+
+test('only a confirmed 401 stops desktop retries, even when the upgrade never completed', async () => {
+    for (const status of [401, 403, 503, 200, null]) {
+        const f = fixture();
+        let ended = 0, probe;
+        f.sandbox.endRemoteSession = () => { ended++; f.sandbox.leavingRemote = true; f.sandbox.closeDesktopStream(); };
+        f.sandbox.fetch = async (url, options) => {
+            probe = [url, options.method, options.credentials, options.cache, options.redirect];
+            if (!status) throw new Error('offline');
+            return { status };
+        };
+        const socket = await f.start();
+        socket.close();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.deepEqual(probe, ['/api/rdp/settings', 'HEAD', 'same-origin', 'no-store', 'error']);
+        assert.equal(ended, Number(status === 401));
+        if (status === 401) {
+            assert.equal(f.timers.size, 0);
+            await f.start();
+            assert.equal(f.sockets.length, 1);
+        } else {
+            f.retry(2000);
+            assert.equal(f.sockets.length, 2);
+        }
+    }
+});
+
+test('a 401 during discovery ends the session only if the requesting desktop is still current', async () => {
+    const f = fixture();
+    const begin = html.indexOf('    async function remoteJson(');
+    const end = html.indexOf('    function applyRemoteControls(', begin);
+    assert.ok(begin >= 0 && end > begin);
+    vm.runInContext(html.slice(begin, end), f.sandbox);
+    let respond, calls = 0;
+    f.sandbox.fetch = () => new Promise(resolve => { calls++; respond = resolve; });
+    f.sandbox.endRemoteSession = () => { f.sandbox.leavingRemote = true; f.sandbox.closeDesktopStream(); };
+    const list = () => f.sandbox.remoteJson('/api/monitor/list');
+    const unauthorized = { status: 401, ok: false, json: async () => ({ error: 'Expired' }) };
+    const stale = list();
+    const current = (await f.start()).open();
+    respond(unauthorized);
+    await assert.rejects(stale, /Expired/);
+    assert.equal(current.readyState, 1);
+    const active = list();
+    respond(unauthorized);
+    await assert.rejects(active, /Expired/);
+    assert.equal(current.readyState, 3);
+    assert.equal(f.timers.size, 0);
+    await assert.rejects(list(), /Your session has ended/);
+    assert.equal(calls, 2, 'no more requests after confirmed expiry');
+});
+
+test('slow session checks are cancelled and late 401s cannot close a replacement stream', async () => {
+    for (const manual of [true, false]) {
+        const f = fixture();
+        let finish, signal, ended = 0;
+        f.sandbox.endRemoteSession = () => { ended++; };
+        f.sandbox.fetch = (_, options) => new Promise(resolve => { signal = options.signal; finish = resolve; });
+        const first = (await f.start()).open();
+        first.close();
+        assert.equal(signal.aborted, false);
+        if (manual) await f.start(); else f.retry(2000);
+        assert.equal(signal.aborted, true);
+        const current = f.sockets[1].open();
+        finish({ status: 401 });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(ended, 0);
+        assert.equal(current.readyState, 1);
+    }
 });
 });

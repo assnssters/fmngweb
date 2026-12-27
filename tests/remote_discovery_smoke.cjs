@@ -398,9 +398,11 @@ async function main() {
             if (manager.exitCode !== null) throw new Error('Manager exited: ' + manager.output);
             return manager.output.match(/listening on (http:\/\/[^\s]+)/)?.[1];
         }, 'manager listen');
+        // Debug password verification can outlast a display probe under load.
+        // Keep the separate 2 s bound on actual discovery below.
         const login = await fetch(base + '/login', { method: 'POST', redirect: 'manual',
             headers: { 'content-type': 'application/x-www-form-urlencoded' },
-            body: 'password=discovery-smoke-password', signal: AbortSignal.timeout(5000) });
+            body: 'password=discovery-smoke-password', signal: AbortSignal.timeout(30000) });
         assert.ok([302, 303].includes(login.status), 'isolated manager login');
         const cookie = login.headers.get('set-cookie')?.split(';')[0];
         assert.ok(cookie, 'authenticated cookie returned');
@@ -563,6 +565,15 @@ async function main() {
         assert.deepEqual(await positions(), beforeUnknown, 'unknown-source HTTP input never falls back');
         assert.deepEqual(await readClips(), localClips, 'unknown-source clipboard write never falls back');
         for (const endpoint of ['/ws/rdp', '/ws/rdp/input']) {
+            // The same authenticated browser has already selected a real
+            // source. An invalid explicit target must not reuse that source.
+            for (const target of [{ session_id: 'invalid' }, { monitor: 0 }]) {
+                const invalid = await desktopSocket(base, cookie, { source: entries[0].source, ...target }, sockets, endpoint);
+                const reply = await until(() => jsonMessages(invalid)[0], `${endpoint} invalid target`, 3000);
+                assert.match(reply.error || '', /session|monitor/i, `${endpoint} did not reject ${JSON.stringify(target)}`);
+                assert.ok(!invalid.messages.some(message => message.opcode === 2));
+                invalid.socket.destroy();
+            }
             const rejected = await desktopSocket(base, cookie, { source: unknown, monitor: 1, scale: 1 }, sockets, endpoint);
             const error = await until(() => jsonMessages(rejected).find(message => message.error), `${endpoint} unknown-source error`, 3000);
             assert.match(error.error, /source|display/i);

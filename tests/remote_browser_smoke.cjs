@@ -134,7 +134,7 @@ async function main() {
         await evaluate('document.getElementById("setting-view-only").click()');
         await until(() => evaluate('remoteInputEnabled && !document.getElementById("setting-view-only").disabled'), 'control enabled on the isolated manager');
         await evaluate(`(() => {
-            canvas.width=1600;canvas.height=900;
+            canvas.width=1600;canvas.height=900;desktopFrameReady=true;
             ctx.fillStyle='#182438';ctx.fillRect(0,0,1600,900);
             ctx.strokeStyle='#344860';ctx.lineWidth=2;
             for(let x=0;x<1600;x+=100){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,900);ctx.stroke();}
@@ -198,7 +198,8 @@ async function main() {
         await touches('touchEnd', []);
         await settle();
         assert.deepEqual(await evaluate('__remoteActions'), [], 'single tap defers its click while a second contact can still turn it into a drag');
-        await until(() => evaluate('__remoteActions.length > 0'), 'single tap commits after its 200 ms window');
+        assert.equal(await evaluate('remoteTools.relaxedTap'), true, 'mobile defaults to the extended double-tap window');
+        await until(() => evaluate('__remoteActions.length > 0'), 'single tap commits after the double-tap window');
         let actions = await evaluate('__remoteActions');
         assert.deepEqual(actions.map(item => item.action), ['click'], 'an independent single tap still clicks exactly once');
         const click = actions[0];
@@ -370,7 +371,7 @@ async function main() {
         assert.deepEqual(await evaluate('__remoteActions'), [], 'stream switch sample has no precursor click');
         await touches('touchStart', [[1, x, y]]);
         assert.deepEqual(await evaluate('__remoteActions'), [], 'stream switch begins during the tentative second hold');
-        await evaluate('startWebSocketRDP(getCurrentCfg()).then(()=>{document.getElementById("loading-txt").style.display="none";})');
+        await evaluate('startWebSocketRDP(getCurrentCfg()).then(()=>{desktopFrameReady=true;document.getElementById("loading-txt").style.display="none";})');
         await pause(180);
         await touches('touchMove', [[1, x + 25, y]]);
         await touches('touchEnd', []); await settle();

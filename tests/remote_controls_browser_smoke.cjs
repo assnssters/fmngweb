@@ -24,7 +24,7 @@ async function until(check, label, timeout = 12000) {
 // or the automatic timeout can consume the compatibility-click window.
 function observeToolbarOpening(point) {
     const state = () => ({ keyboard: remoteKeyboard.isOpen(), keys: remoteKeybar.hidden, zoom: viewControls.hidden,
-        settings: document.getElementById('rdp-settings-modal').style.display, fullscreen: !!document.fullscreenElement });
+        tools: document.getElementById('remote-tools-modal').style.display, fullscreen: !!document.fullscreenElement });
     window.__toolbarOpening = null;
     remoteToolbarHandle.addEventListener('pointerup', event => {
         const collapsed = remoteToolbarState.collapsed;
@@ -111,11 +111,48 @@ async function main() {
             return result.result.value;
         }
         const settle = () => evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
-        async function tap(selector) {
-            const point = await evaluate(`(() => {const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
-            await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, x: point.x, y: point.y }] });
-            await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        async function reload(check, label) {
+            // The previous document can still satisfy the same initialization check.
+            const origin = await evaluate('performance.timeOrigin');
+            await call('Page.reload');
+            await until(() => evaluate(`performance.timeOrigin !== ${origin} && (${check})`), label);
+        }
+        async function activate(selector, touch = false) {
+            const point = await evaluate(`(async () => {
+                const el = document.querySelector(${JSON.stringify(selector)});
+                if (!el || el.disabled) return null;
+                if (el.closest('#tool-body')) {
+                    el.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});
+                    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                }
+                const r = el.getBoundingClientRect(), x = r.x + r.width/2, y = r.y + r.height/2;
+                return el.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+            })()`);
+            assert.ok(point, `visible, enabled and reachable: ${selector}`);
+            if (touch) {
+                await call('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ id: 1, ...point }] });
+                await call('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+            } else {
+                for (const type of ['mousePressed', 'mouseReleased']) {
+                    await call('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+                }
+            }
             await settle();
+        }
+        const tap = selector => activate(selector, true);
+        async function panel(name, press = activate) {
+            await press(`#tool-nav [data-panel="${name}"]`);
+            assert.deepEqual(await evaluate(`(() => {
+                const buttons = [...document.querySelectorAll('#tool-nav [data-panel]')];
+                const selected = buttons.filter(b => b.getAttribute('aria-pressed') === 'true');
+                const visible = buttons.filter(b => document.getElementById('tool-'+b.dataset.panel).getClientRects().length);
+                return [selected, visible].map(group => group.map(b => b.dataset.panel));
+            })()`), [[name], [name]], `only the ${name} panel is active and visible`);
+        }
+        async function pressKey(key, windowsVirtualKeyCode, modifiers = 0) {
+            for (const type of ['keyDown', 'keyUp']) {
+                await call('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode, modifiers });
+            }
         }
         async function dragHandle(x, y) {
             const start=await evaluate(`(() => {const r=document.getElementById('remote-toolbar-handle').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
@@ -142,9 +179,19 @@ async function main() {
             HTMLTextAreaElement.prototype.focus=function(...args){if(this.id==='hidden-input')window.__imeFocus.push({...window.__lastInputGesture,active:navigator.userActivation.isActive,editable:!this.readOnly});return textareaFocus.apply(this,args);};
             window.__remoteActions=[];const nativeFetch=fetch.bind(window);
             const savedConfig=location.search.startsWith('?saved=');
-            window.displayRequests=0;
+            if (location.search==='?read-only-view') {
+                const write = Storage.prototype.setItem;
+                Storage.prototype.setItem = function(key,value) {
+                    if (key==='winmng.remote.view.v1') throw new DOMException('Read-only view', 'QuotaExceededError');
+                    write.call(this,key,value);
+                };
+            } else if (location.search==='?blocked-storage') {
+                Object.defineProperty(window,'localStorage',{get(){throw new DOMException('Storage blocked','SecurityError');}});
+            }
+            window.displayRequests=0;window.settingsReads=0;
             window.fetch=(input,options)=>{
                 const url=new URL(typeof input==='string'?input:input.url,location.href);
+                if(url.pathname==='/api/rdp/settings' && (options?.method||'GET')==='GET') window.settingsReads++;
                 if(savedConfig && url.pathname==='/api/monitor/list') {
                     window.displayRequests++;
                     return new Promise(resolve=>{window.finishDisplays=()=>resolve(new Response('[{"monitor":1},{"monitor":2}]'));});
@@ -170,6 +217,27 @@ async function main() {
             };
         })();` });
         const url = `http://127.0.0.1:${server.address().port}/monitor`;
+        // The IME may open while discovery is pending. Only the first real
+        // JPEG draw enables input, including after a switch or capture error.
+        async function drawDesktop(width = 1600, height = 900) {
+            await evaluate(`(async () => {
+                const displays = document.getElementById('setting-monitor');
+                if (!displays.options.length) {
+                    const opt = new Option('Test display','local:1');
+                    Object.assign(opt.dataset, {key:'local:1', monitorIdx:'1', sessionId:''});
+                    displays.append(opt);
+                }
+                if (!rdpRunning) { await startWebSocketRDP(getCurrentCfg()); openStream(); }
+                const source = document.createElement('canvas');
+                source.width = ${width}; source.height = ${height};
+                const jpeg = await new Promise(resolve => source.toBlob(resolve,'image/jpeg'));
+                const data = new ArrayBuffer(16 + jpeg.size), view = new DataView(data);
+                [0,0,source.width,source.height].forEach((n,i) => view.setInt32(i*4,n,true));
+                new Uint8Array(data,16).set(new Uint8Array(await jpeg.arrayBuffer()));
+                wsConn.onmessage({data});
+            })()`);
+            await until(() => evaluate('desktopFrameReady'), 'first JPEG draw before input');
+        }
         await call('Page.navigate', { url });
         await until(() => evaluate('typeof remoteKeyboard!=="undefined" && rdpSwitchToken>0 && !rdpRunning'), 'remote source initialization');
         await evaluate('__testViewport.resize(innerWidth,innerHeight);true');
@@ -187,7 +255,12 @@ async function main() {
         assert.equal(boxes.up.x, boxes.down.x, 'Up stays directly above Down');
         assert.ok(boxes.up.y < boxes.down.y);
         assert.ok(Math.abs(boxes.tool.width - 41.6) < 0.1 && Math.abs(boxes.tool.height - 41.6) < 0.1, 'sidebar buttons are 30% larger than their original 32px size');
-        assert.equal(await evaluate('document.querySelectorAll("#floating-toolbar > button").length'), 5, 'sidebar has exactly Settings, Keyboard, Zoom, Fullscreen and shortcut toggle');
+        assert.deepEqual(await evaluate('[...document.querySelectorAll("#floating-toolbar > button")].map(b=>b.id)'),
+            ['remote-tools-btn', 'keyboard-btn', 'view-controls-btn', 'fs-btn', 'toggle-keybar-btn'], 'Tools is the first of exactly five dock buttons');
+        assert.equal(await evaluate('document.querySelectorAll("#remote-tools-btn").length'), 1, 'the dock is the only Tools launcher');
+        assert.equal(await evaluate('document.querySelectorAll("#remote-settings-btn,#rdp-settings-modal,#tutorial-modal,#tool-settings,#rdp-stream-stats,#rdp-settings-status,[id^=setting-clip-]").length'), 0,
+            'no separate settings, tutorial, stream stats or duplicate clipboard controls remain');
+        assert.deepEqual(await evaluate('[typeof toggleSettingsModalRDP,typeof toggleTutorialModal]'), ['undefined', 'undefined']);
         assert.ok(boxes.side.x <= 1 || boxes.side.right >= 389, 'sidebar attaches flush to a screen edge');
         assert.ok(boxes.toolbar.height > boxes.toolbar.width, 'five controls form a vertical sidebar');
         assert.equal(boxes.up.height, 30, 'only lower shortcut keys return to their original height');
@@ -211,6 +284,9 @@ async function main() {
         await tap('#keyboard-btn');
         assert.equal(await evaluate('document.activeElement===hiddenInput && !hiddenInput.readOnly && remoteKeyboard.isOpen()'), true, 'trusted tap focuses editable input synchronously');
         assert.deepEqual(await evaluate('__imeFocus'), [{ type: 'pointerup', trusted: true, active: true, editable: true }], 'real browser focus runs within the trusted touch release that grants Android keyboard activation');
+        await call('Input.insertText', { text: 'before capture' }); await settle();
+        assert.deepEqual(await evaluate('__remoteActions'), [], 'IME input before discovery is discarded');
+        await drawDesktop();
         await call('Input.insertText', { text: 'Việt 👩🏽‍💻' });
         await until(() => evaluate('__remoteActions.some(action=>action.action==="text"&&action.text==="Việt 👩🏽‍💻")'), 'trusted browser Unicode input reaches the remote');
         await evaluate('__testViewport.resize(390,500);true'); await settle();
@@ -226,15 +302,14 @@ async function main() {
         await evaluate('__testViewport.resize(390,500);true'); await settle();
         assert.equal(await evaluate(`(async () => {
             const displays=document.getElementById('setting-monitor');
-            displays.append(new Option('Test display','local:1'));
-            await startWebSocketRDP(getCurrentCfg());openStream();
             wsConn.onmessage({data:JSON.stringify({code:'capture_error',error:'Capture unavailable for keyboard regression'})});
             const error=loading.textContent;
             displays.replaceChildren();await startWebSocketRDP(getCurrentCfg());
             return error;
         })()`), 'Capture unavailable for keyboard regression');
         assert.equal(await evaluate('document.activeElement===hiddenInput && remoteKeyboard.isOpen()'), true, 'capture failure preserves the requested IME and its input focus');
-        await evaluate('canvas.width=1600;canvas.height=900;setZoom(1);document.getElementById("loading-txt").style.display="none";true'); await settle();
+        await drawDesktop();
+        await evaluate('setZoom(1);true'); await settle();
         if (process.env.REMOTE_SCREENSHOT) { const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(process.env.REMOTE_SCREENSHOT,Buffer.from(shot.data,'base64')); }
         await tap('[data-remote-modifier="ctrlKey"]');
         await tap('[data-remote-modifier="altKey"]');
@@ -304,61 +379,90 @@ async function main() {
             assert.equal(opening.suppressed, true, 'opening suppresses the delayed button press paint');
             assert.equal(opening.retargeted, 'view-controls-btn', 'opening puts a control beneath the previous grip on the '+side);
             assert.deepEqual(opening.afterClick, beforeOpen, 'the retargeted click cannot activate a control during the opening event');
-            assert.deepEqual(await evaluate('({keyboard:remoteKeyboard.isOpen(),keys:remoteKeybar.hidden,zoom:viewControls.hidden,settings:document.getElementById("rdp-settings-modal").style.display,fullscreen:!!document.fullscreenElement})'), beforeOpen, 'opening never activates the newly exposed control');
+            assert.deepEqual(await evaluate('({keyboard:remoteKeyboard.isOpen(),keys:remoteKeybar.hidden,zoom:viewControls.hidden,tools:document.getElementById("remote-tools-modal").style.display,fullscreen:!!document.fullscreenElement})'), beforeOpen, 'opening never activates the newly exposed control');
             await tap('#view-controls-btn');
             assert.equal(await evaluate('remoteToolbarDock.classList.contains("toolbar-open-suppress")'), false, 'a fresh control tap restores normal button feedback');
             assert.equal(await evaluate('viewControls.hidden'), false, 'a fresh touch may use the sidebar immediately');
             await tap('#view-controls-btn');
         }
         await evaluate('__testViewport.resize(390,500);true'); await settle();
-        // All remote dialogs follow the common theme, contain focus and fit a short visual viewport.
-        await evaluate('toggleSettingsModalRDP();true'); await settle();
-        assert.equal(await evaluate('document.getElementById("rdp-settings-modal").contains(document.activeElement)'), true, 'settings receive focus');
+        // Tools opens by touch, contains focus and fits a short visual viewport.
+        await tap('#remote-tools-btn');
+        assert.deepEqual(await evaluate(`[document.activeElement.id, document.querySelector('#tool-nav [aria-pressed=true]').dataset.panel,
+            !!document.querySelector('#remote-tools-modal #tool-report').getClientRects().length]`), ['tool-close', 'session', true], 'Tools focuses Close and opens on Session');
+        const panels = ['session', 'stream', 'screens', 'view', 'quick', 'media', 'clipboard', 'power'];
+        if (sourceAvailable('file_manager.html')) panels.push('files');
+        assert.deepEqual(await evaluate('[...document.querySelectorAll("#tool-nav button[data-panel]")].map(b=>b.dataset.panel).sort()'), panels.sort());
+        await evaluate(`for (const options of [{isComposing:true},{keyCode:229}]) {
+            document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',...options}));
+        }`);
+        assert.equal(await evaluate('document.getElementById("remote-tools-modal").style.display'), 'flex', 'IME Escape and keyCode 229 keep Tools open');
+        await panel('stream', tap);
         assert.equal(await evaluate('document.getElementById("setting-backend")===null'), true, 'no capture backend selector is offered');
-        assert.equal(await evaluate('document.querySelectorAll("#setting-codec,#setting-encoder,#setting-preset,#rdp-codec-status").length'), 4, 'codec choices and fallback status are present');
+        assert.equal(await evaluate('document.querySelector("#tool-stream").querySelectorAll("#setting-codec,#setting-encoder,#setting-preset,#rdp-codec-status").length'), 4, 'Stream contains codec choices and fallback status');
         assert.equal(await evaluate('document.getElementById("setting-decoder")'), null, 'obsolete decoder preferences are not exposed');
         assert.deepEqual(await evaluate('["setting-encoder-group","setting-preset-group"].map(id=>document.getElementById(id).style.display)'), ['none', 'none'], 'JPEG hides H264-specific choices');
         assert.equal(await evaluate(`document.querySelector('label[for="setting-quality"] span').textContent`), 'JPEG quality');
-        assert.equal(await evaluate('document.querySelector(".rdp-display-row span").getClientRects().length'), 1, 'empty display list has a visible label');
-        await evaluate(`const settings=document.getElementById('rdp-settings-modal');settings.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',isComposing:true}));settings.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,key:'Escape',keyCode:229}));true`);
-        assert.equal(await evaluate('document.getElementById("rdp-settings-modal").style.display'), 'flex', 'IME Escape and keyCode 229 keep settings open');
+        await panel('screens', tap);
+        await until(() => evaluate('!rdpRunning && !document.querySelector("#tool-screens #setting-monitor").options.length'), 'opening Tools refreshes the display list');
+        assert.deepEqual(await evaluate('[...document.querySelectorAll(".rdp-display-row button")].map(b=>b.id)'), ['tool-rescan'], 'the display row has one refresh action');
+        assert.equal(await evaluate('document.querySelector("#tool-screens .rdp-display-row span").getClientRects().length'), 1, 'empty display list has a visible label');
+        assert.equal(await evaluate(`['tool-current','tool-cycle','tool-preview-options','tool-grid'].every(id => !document.getElementById(id).getClientRects().length)`),
+            true, 'empty discovery shows one message and a single refresh action');
         assert.equal(await evaluate('document.querySelectorAll("#rdp-session-controls,#rdp-log-modal,#setting-startup,#setting-session-type").length'), 0, 'all virtual desktop creation and startup log UI is removed');
         for (const dark of [false, true]) {
             await evaluate(`document.body.classList.toggle('dark-theme',${dark});true`);
             await settle();
             const appearance = await evaluate(`(() => {
-                const modal=document.getElementById('rdp-settings-modal'),dialog=modal.querySelector('.rdp-dialog'),field=document.getElementById('setting-monitor');
+                const modal=document.getElementById('remote-tools-modal'),dialog=modal.querySelector('.rdp-dialog'),field=document.getElementById('setting-monitor');
                 const style=getComputedStyle(dialog),r=dialog.getBoundingClientRect();
                 const probe=document.createElement('div');probe.style.backgroundColor='var(--card-bg)';document.body.appendChild(probe);const expected=getComputedStyle(probe).backgroundColor;probe.remove();
                 return {background:style.backgroundColor,expected,radius:style.borderRadius,bottom:r.bottom,top:r.top,fieldRadius:getComputedStyle(field).borderRadius};
             })()`);
             assert.equal(appearance.background, appearance.expected, 'dialog uses shared card theme');
-            assert.equal(appearance.radius, '6px');
+            assert.equal(appearance.radius, '14px');
             assert.equal(appearance.fieldRadius, '4px');
-            assert.ok(appearance.top >= 12 && appearance.bottom <= 489, 'settings fit the visible area above keyboard');
+            assert.ok(appearance.top >= 12 && appearance.bottom <= 489, 'Tools fits the visible area above the keyboard');
             if (process.env.REMOTE_DIALOG_SCREENSHOT && !dark) { const shot=await call('Page.captureScreenshot',{format:'png'});await fs.writeFile(process.env.REMOTE_DIALOG_SCREENSHOT,Buffer.from(shot.data,'base64')); }
         }
-        await evaluate(`const buttons=document.getElementById('rdp-settings-modal').querySelectorAll('button');buttons[buttons.length-1].focus();true`);
-        await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
-        await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
-        assert.equal(await evaluate('document.activeElement===document.querySelector("#rdp-settings-modal .close-btn")'), true, 'Tab wraps inside the dialog');
-        await call('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-        await call('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-        assert.equal(await evaluate('document.getElementById("rdp-settings-modal").style.display'), 'none', 'Escape closes settings');
-        await evaluate('toggleTutorialModal();true'); await settle();
-        assert.equal(await evaluate('document.getElementById("tutorial-modal").contains(document.activeElement)'), true, 'help uses the same dialog focus behavior');
-        await evaluate('toggleTutorialModal();document.body.classList.remove("dark-theme");true');
-        // Persist preference using its real settings change handler.
-        await evaluate(`const setting=document.getElementById('setting-show-keybar');setting.checked=false;setting.dispatchEvent(new Event('change',{bubbles:true}));true`);
-        await settle();
+        const [first, last] = await evaluate(`(() => {
+            const modal = document.getElementById('remote-tools-modal');
+            const controls = [...modal.querySelectorAll('button,input,textarea,select,summary,[tabindex="0"]')]
+                .filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+            controls.at(-1).focus();
+            return [controls[0].id, controls.at(-1).id];
+        })()`);
+        assert.ok(['setting-view-only','tool-close'].includes(first) && last && last !== first, 'the focus sequence starts in the Tools header');
+        assert.equal(await evaluate('document.activeElement.id'), last);
+        await pressKey('Tab', 9);
+        assert.equal(await evaluate('document.activeElement.id'), first, 'Tab wraps to the first visible control');
+        await pressKey('Tab', 9, 8);
+        assert.equal(await evaluate('document.activeElement.id'), last, 'Shift+Tab wraps back without entering hidden panels');
+        await panel('view', tap);
+        await tap('details#tool-touch-help > summary');
+        assert.equal(await evaluate(`!!document.querySelector('#tool-view details#tool-touch-help[open]') &&
+            document.getElementById('remote-tools-modal').contains(document.activeElement)`), true, 'touch help expands inline and retains dialog focus');
+        await pressKey('Escape', 27);
+        assert.equal(await evaluate('document.getElementById("remote-tools-modal").style.display'), 'none', 'Escape closes Tools even with help expanded');
+        await evaluate('document.body.classList.remove("dark-theme");true');
+        // Change the preference through the real Quick panel on both sides of a reload.
+        await tap('#remote-tools-btn');
+        await panel('quick', tap);
+        await tap('#setting-show-keybar');
+        await tap('#tool-close');
+        assert.equal(await evaluate('document.getElementById("remote-tools-modal").style.display'), 'none', 'touching Close dismisses Tools');
         assert.equal(await evaluate('document.getElementById("remote-keybar").hidden'), true);
         assert.equal(await evaluate('document.querySelectorAll("[data-remote-modifier][aria-pressed=true]").length'), 0, 'hiding the row releases sticky modifiers');
         const hiddenHeight = (await geometry()).viewport.height;
-        await call('Page.reload');
-        await until(() => evaluate('typeof remoteKeyboard!=="undefined" && rdpSwitchToken>0 && !rdpRunning'), 'reload');
+        await reload('typeof remoteKeyboard!=="undefined" && rdpSwitchToken>0 && !rdpRunning', 'reload after hiding shortcut keys');
         assert.equal(await evaluate('document.getElementById("remote-keybar").hidden'), true, 'key row preference survives reload');
-        await evaluate(`const setting=document.getElementById('setting-show-keybar');setting.checked=true;setting.dispatchEvent(new Event('change',{bubbles:true}));__testViewport.resize(390,500);true`);
-        await settle();
+        await evaluate('__testViewport.resize(390,500);true'); await settle();
+        await tap('#remote-tools-btn');
+        await panel('quick', tap);
+        assert.equal(await evaluate('document.querySelector("#tool-quick #setting-show-keybar").checked'), false, 'Quick reflects the saved keybar preference');
+        await tap('#setting-show-keybar');
+        await tap('#tool-close');
+        assert.equal(await evaluate('remoteKeybar.hidden'), false);
         assert.ok((await geometry()).viewport.height <= hiddenHeight + 1, 'showing shortcut row retains the visible desktop bounds');
         await evaluate('__testViewport.resize(844,390);true');
         await call('Emulation.setDeviceMetricsOverride', { width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
@@ -375,7 +479,8 @@ async function main() {
         // Real fullscreen plus both Android IME layout modes: viewport resize
         // and overlay geometry that leaves visualViewport unchanged.
         await call('Emulation.setDeviceMetricsOverride', { width:390,height:844,deviceScaleFactor:2,mobile:true });
-        await evaluate('__testViewport.resize(390,844);remoteKeyboard.close();canvas.width=900;canvas.height=1600;setZoom(1);true'); await settle();
+        await drawDesktop(900, 1600);
+        await evaluate('__testViewport.resize(390,844);remoteKeyboard.close();setZoom(1);true'); await settle();
         await tap('#fs-btn');
         await until(() => evaluate('document.fullscreenElement===document.getElementById("page-content") && document.fullscreenElement.contains(hiddenInput)'), 'actual remote fullscreen');
         await evaluate('__testViewport.resize(390,844);true'); await settle();
@@ -398,20 +503,28 @@ async function main() {
         // A physical mouse uses the trusted click path rather than touch release.
         await call('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
         await call('Emulation.setTouchEmulationEnabled', { enabled: false });
-        await call('Page.reload');
-        await until(() => evaluate('typeof remoteKeyboard!=="undefined" && rdpSwitchToken>0 && !rdpRunning'), 'desktop reload without displays');
+        await reload('typeof remoteKeyboard!=="undefined" && rdpSwitchToken>0 && !rdpRunning', 'desktop reload without displays');
         await settle();
-        const keyboardPoint=await evaluate(`(() => {const r=document.getElementById('keyboard-btn').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
-        for (const type of ['mousePressed','mouseReleased']) await call('Input.dispatchMouseEvent', { type, x: keyboardPoint.x, y: keyboardPoint.y, button: 'left', clickCount: 1 });
+        await activate('#keyboard-btn');
         assert.deepEqual(await evaluate('__imeFocus'), [{ type: 'click', trusted: true, active: true, editable: true }], 'physical mouse focuses the editable IME target in its trusted click');
+        await drawDesktop();
         await call('Input.insertText', { text: 'Desktop tiếng Việt 👩🏽‍💻' });
-        await until(() => evaluate('__remoteActions.some(action=>action.action==="text"&&action.text==="Desktop tiếng Việt 👩🏽‍💻")'), 'desktop Unicode input without a captured screen');
-        // Drive the full settings and draw path with an isolated desktop that appears after startup.
-        await evaluate(`(async () => {
+        await until(() => evaluate('__remoteActions.some(action=>action.action==="text"&&action.text==="Desktop tiếng Việt 👩🏽‍💻")'), 'desktop Unicode input after first paint');
+        // The cached scan is empty. A forced rescan discovers the fixture desktop.
+        await activate('#remote-tools-btn');
+        await until(() => evaluate('!rdpRunning && !document.getElementById("setting-monitor").options.length'), 'empty cached scan on desktop');
+        await panel('screens');
+        await evaluate(`(() => {
             const original = window.fetch;
-            window.fetch = (path, options) => path === '/api/monitor/list' || path === '/api/monitor/list?refresh=1'
+            window.fetch = (path, options) => path === '/api/monitor/list?refresh=1'
                 ? Promise.resolve(new Response('[{"monitor":1,"label":"Display 1"}]')) : original(path, options);
-            await refreshDisplays(document.querySelector('.rdp-display-row button'));
+        })()`);
+        await activate('#tool-rescan');
+        await until(() => evaluate('rdpRunning && wsConn.readyState===0 && !document.getElementById("tool-rescan").disabled'), 'rescan discovers the new desktop');
+        await panel('session');
+        assert.equal(await evaluate('document.getElementById("remote-hud").hidden'), true, 'stats overlay starts hidden');
+        await activate('#tool-hud');
+        await evaluate(`(async () => {
             openStream();
             wsConn.onmessage({data:JSON.stringify({ type:'capabilities', frame_ack:true, frame_window:2 })});
             wsConn.onmessage({data:JSON.stringify({ type:'desktop_size', width:17, height:19 })});
@@ -431,10 +544,13 @@ async function main() {
             }
             return true;
         })()`);
-        await until(() => evaluate('wsConn.sent.length === 3 && document.getElementById("rdp-stream-stats").textContent.includes("FPS")'), 'two JPEG ACKs and rendered stream statistics');
+        const report = await until(() => evaluate(`(() => {
+            const report = document.getElementById('tool-report').textContent, hud = document.getElementById('remote-hud');
+            return wsConn.sent.length === 3 && !hud.hidden && report.includes('17×19') && hud.textContent === report.split('\\n')[0] && report;
+        })()`), 'two JPEG ACKs and matching live Session and HUD statistics');
         assert.deepEqual(await evaluate('wsConn.sent.map(m=>m.type || m.frame_window)'), [2, 'frame_ack', 'frame_ack']);
         assert.deepEqual(await evaluate('wsConn.pixels'), [[255,255],[255,0]], 'ACKs follow the full JPEG and the offset patch in order');
-        assert.match(await evaluate('document.getElementById("rdp-stream-stats").textContent'), /17×19 · JPEG · \d+ FPS · [\d.]+ Mb\/s/);
+        assert.match(report, /^JPEG · \d+ FPS · \d+\.\d{2} Mb\/s · (?:\d+|—) ms\n17×19 · /);
         // A real Annex B access unit, generated with FFmpeg libx264 baseline
         // (one red 18x20 frame, SEI removed), exercises the actual browser decoder.
         const h264 = await evaluate(`(async () => {
@@ -458,41 +574,68 @@ async function main() {
             assert.ok(h264.pixel[0]>200 && h264.pixel[1]<40 && h264.pixel[2]<40, 'H264 paints actual red pixels');
         } else if (h264.available) assert.equal(h264.failed, 'h264', 'unsupported exact codec requests JPEG fallback');
         console.log('Browser H264 capability/actual decode:', h264);
-        await evaluate(`document.querySelector('[data-profile="smooth"]').click();true`);
+        await panel('clipboard');
+        await activate('#tool-paste');
+        const clipboardPreferences = () => evaluate(`(() => {
+            const saved = JSON.parse(localStorage.getItem(RDP_STORAGE_KEY));
+            return [clipC2S, clipS2C, saved.clipC2S, saved.clipS2C];
+        })()`);
+        assert.deepEqual(await clipboardPreferences(), [true,false,true,false], 'Paste enables and saves only client-to-server sync');
+        await activate('#tool-receive');
+        assert.deepEqual(await clipboardPreferences(), [true,true,true,true], 'Receive independently enables and saves server-to-client sync');
+        await panel('stream');
+        await activate('.rdp-profiles [data-profile="smooth"]');
         assert.deepEqual(await evaluate('[wsConn.sent.at(-1).fps, document.querySelector(".rdp-profiles [aria-pressed=true]").dataset.profile]'), [60, 'smooth']);
         await evaluate(`const fps = document.getElementById('setting-fps'); fps.value=120; fps.dispatchEvent(new Event('change'));true`);
         assert.equal(await evaluate('wsConn.sent.at(-1).fps'), 120);
+        await evaluate('remoteSave.then(()=>true)');
         await evaluate(`document.querySelector('#setting-monitor').replaceChildren(); startWebSocketRDP(getCurrentCfg())`);
-        assert.equal(await evaluate('document.getElementById("rdp-stream-stats").textContent'), '');
+        assert.deepEqual(await evaluate('[document.getElementById("tool-hud").checked,document.getElementById("remote-hud").hidden]'), [true,true], 'disconnect hides the HUD while keeping its preference');
+        await panel('session');
+        assert.doesNotMatch(await evaluate('document.getElementById("tool-report").textContent'), /17×19|JPEG/, 'Session clears stale display and codec information');
         for (const codec of ['raw', 'h264', 'jpeg']) {
-            const saved = {codec,encoder:'h264_nvenc',preset:'p6',decoder:'prefer-hardware',monitorKey:'local:2',clipC2S:true,resolution:'1280x720'};
-            await evaluate(`localStorage.setItem(RDP_STORAGE_KEY,${JSON.stringify(JSON.stringify(saved))});true`);
+            const saved = {codec,encoder:'h264_nvenc',preset:'p6',decoder:'prefer-hardware',monitorKey:'local:2',clipC2S:true,clipS2C:codec==='h264',resolution:'1280x720',showFps:codec==='jpeg'?'true':true};
+            const view = { speed: '125', ...(codec === 'h264' ? { hud: false } : {}) };
+            await evaluate(`localStorage.setItem(RDP_STORAGE_KEY,${JSON.stringify(JSON.stringify(saved))});
+                localStorage.setItem('winmng.remote.view.v1',${JSON.stringify(JSON.stringify(view))});true`);
             await call('Page.navigate', {url:url+'?saved='+codec});
             await until(() => evaluate(`location.search==='?saved=${codec}' && !!window.finishDisplays && Object.hasOwn(remoteControls,'fast_mode')`), 'saved display discovery and complete settings GET');
+            assert.deepEqual(await evaluate(`['fps','scale','quality'].map(name=>document.getElementById('val-'+name).textContent)`),
+                [remoteSettings.fps, Math.round(remoteSettings.scale * 100), remoteSettings.quality].map(String),
+                'server values update stream labels while display discovery is still pending');
             assert.deepEqual(await evaluate('JSON.parse(localStorage.getItem(RDP_STORAGE_KEY))'),
-                {...(codec==='raw'?{}:{codec}),encoder:'h264_nvenc',preset:'p6',monitorKey:'local:2',clipC2S:true,resolution:'1280x720'}, 'retain supported choices, remove obsolete fields and preserve local settings');
-            assert.equal(await evaluate('document.querySelector("#setting-clip-c2s").checked'), true);
-            await evaluate(`toggleSettingsModalRDP();setStreamProfile('smooth')`);
-            assert.equal(await evaluate('displayRequests'), 1, 'opening Settings reuses initial display discovery');
+                {...(codec==='raw'?{}:{codec}),encoder:'h264_nvenc',preset:'p6',monitorKey:'local:2',clipC2S:true,clipS2C:saved.clipS2C,resolution:'1280x720'}, 'retain supported choices, remove obsolete fields and preserve local settings');
+            assert.deepEqual(await evaluate(`[JSON.parse(localStorage.getItem('winmng.remote.view.v1')),document.getElementById('tool-hud').checked,document.getElementById('remote-hud').hidden]`),
+                [codec === 'raw' ? { ...view, hud:true } : view, codec === 'raw', true], 'only an explicit FPS opt-in migrates, preserving any prior HUD choice and waiting for first draw');
+            await activate('#remote-tools-btn');
+            await panel('clipboard');
+            assert.deepEqual(await evaluate('[document.querySelector("#tool-clipboard #tool-paste").checked,document.querySelector("#tool-clipboard #tool-receive").checked]'),
+                [true, saved.clipS2C], 'Clipboard reflects both saved sync directions');
+            assert.equal(await evaluate('document.getElementById("tool-rescan").disabled'), true, 'manual rescan waits for initial discovery');
+            await panel('stream');
+            await activate('.rdp-profiles [data-profile="smooth"]');
+            await evaluate('remoteSave.then(()=>true)');
+            assert.deepEqual(await evaluate('[displayRequests,settingsReads]'), [1,1], 'opening Tools reuses the initial display and settings requests');
             assert.equal(await evaluate('streamStarts'), 0, 'wait for the selected monitor');
             await evaluate('finishDisplays();true');
-            await until(() => evaluate('!!window.openStream && !document.querySelector(".rdp-display-row button").disabled'), 'saved display starts a stream');
-            await evaluate(`document.querySelector('#setting-resolution').value='854x480';updateRDPConfig('resolution')`);
+            await until(() => evaluate('!!window.openStream && !document.getElementById("tool-rescan").disabled'), 'saved display starts a stream');
+            await evaluate(`const resolution=document.querySelector('#setting-resolution');resolution.value='854x480';resolution.dispatchEvent(new Event('change',{bubbles:true}));true`);
             await evaluate('openStream();true');
             assert.equal(await evaluate('streamStarts'), 1);
             const video = codec === 'h264' && await evaluate('desktopVideoAvailable()');
             assert.deepEqual(await evaluate('wsConn.sent'), [{codec:video?'h264':'jpeg',encoder:video?'h264_nvenc':'builtin',preset:video?'p6':'auto',fast_mode:false,monitor:2,session_id:null,
                 ...(video?{video_protocol:1}:{}),fps:60,quality:65,scale:0.7,resolution:'854x480',frame_ack:true,frame_window:2}], 'the first handshake uses current codec capability, profile and resolution');
-            assert.equal(await evaluate('JSON.parse(localStorage.getItem(RDP_STORAGE_KEY)).monitorKey'), 'local:2');
+            assert.deepEqual(await evaluate('(()=>{const {monitorKey,clipC2S,clipS2C}=JSON.parse(localStorage.getItem(RDP_STORAGE_KEY));return [monitorKey,clipC2S,clipS2C];})()'),
+                ['local:2',true,saved.clipS2C], 'stream settings preserve the display and both clipboard preferences');
         }
-        // The real shared settings script still only handles the old fields.
-        // The monitor must read/write the complete API shape, not silently let
-        // that helper strip codec, encoder, preset and Fast from requests.
+        // Tools owns the complete settings request and preserves all stream choices.
         remoteSettings = { ...defaultSettings, codec: 'h264', encoder: 'cpu', preset: 'veryslow', fast_mode: true };
         await evaluate('localStorage.removeItem(RDP_STORAGE_KEY);true');
         let writesBefore = settingsWrites.length;
         await call('Page.navigate', { url: url+'?settings-roundtrip' });
         await until(() => evaluate('location.search==="?settings-roundtrip" && !initialDiscovery'), 'server codec settings with no local overrides');
+        await activate('#remote-tools-btn');
+        await panel('stream');
         const expectedChoices = {codec:'h264',encoder:'cpu',preset:'veryslow',fast_mode:true};
         assert.deepEqual(await evaluate('getStreamChoices()'), expectedChoices, 'fresh browser inherits the complete server choices');
         assert.equal(settingsWrites.length, writesBefore, 'loading server choices does not PUT defaults back');
@@ -517,14 +660,12 @@ async function main() {
         // browser's already saved H264/GPU/preset/Fast choices on reload.
         remoteSettings = { ...defaultSettings };
         writesBefore = settingsWrites.length;
-        await call('Page.reload');
-        await until(() => evaluate('!initialDiscovery'), 'local preferences against reset server defaults');
+        await reload('!initialDiscovery', 'local preferences against reset server defaults');
         assert.deepEqual(await evaluate('getStreamChoices()'), savedChoices);
         assert.equal(settingsWrites.length, writesBefore);
         remoteSettings = { ...defaultSettings, ...savedChoices };
         await evaluate('localStorage.removeItem(RDP_STORAGE_KEY);true');
-        await call('Page.reload');
-        await until(() => evaluate('!initialDiscovery'), 'persisted server settings in a fresh viewer');
+        await reload('!initialDiscovery', 'persisted server settings in a fresh viewer');
         assert.deepEqual(await evaluate('getStreamChoices()'), savedChoices, 'server roundtrip restores all choices without local storage');
         assert.equal(await evaluate('localStorage.getItem(RDP_STORAGE_KEY)'), null, 'GET does not pin inherited server settings in local storage');
         assert.equal(settingsWrites.length, writesBefore);
@@ -571,6 +712,9 @@ async function main() {
         await evaluate(`const sourceSelect=document.getElementById('setting-monitor');sourceSelect.value=${JSON.stringify(sourceKey(secondSource))};sourceSelect.dispatchEvent(new Event('change',{bubbles:true}));openStream();true`);
         assert.deepEqual(await evaluate('[wsConn.sent[0].source,JSON.parse(localStorage.getItem(RDP_STORAGE_KEY)).monitorKey,__remoteSockets[0].readyState]'),
             [secondSource,sourceKey(secondSource),3], 'the real monitor change handler saves the source and replaces the stream');
+        await evaluate(`sendAction('text',{text:'before paint'});clipboardSync.write('before paint');true`);
+        assert.deepEqual(await evaluate('[__remoteActions.length,__sourceClipboard.length]'), [0,0]);
+        await drawDesktop();
         await evaluate(`(async()=>{await sendAction('text',{text:'Nguồn Wayland 🎉'});clipboardSync.write('Clipboard tiếng Việt');return true;})()`);
         await until(() => evaluate('__sourceClipboard.length===1'), 'source clipboard upload');
         assert.deepEqual(await evaluate('__remoteActions.at(-1)'), {action:'text',type:'mouse',monitor:1,session_id:null,source:secondSource,text:'Nguồn Wayland 🎉'});
@@ -585,26 +729,43 @@ async function main() {
             ['/ws/rdp/input',secondSource,secondSource,'Enter',1], 'dedicated input handshake and action use the selected source');
         await evaluate(`(async()=>{
             __sourceDisplays=__sourceDisplays.filter(display=>display.source===${JSON.stringify(firstSource)});
-            await refreshDisplays(document.querySelector('.rdp-display-row button'));openStream();
+            await refreshDisplays(document.getElementById('tool-rescan'));openStream();
             document.getElementById('setting-quality').value='81';await updateRDPConfig('quality');return true;
         })()`);
-        assert.deepEqual(await evaluate('[__sourceListRequests.at(-1),wsConn.sent[0].source,wsConn.sent.at(-1).source,JSON.parse(localStorage.getItem(RDP_STORAGE_KEY)).monitorKey,document.querySelector(".rdp-display-row button").disabled]'),
+        assert.deepEqual(await evaluate('[__sourceListRequests.at(-1),wsConn.sent[0].source,wsConn.sent.at(-1).source,JSON.parse(localStorage.getItem(RDP_STORAGE_KEY)).monitorKey,document.getElementById("tool-rescan").disabled]'),
             ['/api/monitor/list?refresh=1',firstSource,firstSource,sourceKey(secondSource),false], 'forced refresh routes its temporary fallback while quality changes preserve the missing choice');
         await evaluate(`(async()=>{__sourceDisplays.push(${JSON.stringify(sourceDisplays[1])});await refreshDisplays();openStream();return true;})()`);
         assert.deepEqual(await evaluate('[wsConn.sent[0].source,document.getElementById("setting-monitor").value,__sourceListRequests.at(-1)]'),
             [secondSource,sourceKey(secondSource),'/api/monitor/list'], 'a cached scan restores the missing preferred source when it returns');
-        await call('Page.reload');
-        await until(() => evaluate('!initialDiscovery && streamStarts===1 && __sourceListRequests.length===1'), 'saved source after reload');
+        await reload('!initialDiscovery && streamStarts===1 && __sourceListRequests.length===1', 'saved source after reload');
         await evaluate('openStream();true');
         assert.deepEqual(await evaluate('[getCurrentCfg().source,wsConn.sent[0].source,document.getElementById("setting-monitor").value]'),
             [secondSource,secondSource,sourceKey(secondSource)], 'source preference survives a real page reload and changed list order');
         await evaluate(`localStorage.removeItem(RDP_STORAGE_KEY);true`);
         await call('Page.navigate', {url: url+'?display-error'});
         await until(() => evaluate('rdpSwitchToken > 0 && !rdpRunning && loading.textContent === "Could not load displays."'), 'display discovery failure overlay');
-        assert.deepEqual(await evaluate('[document.querySelector(".rdp-display-row span").textContent, document.querySelector("#rdp-settings-status").textContent]'), ['Could not load displays.', 'Display service unavailable']);
-        await evaluate('window.retryDisplays=true;toggleSettingsModalRDP();true');
+        assert.deepEqual(await evaluate('[document.querySelector(".rdp-display-row span").textContent, document.querySelector("#tool-status").textContent]'), ['Could not load displays.', 'Display service unavailable']);
+        await evaluate('window.retryDisplays=true;true');
+        await activate('#remote-tools-btn');
         await until(() => evaluate('loading.textContent.startsWith("No displays available.")'), 'successful retry with no displays');
-        assert.deepEqual(await evaluate('[document.querySelector(".rdp-display-row span").textContent, document.querySelector("#rdp-settings-status").textContent]'), ['No displays found', '']);
+        assert.deepEqual(await evaluate('[document.querySelector(".rdp-display-row span").textContent, document.querySelector("#tool-status").textContent]'), ['No displays found', '']);
+        await evaluate(`localStorage.removeItem('winmng.remote.view.v1');
+            localStorage.setItem(RDP_STORAGE_KEY,JSON.stringify({decoder:'obsolete',showFps:true,clipC2S:true}));
+            WinMNGSettings.set({language:'vi'});true`);
+        await call('Page.navigate', { url: url+'?read-only-view' });
+        await until(() => evaluate(`location.search==='?read-only-view' && !initialDiscovery`), 'read-only view preferences');
+        assert.deepEqual(await evaluate(`[document.getElementById('tool-hud').checked,JSON.parse(localStorage.getItem(RDP_STORAGE_KEY))]`),
+            [true,{showFps:true,clipC2S:true}], 'failed HUD write retains the old opt-in for the next visit');
+        assert.equal(await evaluate(`document.querySelector('#tool-shortcuts button').textContent`), 'Sao chép');
+        assert.equal(await evaluate(`WinMNGSettings.set({language:'en'});document.querySelector('#tool-shortcuts button').textContent`), 'Copy',
+            'a viewer starting in Vietnamese can restore English shortcut names');
+        await call('Page.navigate', { url: url+'?blocked-storage' });
+        await until(() => evaluate(`location.search==='?blocked-storage' && !initialDiscovery`), 'blocked storage');
+        await activate('#remote-tools-btn');
+        assert.equal(await evaluate(`document.getElementById('tool-hud').checked`), false);
+        await activate('#tool-hud');
+        assert.deepEqual(await evaluate(`[document.getElementById('tool-hud').checked,document.getElementById('remote-hud').hidden]`),
+            [true,true], 'HUD can be enabled in memory and still waits for a rendered frame');
         assert.deepEqual(errors, [], errors.join('\n'));
         assert.equal(apiRequests.some(url => /^\/api\/rdp\/(capabilities|codecs)/.test(url)), false, 'JPEG startup and settings skip codec discovery');
         assert.equal(apiRequests.some(url => /[?&]backend=/.test(url)), false, 'display discovery uses automatic capture');

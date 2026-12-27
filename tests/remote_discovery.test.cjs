@@ -32,8 +32,8 @@ function fixture(saved) {
         'setting-codec': { value: 'jpeg' }, 'setting-encoder': { value: 'auto' }, 'setting-preset': { value: 'auto' },
         'setting-fast-mode': { checked: false }, 'val-fast-mode': {}, 'rdp-codec-status': {},
         'setting-encoder-group': { style: {} }, 'setting-preset-group': { style: {} },
-        'setting-view-only': { disabled: false }, 'setting-clip-c2s': { checked: false }, 'setting-clip-s2c': { checked: false },
-        'val-fps': {}, 'val-quality': {}, 'val-scale': {}, 'rdp-stream-stats': {}, 'rdp-settings-status': {}
+        'setting-view-only': { disabled: false }, 'tool-paste': { checked: false }, 'tool-receive': { checked: false },
+        'val-fps': {}, 'val-quality': {}, 'val-scale': {}, 'tool-status': {}
     };
     const profiles = ['low', 'balanced', 'smooth'].map(profile => ({ dataset: { profile }, setAttribute() {} }));
     const sockets = [], listRequests = [], listResponses = [], actions = [], timers = new Map();
@@ -55,7 +55,8 @@ function fixture(saved) {
         location: { protocol: 'https:', host: 'example.test', pathname: '/monitor' },
         canvas: {}, ctx: {}, Image: class {}, ArrayBuffer, Blob, URL, URLSearchParams, AbortController,
         cancelRemoteTouchGesture() {}, startClipS2C() {}, saveRemoteControls: async () => {}, performance: { now: () => 0 },
-        lastMoveTime: 0,
+        lastMoveTime: 0, wheelRemainder: 0, audioActive: false,
+        releaseNativePointer() {}, stopRemoteKeyRepeat() {}, resetRemoteModifiers() {}, desktopInput: {reset() {}},
         setTimeout(fn, delay) { const id = ++nextTimer; timers.set(id, { fn, delay }); return id; },
         clearTimeout(id) { timers.delete(id); }, setInterval() {}, clearInterval() {},
         remoteJson(url) {
@@ -80,9 +81,9 @@ function fixture(saved) {
     });
     vm.runInContext(section('    let desktopMonitorPreference =', '    const AUDIO_SR =')
         + section('    function getMonitorIdx()', '    function getCoords(')
-        + section('    let monitorListRevision =', '    function toggleSettingsModalRDP(')
+        + section('    let monitorListRevision =', '    function createRemoteKeyboardController(')
         + section('    function createDesktopClipboardSync(', '    const clipboardSync =')
-        + '\ninitialDiscovery = false; remoteInputEnabled = true;', sandbox);
+        + '\ninitialDiscovery = false; remoteInputEnabled = true; desktopFrameReady = true;', sandbox);
     sandbox.loadRDPConfig();
     return {
         sandbox, fields, select, sockets, listRequests, actions, state, timers,
@@ -90,7 +91,12 @@ function fixture(saved) {
         async discover(data, refresh = false) { listResponses.push(data); return sandbox.populateMonitorList(refresh); },
         async refresh(data, button) { listResponses.push(data); return sandbox.refreshDisplays(button); },
         selectSource(source) { select.value = sourceKey(source); },
-        async start() { await sandbox.startWebSocketRDP(sandbox.getCurrentCfg()); return sockets.at(-1).open(); }
+        async start() {
+            await sandbox.startWebSocketRDP(sandbox.getCurrentCfg());
+            const socket = sockets.at(-1).open();
+            vm.runInContext('desktopFrameReady = true', sandbox);
+            return socket;
+        }
     };
 }
 
@@ -242,6 +248,42 @@ test('queued pointer moves do not merge across sources and drag release returns 
     await f.sandbox.sendAction('mouseup', point(0.8));
     assert.equal(f.actions.at(-1).data.source, 'x11::1');
     assert.equal(f.actions.at(-1).data.action, 'mouseup');
+});
+
+test('a video disconnect drops queued keyboard and pointer waiters before input HTTP fallback', async () => {
+    const f = fixture();
+    await f.discover([display('x11::1')]);
+    const video = await f.start();
+    video.message({ type: 'capabilities', input_ws_path: '/ws/rdp/input' });
+    const input = f.sockets.at(-1).open();
+    input.message({ type: 'capabilities', input_ws: true, input_ack: true });
+    for (let i=0; i<20; i++) f.sandbox.sendAction('text', { text: String(i) });
+    await tick();
+    f.sandbox.sendAction('click', point(.8));
+    assert.equal(input.sent.length, 9, 'handshake plus eight unacknowledged events');
+    video.close(); await tick();
+    assert.equal(input.readyState, 3);
+    await f.sandbox.sendAction('text', { text: 'during reconnect' });
+    assert.deepEqual(f.actions, []);
+    assert.equal(vm.runInContext('keyboardPending + pointerQueue.length + desktopInputWaiters.length + desktopInputAcks.size', f.sandbox), 0);
+    await f.start(); await f.sandbox.sendAction('key', { key: 'Tab' });
+    assert.deepEqual(f.actions.map(item => item.data.key), ['Tab']);
+});
+
+test('changing displays releases a pending HTTP press on its own display and discards other stale events', async () => {
+    const f = fixture();
+    await f.discover([display('x11::1'), display('x11::2')]);
+    await f.start(); f.state.holdActions = true;
+    f.sandbox.sendAction('mousedown', point(.1)); await tick();
+    f.sandbox.sendAction('mousemove', point(.2)); f.sandbox.sendAction('key', { key: 'Escape' });
+    await tick(); f.selectSource('x11::2'); await f.sandbox.updateRDPConfig('monitor');
+    await f.sandbox.sendAction('click', point(.3));
+    assert.equal(f.actions.length, 1);
+    f.actions[0].resolve(); await tick();
+    assert.deepEqual(f.actions.map(item => [item.data.action, item.data.source]), [['mousedown','x11::1'],['mouseup','x11::1']]);
+    f.actions[1].resolve(); await tick();
+    assert.equal(vm.runInContext('desktopHttpButtons.size + pointerButtons.size + desktopHttpPending', f.sandbox), 0);
+    assert.equal(f.actions.length, 2);
 });
 
 test('HTTP cleanup tracks identical buttons independently on different sources', async () => {

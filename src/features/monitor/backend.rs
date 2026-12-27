@@ -1,5 +1,7 @@
-//! Desktop streaming with built-in JPEG damage rectangles and explicitly
-//! negotiated H.264 full frames. Both use the same capture API.
+//! Authenticated desktop sessions. Video uses a 16-byte little-endian
+//! (x, y, width, height) header and one JPEG rectangle or H.264 access unit.
+//! Input has an independent, ordered channel so a slow video link cannot
+//! block releases. Native capture and encoding live on a bounded worker.
 use crate::config;
 use crate::{ApiError, AppState};
 use axum::{
@@ -28,16 +30,31 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 mod remote_gpu;
 #[path = "remote_h264.rs"]
 mod remote_h264;
+#[path = "remote_input.rs"]
+mod remote_input;
 #[cfg(not(windows))]
 #[path = "remote_linux.rs"]
 mod remote_linux;
+#[path = "remote_power.rs"]
+mod remote_power;
+#[path = "remote_stream.rs"]
+mod remote_stream;
 const MAX_CAPTURE_PIXELS: u64 = 8_388_608;
 const MAX_JPEG_BYTES: usize = 24 * 1024 * 1024;
+// Match the browser's total decode queue, even with an eight-frame window.
+const FRAME_BYTE_BUDGET: usize = 2 * MAX_JPEG_BYTES;
 // Keep the format message before each rectangle for older viewers.
 const JPEG_FORMAT: &str =
     r#"{"type":"desktop_format","codec":"jpeg","encoder":"builtin","preset":"auto"}"#;
 const MAX_TEXT_BYTES: usize = 4096;
-const FRAME_STALL_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CLIPBOARD_BYTES: usize = 4 * 1024 * 1024;
+// A byte such as U+0001 expands to six JSON bytes. Keep this exception
+// local to clipboard requests, including the loopback Windows agent.
+const MAX_CLIPBOARD_JSON: usize = MAX_CLIPBOARD_BYTES * 6 + 4096;
+// The ACK deadline starts only after a successful send. Allow a temporary TCP
+// backlog to drain without giving a stalled decoder more capture credits.
+const FRAME_SEND_TIMEOUT: Duration = Duration::from_secs(12);
+const FRAME_ACK_TIMEOUT: Duration = Duration::from_secs(5);
 const FRAME_ACK_WINDOW: usize = 8;
 const MAX_CAPTURES: usize = 4;
 const CAPTURE_BUSY: &str = "All four desktop capture slots are in use";
@@ -57,9 +74,12 @@ fn blocking_send<T>(tx: &mpsc::Sender<T>, mut item: T) -> Result<(), ()> {
         }
     }
 }
-async fn send_socket(socket: &mut WebSocket, message: Message) -> Result<(), ()> {
+async fn send_socket(
+    socket: &mut (impl futures_util::Sink<Message> + Unpin),
+    message: Message,
+) -> Result<(), ()> {
     let timeout = if matches!(message, Message::Binary(_)) {
-        FRAME_STALL_TIMEOUT
+        FRAME_SEND_TIMEOUT
     } else {
         Duration::from_secs(5)
     };
@@ -69,12 +89,41 @@ async fn send_socket(socket: &mut WebSocket, message: Message) -> Result<(), ()>
         .map_err(|_| ())
 }
 
+// Browsers answer control frames even when the page is backgrounded. A lost
+// TCP connection must not hold an input worker or a native button indefinitely.
+struct InputHeartbeat {
+    ticks: tokio::time::Interval,
+    last_response: tokio::time::Instant,
+}
+impl InputHeartbeat {
+    fn new() -> Self {
+        let now = tokio::time::Instant::now();
+        let period = Duration::from_secs(10);
+        let mut ticks = tokio::time::interval_at(now + period, period);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        Self {
+            ticks,
+            last_response: now,
+        }
+    }
+    fn received(&mut self) {
+        self.last_response = tokio::time::Instant::now();
+    }
+    async fn ping(&mut self) -> Option<Message> {
+        self.ticks.tick().await;
+        (self.last_response.elapsed() < Duration::from_secs(30))
+            .then(|| Message::Ping(Bytes::new()))
+    }
+}
+
 pub struct RemoteState {
     selected: Mutex<HashMap<String, (CaptureConfig, Instant)>>,
     tokens: Mutex<HashMap<u32, String>>,
     captures: Arc<Semaphore>,
     capture_waiters: Semaphore,
     input_streams: Arc<Semaphore>,
+    input_revoked: watch::Sender<()>,
+    http_drags: remote_input::HttpDrags,
     desktop_operations: Arc<Semaphore>,
     audio_streams: Arc<Semaphore>,
     client: reqwest::Client,
@@ -105,6 +154,8 @@ impl RemoteState {
             captures: Arc::new(Semaphore::new(MAX_CAPTURES)),
             capture_waiters: Semaphore::new(MAX_CAPTURES),
             input_streams: Arc::new(Semaphore::new(8)),
+            input_revoked: watch::Sender::new(()),
+            http_drags: Default::default(),
             desktop_operations: Arc::new(Semaphore::new(8)),
             audio_streams: Arc::new(Semaphore::new(2)),
             client: reqwest::Client::builder()
@@ -133,13 +184,26 @@ impl RemoteState {
 }
 
 pub fn router() -> Router<AppState> {
+    let clipboard = get(clipboard_get)
+        .post(clipboard_set)
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_CLIPBOARD_JSON))
+        .layer(axum::middleware::from_fn(clipboard_response_limits));
     Router::new()
         .route("/ws/rdp", get(rdp))
         .route("/ws/rdp/input", get(rdp_input))
         .route("/api/rdp/screenshot", get(screenshot))
+        .route("/api/monitor/screenshot", get(screenshot))
         .route("/api/monitor/list", get(monitor_list))
-        .route("/api/monitor/action", post(action))
-        .route("/api/clipboard", get(clipboard_get).post(clipboard_set))
+        .route(
+            "/api/monitor/action",
+            post(action).layer(axum::extract::DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/rdp/power",
+            post(remote_power::power).layer(axum::extract::DefaultBodyLimit::max(1024)),
+        )
+        .route("/api/clipboard", clipboard.clone())
+        .route("/api/rdp/clipboard", clipboard)
         .route("/api/audio/stream", get(audio))
         .route("/api/monitor/audio", get(audio))
         .route(
@@ -207,9 +271,9 @@ struct CaptureConfig {
     // configured fast cap, lowers quality, and forces the fastest preset so
     // remote desktop stays smooth on weak links.
     fast_mode: bool,
-    // Turbo mode: send every captured frame immediately, even unchanged
-    // pixels, for maximum FPS at higher CPU cost.
+    // Turbo prefers 60 FPS at high quality, still skipping identical frames.
     turbo_mode: bool,
+    refresh: u64,
 }
 impl Default for CaptureConfig {
     fn default() -> Self {
@@ -234,6 +298,7 @@ impl Default for CaptureConfig {
             preset: "auto".into(),
             fast_mode: false,
             turbo_mode: false,
+            refresh: 0,
         }
     }
 }
@@ -248,6 +313,23 @@ fn number(v: &Value) -> Option<f64> {
     v.as_f64()
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
 }
+// A missing field can inherit the selected desktop. A malformed ID must never
+// select the manager's own session or silently clamp to a different monitor.
+fn validate_desktop_target(v: &Value) -> Result<(), ApiError> {
+    if let Some(id) = v.get("session_id")
+        && !id.is_null()
+        && id.as_u64().is_none_or(|n| !(1..=47535).contains(&n))
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid desktop session ID"));
+    }
+    if let Some(monitor) = v.get("monitor")
+        && !monitor.is_null()
+        && number(monitor).is_none_or(|n| !(1.0..=256.0).contains(&n) || n.fract() != 0.)
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid monitor number"));
+    }
+    Ok(())
+}
 fn capture_scale(width: u32, height: u32, scale: f64, resolution: Option<(u32, u32)>) -> f64 {
     match resolution {
         Some((w, h)) => (w as f64 / width as f64)
@@ -261,15 +343,22 @@ impl CaptureConfig {
         if let Some(codec) = v.get("codec").and_then(Value::as_str) {
             // Client-selected codec. "h264" requires video_protocol 1; anything
             // else stays on built-in JPEG.
-            self.codec = codec.to_string();
+            self.codec = if codec == "h264" { "h264" } else { "jpeg" }.into();
             self.h264 = if codec == "h264" && v["video_protocol"].as_u64() == Some(1) {
                 remote_h264::EncoderChoice::parse(v["encoder"].as_str().unwrap_or(&self.encoder))
             } else {
                 None
             };
         }
-        if let Some(encoder) = v.get("encoder").and_then(Value::as_str) {
+        if let Some(encoder) = v.get("encoder").and_then(Value::as_str)
+            && encoder.len() <= 32
+        {
             self.encoder = encoder.to_string();
+            // An encoder-only patch can change a negotiated H.264 stream,
+            // but a stored preference must never opt a legacy client into it.
+            if self.h264.is_some() {
+                self.h264 = remote_h264::EncoderChoice::parse(encoder);
+            }
         }
         if let Some(preset) = v.get("preset").and_then(Value::as_str) {
             self.preset = remote_h264::normalize_preset(preset).to_owned();
@@ -319,14 +408,14 @@ impl CaptureConfig {
             self.source = match source {
                 Value::Null => None,
                 Value::String(s) if s.is_empty() => None,
-                Value::String(s) => Some(s.clone()),
+                Value::String(s) if s.len() <= 256 => Some(s.clone()),
                 _ => Some("invalid-source".into()),
             };
         }
     }
     fn encoding_settings(&self) -> (u32, u8, &str) {
         if self.turbo_mode {
-            // Turbo mode: maximum FPS with good quality and fastest preset.
+            // Turbo prioritizes image quality at a bounded capture rate.
             (60, 90, "ultrafast")
         } else if self.fast_mode {
             (config::MAX_REMOTE_FPS, 30, "ultrafast")
@@ -361,7 +450,13 @@ impl CaptureConfig {
         } else {
             "auto"
         };
-        let mut value = json!({"fps":self.fps,"quality":self.quality,"monitor":self.monitor,"scale":self.scale,"resolution":resolution,"backend":self.backend,"session_id":self.session_id,"source":self.source,"allow_input":self.allow_input,"frame_ack":self.frame_ack,"frame_window":self.frame_window,"codec":codec,"encoder":encoder,"preset":preset,"fast_mode":self.fast_mode});
+        let mut value = json!({
+            "fps":self.fps, "quality":self.quality, "monitor":self.monitor, "scale":self.scale,
+            "resolution":resolution, "backend":self.backend, "session_id":self.session_id,
+            "source":self.source, "allow_input":self.allow_input, "frame_ack":self.frame_ack,
+            "frame_window":self.frame_window, "codec":codec, "encoder":encoder, "preset":preset,
+            "fast_mode":self.fast_mode, "turbo_mode":self.turbo_mode
+        });
         if is_h264 {
             value["video_protocol"] = json!(1);
         }
@@ -401,6 +496,7 @@ fn capture_config(state: &RemoteState) -> CaptureConfig {
         preset: c.preset,
         fast_mode: c.fast_mode,
         turbo_mode: c.turbo_mode,
+        refresh: 0,
     }
 }
 fn remember(state: &RemoteState, key: &str, cfg: &CaptureConfig) {
@@ -472,19 +568,23 @@ fn request_selection(
     state: &RemoteState,
     headers: &HeaderMap,
     query: &HashMap<String, String>,
-) -> CaptureConfig {
+) -> Result<CaptureConfig, ApiError> {
     let mut cfg = selection(state, headers);
     let mut fields = serde_json::Map::new();
     for name in ["monitor", "session_id"] {
         if let Some(value) = query.get(name) {
-            fields.insert(
-                name.into(),
-                if value.is_empty() || value == "null" {
-                    Value::Null
-                } else {
-                    value.parse::<u64>().map(Value::from).unwrap_or(Value::Null)
-                },
-            );
+            let field = if value.is_empty() || value == "null" {
+                Value::Null
+            } else {
+                let max = if name == "session_id" { 47535 } else { 256 };
+                let number = value
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=max).contains(n))
+                    .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid desktop target"))?;
+                Value::from(number)
+            };
+            fields.insert(name.into(), field);
         }
     }
     for name in ["source", "scale", "quality", "resolution"] {
@@ -500,7 +600,7 @@ fn request_selection(
         }
     }
     cfg.update(&Value::Object(fields));
-    cfg
+    Ok(cfg)
 }
 
 async fn resolve_selection(state: &RemoteState, cfg: &mut CaptureConfig) -> Result<(), ApiError> {
@@ -727,7 +827,12 @@ async fn proxy_json(
 ) -> Result<Response, ApiError> {
     let resp = proxy_request(state, sid, method, path, body).await?;
     let status = resp.status();
-    let bytes = bounded_body(resp, 8 * 1024 * 1024).await?;
+    let limit = if path == "/clipboard" {
+        MAX_CLIPBOARD_JSON
+    } else {
+        8 * 1024 * 1024
+    };
+    let bytes = bounded_body(resp, limit).await?;
     Ok((status, [("Content-Type", "application/json")], bytes).into_response())
 }
 async fn monitor_list(
@@ -827,6 +932,56 @@ async fn rdp_input(
     })
 }
 
+// Both sockets must agree on the requested destination before accepting any
+// work. Only legacy video viewers can omit the entire settings message.
+async fn desktop_handshake(
+    socket: &mut WebSocket,
+    cfg: &mut CaptureConfig,
+    local_only: bool,
+    input_only: bool,
+) -> bool {
+    let read = async {
+        loop {
+            match socket.recv().await {
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(Message::Text(text))) => return Some(text),
+                _ => return None,
+            }
+        }
+    };
+    let text = match tokio::time::timeout(Duration::from_secs(3), read).await {
+        Err(_) => return !input_only && !local_only,
+        Ok(None) => return false,
+        Ok(Some(text)) => text,
+    };
+    let parsed = serde_json::from_str::<Value>(&text)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Invalid desktop settings"))
+        .and_then(|v| {
+            validate_desktop_target(&v)?;
+            Ok(v)
+        });
+    match parsed {
+        Ok(value) => {
+            cfg.update(&value);
+            if !input_only && value.get("frame_window").is_none() {
+                cfg.frame_window = if cfg.turbo_mode { 4 } else { 1 };
+            }
+            // Only a private agent accepts the manager's permission flag.
+            if local_only {
+                cfg.allow_input = value["allow_input"].as_bool().unwrap_or(false);
+            }
+            true
+        }
+        Err(error) => {
+            let message = json!({"error":error.1,"code":"capture_error"});
+            let _ = send_socket(socket, Message::Text(message.to_string().into())).await;
+            false
+        }
+    }
+}
+
 /// Control traffic has its own connection so a large, slowly transferred JPEG
 /// cannot delay input reception or its small acknowledgements.
 async fn rdp_input_socket(
@@ -848,17 +1003,8 @@ async fn rdp_input_socket(
         return;
     };
     let mut cfg = selection_for_key(&state, &key);
-    let Ok(Some(Ok(Message::Text(text)))) =
-        tokio::time::timeout(Duration::from_secs(3), socket.recv()).await
-    else {
+    if !desktop_handshake(&mut socket, &mut cfg, local_only, true).await {
         return;
-    };
-    let Ok(value) = serde_json::from_str::<Value>(&text) else {
-        return;
-    };
-    cfg.update(&value);
-    if local_only {
-        cfg.allow_input = value["allow_input"].as_bool().unwrap_or(false);
     }
     if let Err(error) = resolve_selection(&state, &mut cfg).await {
         let _ = send_socket(
@@ -880,10 +1026,14 @@ async fn rdp_input_socket(
         proxy_socket(socket, state, key, sid, cfg, true).await;
         return;
     }
+    let (input_tx, mut ack_rx) = socket_input_worker(state.clone(), local_only, Some(permit));
+    if !local_only {
+        cfg.allow_input = capture_config(&state).allow_input;
+    }
     if send_socket(
         &mut socket,
         Message::Text(
-            json!({"type":"capabilities","input_ws":true,"input_ack":true})
+            json!({"type":"capabilities","input_ws":true,"input_ack":true,"allow_input":cfg.allow_input})
                 .to_string()
                 .into(),
         ),
@@ -893,14 +1043,20 @@ async fn rdp_input_socket(
     {
         return;
     }
-    let (input_tx, mut ack_rx) = socket_input_worker(state, local_only, Some(permit));
+    let mut heartbeat = InputHeartbeat::new();
     loop {
         tokio::select! {
+            ping = heartbeat.ping() => {
+                let Some(ping) = ping else {break};
+                if send_socket(&mut socket, ping).await.is_err() { break; }
+            },
             ack = ack_rx.recv() => match ack {
                 Some(ack) => if send_socket(&mut socket, Message::Text(ack.to_string().into())).await.is_err() { break; },
                 None => break,
             },
-            incoming = socket.recv() => match incoming {
+            incoming = socket.recv() => {
+                heartbeat.received();
+                match incoming {
                 Some(Ok(Message::Text(text))) => if let Ok(value) = serde_json::from_str::<Value>(&text)
                     && value["type"].as_str() == Some("input") {
                     let result = socket_input(&value, &cfg).and_then(|(id,data)| {
@@ -913,6 +1069,7 @@ async fn rdp_input_socket(
                 Some(Ok(Message::Ping(payload))) => if send_socket(&mut socket, Message::Pong(payload)).await.is_err() { break; },
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
                 _ => {},
+                }
             }
         }
     }
@@ -920,23 +1077,37 @@ async fn rdp_input_socket(
     drop(input_tx);
 }
 
+type InputChannels = (mpsc::Sender<SocketInput>, mpsc::Receiver<Value>);
 fn socket_input_worker(
     state: Arc<RemoteState>,
     local_only: bool,
     permit: Option<OwnedSemaphorePermit>,
-) -> (mpsc::Sender<SocketInput>, mpsc::Receiver<Value>) {
+) -> InputChannels {
     let (input_tx, mut input_rx) = mpsc::channel::<SocketInput>(32);
     let (ack_tx, ack_rx) = mpsc::channel::<Value>(32);
+    let mut revoked = state.input_revoked.subscribe();
     tokio::spawn(async move {
         let _permit = permit;
         let mut held = HashMap::<String, (CaptureConfig, Value)>::new();
-        while let Some(input) = input_rx.recv().await {
+        loop {
             // Session revocation drops the socket's acknowledgement receiver.
             // Discard queued input, but finish an in-flight native call before
             // releasing its accepted mouse presses below.
-            if ack_tx.is_closed() {
-                break;
-            }
+            let input = tokio::select! {
+                biased;
+                _ = ack_tx.closed() => break,
+                _ = revoked.changed(), if !local_only => {
+                    // Drop even if another viewer has re-enabled input before
+                    // this worker wakes. Never replay the previous drag.
+                    for _ in 0..input_rx.len() { let _ = input_rx.try_recv(); }
+                    if ack_tx.try_send(json!({"type":"input_disabled"})).is_err() { break; }
+                    for (_, (cfg, press)) in held.drain() {
+                        remote_input::release(&state, cfg, &press).await;
+                    }
+                    continue;
+                }
+                input = input_rx.recv() => match input { Some(input) => input, None => break },
+            };
             let action = input.data["action"].as_str().unwrap_or("").to_owned();
             let button = input.data["button"].as_str().unwrap_or("left").to_owned();
             let cfg = input.cfg;
@@ -949,14 +1120,13 @@ fn socket_input_worker(
             let held_press = (action == "mousedown").then(|| (cfg.clone(), input.data.clone()));
             let result = execute_desktop_input(state.clone(), cfg, input.data, local_only).await;
             update_held_buttons(&mut held, &action, &button, result.is_ok(), held_press);
-            if ack_tx.send(input_ack(input.id, result)).await.is_err() {
+            // Never let a non-reading peer block cleanup on a full ACK queue.
+            if ack_tx.try_send(input_ack(input.id, result)).is_err() {
                 break;
             }
         }
-        for (_, (mut cfg, mut release)) in held {
-            cfg.allow_input = true;
-            release["action"] = json!("mouseup");
-            let _ = execute_desktop_input(state.clone(), cfg, release, true).await;
+        for (_, (cfg, press)) in held {
+            remote_input::release(&state, cfg, &press).await;
         }
     });
     (input_tx, ack_rx)
@@ -978,22 +1148,91 @@ async fn stream_permit(state: &RemoteState) -> Option<OwnedSemaphorePermit> {
     .ok()
 }
 
+struct QueuedFrame {
+    frame: DesktopFrame,
+    bytes: OwnedSemaphorePermit,
+}
+impl QueuedFrame {
+    fn new(frame: DesktopFrame, mut bytes: OwnedSemaphorePermit) -> Option<Self> {
+        let unused = bytes.num_permits().checked_sub(frame.packet.len())?;
+        drop(bytes.split(unused));
+        Some(Self { frame, bytes })
+    }
+}
+type CaptureResult = Result<QueuedFrame, (&'static str, String)>;
+struct SentFrame {
+    deadline: Instant,
+    _credit: OwnedSemaphorePermit,
+    _bytes: OwnedSemaphorePermit,
+}
+
+// Keep metadata and its binary frame together. The caller also polls the read
+// half while this future is waiting for a write, without cancelling that write.
+async fn write_video_message(
+    sink: &mut (impl futures_util::Sink<Message> + Unpin),
+    frames: &mut mpsc::Receiver<CaptureResult>,
+    acks: &mut mpsc::Receiver<Value>,
+    replies: &mut mpsc::Receiver<Message>,
+    unacknowledged: &AtomicBool,
+) -> Result<Option<SentFrame>, ()> {
+    let queued = tokio::select! {
+        result = frames.recv() => match result.ok_or(())? {
+            Ok(frame) => frame,
+            Err((code, error)) => {
+                let message = json!({"error":error,"code":code});
+                send_socket(sink, Message::Text(message.to_string().into())).await?;
+                return Err(());
+            }
+        },
+        ack = acks.recv() => {
+            send_socket(sink, Message::Text(ack.ok_or(())?.to_string().into())).await?;
+            return Ok(None);
+        }
+        reply = replies.recv() => {
+            send_socket(sink, reply.ok_or(())?).await?;
+            return Ok(None);
+        }
+    };
+    let QueuedFrame { frame, bytes } = queued;
+    if let Some((width, height)) = frame.size {
+        let size = json!({"type":"desktop_size","width":width,"height":height});
+        send_socket(sink, Message::Text(size.to_string().into())).await?;
+    }
+    if let Some(reason) = frame.fallback {
+        let fallback = json!({"type":"codec_fallback","requested_codec":"h264","codec":"jpeg","reason":reason});
+        send_socket(sink, Message::Text(fallback.to_string().into())).await?;
+    }
+    let format = frame
+        .format
+        .map_or_else(|| JPEG_FORMAT.to_owned(), |format| format.to_string());
+    send_socket(sink, Message::Text(format.into())).await?;
+    // Some sinks deliver the packet before their flush future becomes ready.
+    // Accept exactly one ACK from that point, keeping both permits until the
+    // flush succeeds. An ACK during the metadata writes cannot count here.
+    tokio::time::timeout(FRAME_SEND_TIMEOUT, async {
+        sink.feed(Message::Binary(frame.packet.into())).await?;
+        unacknowledged.store(true, Ordering::Relaxed);
+        sink.flush().await
+    })
+    .await
+    .map_err(|_| ())?
+    .map_err(|_| ())?;
+    Ok(Some(SentFrame {
+        deadline: Instant::now() + FRAME_ACK_TIMEOUT,
+        _credit: frame.credit,
+        _bytes: bytes,
+    }))
+}
+
 async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String, local_only: bool) {
     let mut cfg = selection_for_key(&state, &key);
     // Flow control belongs to this socket. A second tab may be an older client.
     cfg.frame_ack = false;
-    cfg.frame_window = 1;
+    cfg.frame_window = if cfg.turbo_mode { 4 } else { 1 };
     cfg.resolution = None;
     cfg.h264 = None;
-    if let Ok(Some(Ok(Message::Text(t)))) =
-        tokio::time::timeout(Duration::from_secs(3), socket.recv()).await
-        && let Ok(v) = serde_json::from_str::<Value>(&t)
-    {
-        cfg.update(&v);
-        // Agent sockets already require the manager's private launch token.
-        if local_only {
-            cfg.allow_input = v["allow_input"].as_bool().unwrap_or(false);
-        }
+    if !desktop_handshake(&mut socket, &mut cfg, local_only, false).await {
+        return;
     }
     let Some(permit) = stream_permit(&state).await else {
         let _ = send_socket(
@@ -1030,10 +1269,14 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
     }
     let frame_ack = cfg.frame_ack;
     let window = if frame_ack { cfg.frame_window } else { 1 };
+    let input = socket_input_worker(state.clone(), local_only, None);
+    if !local_only {
+        cfg.allow_input = capture_config(&state).allow_input;
+    }
     if send_socket(
         &mut socket,
         Message::Text(
-            json!({"type":"capabilities","input_ws":true,"input_ack":true,"input_ws_path":"/ws/rdp/input","frame_ack":frame_ack,"frame_window":window,"video_protocol":1,"max_frame_bytes":MAX_JPEG_BYTES})
+            json!({"type":"capabilities","input_ws":true,"input_ack":true,"allow_input":cfg.allow_input,"input_ws_path":"/ws/rdp/input","frame_ack":frame_ack,"frame_window":window,"video_protocol":1,"max_frame_bytes":MAX_JPEG_BYTES,"desktop_ping":true,"refresh":true})
                 .to_string()
                 .into(),
         ),
@@ -1044,61 +1287,114 @@ async fn rdp_socket(mut socket: WebSocket, state: Arc<RemoteState>, key: String,
         return;
     }
     let (config_tx, config_rx) = watch::channel(cfg);
-    let (frames_tx, mut frames_rx) = mpsc::channel(window);
+    let (frames_tx, frames_rx) = mpsc::channel(window);
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         capture_loop(config_rx, frames_tx, window);
     });
+    serve_video(socket.split(), state, key, input, config_tx, frames_rx).await;
+}
+
+async fn serve_video<E>(
+    (mut sink, mut source): (
+        impl futures_util::Sink<Message> + Unpin,
+        impl futures_util::Stream<Item = Result<Message, E>> + Unpin,
+    ),
+    state: Arc<RemoteState>,
+    key: String,
+    (input_tx, mut ack_rx): InputChannels,
+    config_tx: watch::Sender<CaptureConfig>,
+    mut frames_rx: mpsc::Receiver<CaptureResult>,
+) {
     // One sequential worker keeps keys and button transitions in order while
     // the socket remains free to receive acknowledgements and configuration.
-    let (input_tx, mut ack_rx) = socket_input_worker(state.clone(), local_only, None);
-    // One permit follows a frame through encoding, the channel, the socket and
-    // browser decode. Only the send time and permit are retained after sending.
-    let mut awaiting = VecDeque::<(Instant, OwnedSemaphorePermit)>::with_capacity(window);
-    loop {
-        let deadline =
-            awaiting.front().map_or_else(Instant::now, |entry| entry.0) + FRAME_STALL_TIMEOUT;
-        tokio::select! {
-            frame=frames_rx.recv()=>match frame {
-                Some(Ok(frame))=>{
-                    if let Some((width,height))=frame.size
-                        && send_socket(&mut socket,Message::Text(json!({"type":"desktop_size","width":width,"height":height}).to_string().into())).await.is_err(){break}
-                    if let Some(reason) = frame.fallback
-                        && send_socket(&mut socket,Message::Text(json!({"type":"codec_fallback","requested_codec":"h264","codec":"jpeg","reason":reason}).to_string().into())).await.is_err(){break}
-                    let format = frame.format.map_or_else(|| JPEG_FORMAT.to_owned(), |format| format.to_string());
-                    if send_socket(&mut socket,Message::Text(format.into())).await.is_err(){break}
-                    if send_socket(&mut socket,Message::Binary(frame.packet.into())).await.is_err(){break}
-                    if frame_ack { awaiting.push_back((Instant::now(), frame.credit)); }
-                },
-                Some(Err((code,e)))=>{let _=send_socket(&mut socket,Message::Text(json!({"error":e,"code":code}).to_string().into())).await;break},None=>break},
-            ack=ack_rx.recv()=>if let Some(ack)=ack
-                && send_socket(&mut socket,Message::Text(ack.to_string().into())).await.is_err(){break},
-            _=tokio::time::sleep_until(deadline.into()), if !awaiting.is_empty()=>break,
-            input=socket.recv()=>match input {
-                Some(Ok(Message::Text(t)))=>if let Ok(v)=serde_json::from_str::<Value>(&t){
+    let (replies, mut reply_rx) = mpsc::channel(16);
+    let frame_ack = config_tx.borrow().frame_ack;
+    let mut awaiting = VecDeque::<SentFrame>::with_capacity(frames_rx.max_capacity());
+    'stream: loop {
+        let unacknowledged = AtomicBool::new(false);
+        let write = write_video_message(
+            &mut sink,
+            &mut frames_rx,
+            &mut ack_rx,
+            &mut reply_rx,
+            &unacknowledged,
+        );
+        tokio::pin!(write);
+        loop {
+            let deadline = awaiting.front().map_or_else(Instant::now, |f| f.deadline);
+            let input = tokio::select! {
+                biased;
+                _ = tokio::time::sleep_until(deadline.into()), if !awaiting.is_empty() => break 'stream,
+                sent = &mut write => {
+                    match sent {
+                        Ok(Some(frame)) if frame_ack && unacknowledged.load(Ordering::Relaxed) => awaiting.push_back(frame),
+                        Ok(_) => (),
+                        Err(()) => break 'stream,
+                    }
+                    continue 'stream;
+                }
+                input = source.next() => input,
+            };
+            let reply = match input {
+                Some(Ok(Message::Text(text))) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
                     match v["type"].as_str() {
-                        Some("frame_ack")=>{ awaiting.pop_front(); },
-                        Some("input")=>{
-                            let cfg=config_tx.borrow().clone();
-                            let id=v["id"].as_u64().unwrap_or(0);
-                            let result=socket_input(&v,&cfg).and_then(|(id,data)|{
-                                input_tx.try_send(SocketInput{id,data,cfg}).map_err(|_|err(StatusCode::TOO_MANY_REQUESTS,"Desktop input queue is full"))
+                        Some("frame_ack") => {
+                            if awaiting.pop_front().is_none() {
+                                unacknowledged.store(false, Ordering::Relaxed);
+                            }
+                            continue;
+                        }
+                        Some("desktop_ping") => {
+                            let Some(id) = v["id"].as_u64() else { continue };
+                            Message::Text(json!({"type":"desktop_pong","id":id}).to_string().into())
+                        }
+                        Some("refresh") => {
+                            config_tx.send_modify(|cfg| cfg.refresh = cfg.refresh.wrapping_add(1));
+                            continue;
+                        }
+                        Some("input") => {
+                            let cfg = config_tx.borrow().clone();
+                            let result = socket_input(&v, &cfg).and_then(|(id, data)| {
+                                input_tx
+                                    .try_send(SocketInput { id, data, cfg })
+                                    .map_err(|_| {
+                                        err(
+                                            StatusCode::TOO_MANY_REQUESTS,
+                                            "Desktop input queue is full",
+                                        )
+                                    })
                             });
-                            if let Err(error)=result
-                                && send_socket(&mut socket,Message::Text(input_ack(id,Err(error)).to_string().into())).await.is_err(){break}
-                        },
-                        _=>{
-                            let mut cfg=config_tx.borrow().clone();
-                             let old_session=cfg.session_id;
-                             let old_source=cfg.source.clone();
-                             cfg.update(&v);
-                             if cfg.session_id!=old_session || cfg.source!=old_source{break}
-                            remember(&state,&key,&cfg);config_tx.send_replace(cfg);
+                            let Err(error) = result else { continue };
+                            let ack = input_ack(v["id"].as_u64().unwrap_or(0), Err(error));
+                            Message::Text(ack.to_string().into())
+                        }
+                        _ => {
+                            if validate_desktop_target(&v).is_err() {
+                                break 'stream;
+                            }
+                            let mut cfg = config_tx.borrow().clone();
+                            cfg.update(&v);
+                            if cfg.session_id != config_tx.borrow().session_id
+                                || cfg.source != config_tx.borrow().source
+                            {
+                                break 'stream;
+                            }
+                            remember(&state, &key, &cfg);
+                            config_tx.send_replace(cfg);
+                            continue;
                         }
                     }
-                },
-                Some(Ok(Message::Ping(p)))=>if send_socket(&mut socket,Message::Pong(p)).await.is_err(){break},
-                Some(Ok(Message::Close(_)))|Some(Err(_))|None=>break,_=>{}
+                }
+                Some(Ok(Message::Ping(p))) => Message::Pong(p),
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break 'stream,
+                _ => continue,
+            };
+            if replies.try_send(reply).is_err() {
+                break 'stream;
             }
         }
     }
@@ -1131,7 +1427,7 @@ async fn proxy_socket(
     state: Arc<RemoteState>,
     key: String,
     sid: u32,
-    cfg: CaptureConfig,
+    mut cfg: CaptureConfig,
     input_only: bool,
 ) {
     let (port, token) = match agent(&state, sid).await {
@@ -1173,6 +1469,8 @@ async fn proxy_socket(
         }
     };
     use tokio_tungstenite::tungstenite::Message as T;
+    let mut revoked = state.input_revoked.subscribe();
+    cfg.allow_input = capture_config(&state).allow_input;
     if !matches!(
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -1183,50 +1481,113 @@ async fn proxy_socket(
     ) {
         return;
     }
-    let mut current = cfg;
-    loop {
-        tokio::select! {
-            incoming=socket.recv()=>match incoming {
-                Some(Ok(Message::Text(t)))=>{
-                    if let Ok(v)=serde_json::from_str::<Value>(&t){
-                        if input_only && v["type"].as_str()!=Some("input") { continue; }
-                        if v["type"].as_str()==Some("input") {
-                            let result=socket_input(&v,&current).and_then(|_|{
-                                if capture_config(&state).allow_input { Ok(()) }
-                                else { Err(err(StatusCode::FORBIDDEN,"Remote input is disabled in remote_desktop.allow_input")) }
-                            });
-                            if let Err(error)=result {
-                                if send_socket(&mut socket,Message::Text(input_ack(v["id"].as_u64().unwrap_or(0),Err(error)).to_string().into())).await.is_err(){break}
-                                continue;
-                            }
-                        } else if v["type"].as_str()!=Some("frame_ack") {
-                            current.update(&v);
-                            if current.session_id!=Some(sid){break}
-                            remember(&state,&key,&current);
-                        }
+    // Keep forwarding ACKs to the session agent when the next frame is
+    // blocked on the browser's TCP socket. Neither direction spawns a task.
+    let (mut sink, mut source) = socket.split();
+    let (mut agent_tx, mut agent_rx) = upstream.split();
+    let (replies, mut reply_rx) = mpsc::channel(16);
+    let to_agent = async {
+        let mut current = cfg;
+        let mut heartbeat = InputHeartbeat::new();
+        loop {
+            let incoming = tokio::select! {
+                ping = heartbeat.ping(), if input_only => {
+                    let Some(ping) = ping else { break };
+                    if replies.try_send(ping).is_err() {break;}
+                    continue;
+                }
+                incoming = source.next() => incoming,
+            };
+            heartbeat.received();
+            let text = match incoming {
+                Some(Ok(Message::Text(text))) => text,
+                Some(Ok(Message::Ping(p))) => {
+                    if replies.try_send(Message::Pong(p)).is_err() {
+                        break;
                     }
-                    if !matches!(tokio::time::timeout(Duration::from_secs(5),upstream.send(T::Text(t.as_str().into()))).await,Ok(Ok(()))){break}
-                },
-                Some(Ok(Message::Ping(p)))=>{if send_socket(&mut socket,Message::Pong(p)).await.is_err(){break}},
-                Some(Ok(Message::Close(_)))|Some(Err(_))|None=>break,_=>{}
-            },
-            incoming=upstream.next()=>match incoming {
-                Some(Ok(T::Binary(b)))=>if send_socket(&mut socket,Message::Binary(b)).await.is_err(){break},
-                Some(Ok(T::Text(t)))=>if send_socket(&mut socket,Message::Text(t.as_str().into())).await.is_err(){break},
-                Some(Ok(T::Ping(p)))=>{if !matches!(tokio::time::timeout(Duration::from_secs(5),upstream.send(T::Pong(p))).await,Ok(Ok(()))){break}},
-                Some(Ok(T::Close(_)))|Some(Err(_))|None=>break,_=>{}
+                    continue;
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                _ => continue,
+            };
+            let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let kind = v["type"].as_str();
+            if input_only && kind != Some("input") {
+                continue;
+            }
+            if kind == Some("input") {
+                let result = socket_input(&v, &current).and_then(|_| {
+                    if capture_config(&state).allow_input {
+                        Ok(())
+                    } else {
+                        Err(err(
+                            StatusCode::FORBIDDEN,
+                            "Remote input is disabled in remote_desktop.allow_input",
+                        ))
+                    }
+                });
+                if let Err(error) = result {
+                    let ack = input_ack(v["id"].as_u64().unwrap_or(0), Err(error));
+                    if replies
+                        .try_send(Message::Text(ack.to_string().into()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+            } else if !matches!(kind, Some("frame_ack" | "desktop_ping" | "refresh")) {
+                if validate_desktop_target(&v).is_err() {
+                    break;
+                }
+                current.update(&v);
+                if current.session_id != Some(sid) {
+                    break;
+                }
+                remember(&state, &key, &current);
+            }
+            let send = agent_tx.send(T::Text(text.as_str().into()));
+            if !matches!(
+                tokio::time::timeout(Duration::from_secs(5), send).await,
+                Ok(Ok(()))
+            ) {
+                break;
             }
         }
-    }
-    let _ = tokio::time::timeout(Duration::from_secs(2), upstream.close(None)).await;
+    };
+    let to_browser = async {
+        loop {
+            let message = tokio::select! {
+                // Tungstenite flushes the automatic pong on the next read.
+                incoming = agent_rx.next() => match incoming {
+                    Some(Ok(T::Binary(data))) => Message::Binary(data),
+                    Some(Ok(T::Text(text))) => Message::Text(text.as_str().into()),
+                    Some(Ok(T::Close(_))) | Some(Err(_)) | None => break,
+                    _ => continue,
+                },
+                reply = reply_rx.recv() => match reply { Some(reply) => reply, None => break },
+            };
+            if send_socket(&mut sink, message).await.is_err() {
+                break;
+            }
+        }
+    };
+    // The private agent took its permission from the initial handshake. Drop
+    // both directions on revocation so its worker releases any held buttons.
+    tokio::select! { _ = revoked.changed() => (), _ = to_agent => (), _ = to_browser => () }
+    let _ = tokio::time::timeout(Duration::from_secs(2), agent_tx.close()).await;
 }
 fn capture_loop(
     mut config: watch::Receiver<CaptureConfig>,
-    tx: mpsc::Sender<Result<DesktopFrame, (&'static str, String)>>,
+    tx: mpsc::Sender<CaptureResult>,
     window: usize,
 ) {
-    let capture_credits = Arc::new(Semaphore::new(window));
-    let mut encoder = match JpegEncoder::new() {
+    let credits = Arc::new(Semaphore::new(window));
+    let budget = Arc::new(Semaphore::new(FRAME_BYTE_BUDGET));
+    let runtime = tokio::runtime::Handle::current();
+    let mut encoder = match remote_stream::StreamEncoder::new() {
         Ok(encoder) => encoder,
         Err(error) => {
             let _ = blocking_send(&tx, Err(("encoder_error", error)));
@@ -1234,43 +1595,47 @@ fn capture_loop(
         }
     };
     let mut capturer = None;
-    let mut current = None;
-    let mut previous = Vec::new();
-    let mut last_full = Instant::now();
-    let mut last_size = (0, 0);
-    let mut video: Option<remote_h264::Encoder> = None;
-    let mut video_failed = false;
-    let mut stream_id = 0u64;
-    let mut sequence = 0u64;
-    let started = Instant::now();
-    loop {
-        if STOPPING.load(Ordering::Acquire) || tx.is_closed() || config.has_changed().is_err() {
-            break;
-        }
-        let cfg = config.borrow_and_update().clone();
-        // Fast mode: encode/decode at maximum speed. Override fps to the
-        // configured cap, lower quality, and force the fastest preset so
-        // remote desktop stays smooth on weak links.
-        let (fps, quality, preset) = cfg.encoding_settings();
-        let identity = (
-            (
-                cfg.source.clone(),
-                cfg.monitor,
-                cfg.scale.to_bits(),
-                cfg.resolution,
-            ),
-            cfg.encoder_identity(),
-        );
-        if current.as_ref() != Some(&identity) {
-            if current.as_ref().is_none_or(|old| old.0 != identity.0) {
+    let mut cfg = config.borrow_and_update().clone();
+    let mut next = Instant::now();
+    while !STOPPING.load(Ordering::Acquire) && !tx.is_closed() {
+        // One deadline and one credit per capture. A stalled consumer never
+        // leaves a stale screenshot waiting for network capacity. Settings and
+        // disconnects can wake even a 1 FPS worker immediately.
+        let credit = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = tx.closed() => None,
+                _ = config.changed() => None,
+                credit = async {
+                    if next > Instant::now() { tokio::time::sleep_until(next.into()).await; }
+                    // Reserve space for the largest possible encoded frame
+                    // before capture. Return unused bytes immediately after it.
+                    let credit = credits.clone().acquire_owned().await.ok()?;
+                    let bytes = budget.clone().acquire_many_owned(MAX_JPEG_BYTES as u32).await.ok()?;
+                    Some((credit, bytes))
+                } => credit,
+            }
+        });
+        let Some((credit, bytes)) = credit else {
+            if config.has_changed().is_err() || tx.is_closed() {
+                break;
+            }
+            let updated = config.borrow_and_update().clone();
+            let resize = (cfg.monitor, cfg.scale, cfg.resolution)
+                != (updated.monitor, updated.scale, updated.resolution);
+            if resize {
                 capturer = None;
             }
-            previous.clear();
-            video = None;
-            video_failed = false;
-            stream_id += 1;
-            current = Some(identity);
-        }
+            if resize
+                || cfg.refresh != updated.refresh
+                || cfg.encoder_identity() != updated.encoder_identity()
+            {
+                encoder.reset(cfg.h264 != updated.h264 || cfg.encoder != updated.encoder);
+                next = Instant::now();
+            }
+            cfg = updated;
+            continue;
+        };
         if capturer.is_none() {
             #[cfg(not(windows))]
             let result = remote_linux::Capturer::new_backend_in(
@@ -1290,152 +1655,41 @@ fn capture_loop(
                 }
             }
         }
-        let cap = capturer.as_mut().unwrap();
-        // Wait on the ACK instead of polling. Capture only after the wakeup,
-        // so the next frame reflects the current desktop even after a stall.
-        let credit = match capture_credits.clone().try_acquire_owned() {
-            Ok(credit) => credit,
-            Err(_) => {
-                let ready = tokio::runtime::Handle::current().block_on(async {
-                    tokio::select! {
-                        biased;
-                        _ = tx.closed() => None,
-                        _ = config.changed() => None,
-                        permit = capture_credits.clone().acquire_owned() => permit.ok(),
-                    }
-                });
-                let Some(credit) = ready else {
-                    continue;
-                };
-                credit
-            }
-        };
         let tick = Instant::now();
-        let (pixels, width, height) = match cap.frame() {
+        let frame = match capturer.as_mut().unwrap().frame() {
             Ok(f) => f,
             Err(e) => {
                 let _ = blocking_send(&tx, Err(("capture_error", e)));
                 break;
             }
         };
-        let mut force = previous.len() != pixels.len()
-            || last_size != (width, height)
-            || last_full.elapsed() >= Duration::from_secs(10);
-        let h264 = cfg.h264.filter(|_| !video_failed);
-        // Turbo mode: always send a full frame even when nothing changed,
-        // for maximum FPS at higher CPU cost.
-        if cfg.turbo_mode && h264.is_none() {
-            force = true;
-        }
-        // Video always encodes the entire image. Stop at the first changed RGB
-        // pixel instead of finding a tight JPEG rectangle across every row.
-        let mut damage = if h264.is_some() {
-            full_frame_damage(pixels, &previous, width, height, force)
-        } else {
-            damage_rect(pixels, &previous, width, height, force)
-        };
-        // Turbo mode with JPEG: synthesize a full-frame damage rect when none
-        // was detected, so every captured frame is transmitted.
-        if cfg.turbo_mode && h264.is_none() && damage.is_none() {
-            damage = Some(Rect { x: 0, y: 0, width, height });
-            force = true;
-        }
-        if let Some(mut rect) = damage {
-            let mut fallback = None;
-            let mut format = None;
-            let mut video_packet = None;
-            if let Some(choice) = h264 {
-                if video.as_ref().is_some_and(|e| e.size() != (width, height)) {
-                    video = None;
-                    stream_id += 1;
-                }
-                sequence += 1;
-                let timestamp = started.elapsed().as_micros().min(9_007_199_254_740_991) as u64;
-                let result = tokio::runtime::Handle::current().block_on(async {
-                    tokio::select! {
-                        biased;
-                        _ = tx.closed() => None,
-                        result = async {
-                            if let Some(encoder) = video.as_mut() {
-                                tokio::time::timeout(remote_h264::ENCODE_TIMEOUT, encoder.encode(pixels, stream_id, sequence, timestamp)).await
-                                    .map_err(|_| "H.264 encoder timed out".to_owned()).and_then(|r| r)
-                            } else {
-                                let options = remote_h264::EncodeConfig { choice, width, height, fps, quality, preset: preset.to_owned() };
-                                let (encoder, frame) = remote_h264::Encoder::start(options, pixels, stream_id, sequence, timestamp).await?;
-                                video = Some(encoder);
-                                Ok(frame)
-                            }
-                        } => Some(result)
-                    }
-                });
-                match result {
-                    None => break,
-                    Some(Ok(frame)) => {
-                        format = Some(frame.format);
-                        video_packet = Some(frame.packet);
-                        // H.264 encodes the whole image, including unchanged
-                        // pixels used as inter-frame references.
-                        force = true;
-                    }
-                    Some(Err(error)) => {
-                        if let Some(mut encoder) = video.take() {
-                            tokio::runtime::Handle::current().block_on(encoder.stop());
-                        }
-                        video_failed = true;
-                        fallback = Some(error);
-                        force = true;
-                        rect = Rect {
-                            x: 0,
-                            y: 0,
-                            width,
-                            height,
-                        };
-                    }
-                }
+        let encoded = runtime.block_on(async {
+            tokio::select! {
+                biased;
+                _ = tx.closed() => Ok(None),
+                result = encoder.encode(&cfg, frame, credit) => result,
             }
-            let packet =
-                video_packet.map_or_else(|| encoder.encode_rect(pixels, width, rect, quality), Ok);
-            match packet {
-                Ok(packet) => {
-                    let size = (last_size != (width, height)).then_some((width, height));
-                    if tx
-                        .try_send(Ok(DesktopFrame {
-                            packet,
-                            size,
-                            credit,
-                            format,
-                            fallback,
-                        }))
-                        .is_err()
-                    {
-                        break;
-                    }
-                    last_size = (width, height);
-                    if force {
-                        previous.clear();
-                        previous.extend_from_slice(pixels);
-                        last_full = Instant::now();
-                    } else {
-                        for y in rect.y..rect.y + rect.height {
-                            let start = ((y * width + rect.x) * 4) as usize;
-                            let end = start + rect.width as usize * 4;
-                            previous[start..end].copy_from_slice(&pixels[start..end]);
-                        }
-                    }
-                }
-                Err(e) => {
-                    let _ = blocking_send(&tx, Err(("encoder_error", e)));
+        });
+        match encoded {
+            Ok(None) => (),
+            Ok(Some(frame)) => {
+                let Some(queued) = QueuedFrame::new(frame, bytes) else {
+                    let _ = blocking_send(
+                        &tx,
+                        Err(("encoder_error", "Desktop frame too large".into())),
+                    );
+                    break;
+                };
+                if tx.try_send(Ok(queued)).is_err() {
                     break;
                 }
             }
+            Err(error) => {
+                let _ = blocking_send(&tx, Err(("encoder_error", error)));
+                break;
+            }
         }
-        // Turbo mode: send frames as fast as possible, only yielding briefly
-        // to avoid a busy loop. Otherwise pace to the configured FPS.
-        if cfg.turbo_mode {
-            std::thread::sleep(Duration::from_millis(1));
-        } else if let Some(wait) = Duration::from_secs_f64(1. / fps as f64).checked_sub(tick.elapsed()) {
-            std::thread::sleep(wait)
-        }
+        next = tick + encoder.interval(&cfg);
     }
 }
 struct DesktopFrame {
@@ -1477,13 +1731,14 @@ fn full_frame_damage(
     let rect = capture_rect(current, width, height)?;
     (full
         || current.len() != previous.len()
-        || current
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(previous.as_chunks::<4>().0)
-            // Capture providers may change the unused alpha/padding byte.
-            .any(|(a, b)| a[..3] != b[..3]))
+        || (current != previous
+            && current
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(previous.as_chunks::<4>().0)
+                // Capture providers may change the unused alpha/padding byte.
+                .any(|(a, b)| a[..3] != b[..3])))
     .then_some(rect)
 }
 fn damage_rect(
@@ -1496,6 +1751,9 @@ fn damage_rect(
     let rect = capture_rect(current, width, height)?;
     if full || current.len() != previous.len() {
         return Some(rect);
+    }
+    if current == previous {
+        return None;
     }
     let (mut minx, mut miny, mut maxx, mut maxy) = (width, height, 0, 0);
     for y in 0..height {
@@ -1700,7 +1958,7 @@ async fn screenshot_for_state(
         .clone()
         .try_acquire_owned()
         .map_err(|_| err(StatusCode::TOO_MANY_REQUESTS, CAPTURE_BUSY))?;
-    let mut cfg = request_selection(&state, &headers, &query);
+    let mut cfg = request_selection(&state, &headers, &query)?;
     resolve_selection(&state, &mut cfg).await?;
     if let Some(sid) = cfg
         .session_id
@@ -1719,7 +1977,15 @@ async fn screenshot_for_state(
         .await?;
         let status = r.status();
         let bytes = bounded_body(r, MAX_JPEG_BYTES).await?;
-        return Ok((status, [("Content-Type", "image/jpeg")], bytes).into_response());
+        return Ok((
+            status,
+            [
+                ("Content-Type", "image/jpeg"),
+                ("Cache-Control", "no-store"),
+            ],
+            bytes,
+        )
+            .into_response());
     }
     local_screenshot(cfg, Some(permit)).await
 }
@@ -1742,7 +2008,14 @@ async fn local_screenshot(
         .await
         .map_err(|e| desktop_error(e.to_string()))?
         .map_err(desktop_error)?;
-        return Ok(([("Content-Type", "image/jpeg")], Bytes::from(data)).into_response());
+        return Ok((
+            [
+                ("Content-Type", "image/jpeg"),
+                ("Cache-Control", "no-store"),
+            ],
+            Bytes::from(data),
+        )
+            .into_response());
     }
     let data = tokio::task::spawn_blocking(move || {
         let _permit = permit;
@@ -1838,6 +2111,7 @@ fn validate_action(v: &Value) -> Result<(), ApiError> {
             "Input action must be a JSON object",
         ));
     }
+    validate_desktop_target(v)?;
     let action = v["action"]
         .as_str()
         .ok_or_else(|| err(StatusCode::BAD_REQUEST, "Missing input action"))?;
@@ -1906,11 +2180,14 @@ async fn bounded_body(response: reqwest::Response, limit: usize) -> Result<Bytes
 }
 async fn action(
     State(state): State<AppState>,
+    axum::Extension(lease): axum::Extension<crate::auth::SessionLease>,
     headers: HeaderMap,
     Json(mut data): Json<Value>,
 ) -> Result<Response, ApiError> {
     validate_action(&data)?;
-    let mut cfg = selection(&state.remote, &headers);
+    let revoked = state.remote.input_revoked.subscribe();
+    let key = browser_key(&headers);
+    let mut cfg = selection_for_key(&state.remote, &key);
     if !cfg.allow_input {
         return Err(err(
             StatusCode::FORBIDDEN,
@@ -1921,24 +2198,13 @@ async fn action(
     // it was created, so switching sessions cannot redirect an older keystroke.
     cfg.update(&data);
     resolve_selection(&state.remote, &mut cfg).await?;
+    if revoked.has_changed().unwrap_or(true) {
+        return Err(err(StatusCode::FORBIDDEN, "Remote input was disabled"));
+    }
     data["monitor"] = json!(cfg.monitor);
     data["input_backend"] = json!(cfg.backend);
     data["allow_input"] = json!(true);
-    if let Some(sid) = cfg
-        .session_id
-        .filter(|s| *s != crate::windows_agent::own_session_id())
-    {
-        return proxy_json(
-            &state.remote,
-            sid,
-            reqwest::Method::POST,
-            "/action",
-            Some(data),
-        )
-        .await;
-    }
-    execute_desktop_input(state.remote, cfg, data, false).await?;
-    Ok(Json(json!({"status":"ok"})).into_response())
+    remote_input::http_action(state.remote, key, cfg, data, lease, revoked).await
 }
 async fn execute_desktop_input(
     state: Arc<RemoteState>,
@@ -1962,16 +2228,24 @@ async fn execute_desktop_input(
             "Remote input is disabled in remote_desktop.allow_input",
         ));
     }
-    let permit = state
-        .desktop_operations
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| {
+    let permit = if trusted_agent && data["action"] == "mouseup" {
+        // An accepted press needs its release even during a clipboard burst.
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            state.desktop_operations.clone().acquire_owned(),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| {
             err(
                 StatusCode::TOO_MANY_REQUESTS,
                 "Desktop input and clipboard are busy",
             )
-        })?;
+        })?
+    } else {
+        desktop_operation(&state)?
+    };
     data["monitor"] = json!(cfg.monitor);
     data["input_backend"] = json!(cfg.backend);
     tokio::task::spawn_blocking(move || {
@@ -2004,6 +2278,12 @@ async fn update_rdp_settings(
         return Err(err(
             StatusCode::BAD_REQUEST,
             "Remote settings must be an object",
+        ));
+    }
+    if value.get("allow_power").is_some() {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "Power permission is configured locally",
         ));
     }
     let _write = state.remote.settings_write.lock().map_err(|_| {
@@ -2080,6 +2360,7 @@ async fn update_rdp_settings(
     for (name, current) in [
         ("allow_input", &mut cfg.remote_desktop.allow_input),
         ("fast_mode", &mut cfg.remote_desktop.fast_mode),
+        ("turbo_mode", &mut cfg.remote_desktop.turbo_mode),
     ] {
         if let Some(value) = value.get(name) {
             *current = value
@@ -2093,7 +2374,11 @@ async fn update_rdp_settings(
     // The server settings API writes the same JSON file. Merge only this
     // section under the shared config lock so neither update loses the other.
     config::update(&state.root, |persisted| {
+        // An operator may have edited the local opt-in since startup. Never
+        // undo that change or activate it with an unrelated browser save.
+        let allow_power = persisted.remote_desktop.allow_power;
         persisted.remote_desktop = cfg.remote_desktop.clone();
+        persisted.remote_desktop.allow_power = allow_power;
         Ok(())
     })
     .map_err(ApiError::from)?;
@@ -2104,7 +2389,11 @@ async fn update_rdp_settings(
                 "Remote settings lock poisoned",
             )
         })?;
+        let revoke = current.allow_input && !cfg.remote_desktop.allow_input;
         *current = cfg.remote_desktop.clone();
+        if revoke {
+            state.remote.input_revoked.send_replace(());
+        }
     }
     let mut response = serde_json::to_value(&cfg.remote_desktop)?;
     response["status"] = json!("ok");
@@ -2116,7 +2405,7 @@ async fn rdp_capabilities(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
-    let mut cfg = request_selection(&state.remote, &headers, &query);
+    let mut cfg = request_selection(&state.remote, &headers, &query)?;
     resolve_selection(&state.remote, &mut cfg).await?;
     let video = state
         .remote
@@ -2148,6 +2437,9 @@ async fn rdp_capabilities(
         value["input_ws"] = json!(true);
         value["frame_ack"] = json!(true);
         value["frame_window"] = json!(FRAME_ACK_WINDOW);
+        value["max_in_flight_bytes"] = json!(FRAME_BYTE_BUDGET);
+        value["desktop_ping"] = json!(true);
+        value["refresh"] = json!(true);
         value["codecs"] = json!([{"codec":"jpeg","encoder":"builtin","codec_string":"","hardware":false,"device":"cpu","presets":[],"default_preset":"auto"}]);
         if let Some(encoders) = video["encoders"].as_array() {
             value["codecs"].as_array_mut().unwrap().extend(encoders.iter().cloned());
@@ -2177,16 +2469,89 @@ fn clipboard_response(result: Result<String, String>) -> Response {
     // Clipboard support may disappear when a compositor/session stops. Report
     // this as a capability so clients stop polling instead of logging 501s.
     match result {
-        Ok(text) => Json(json!({"text":text,"available":true})).into_response(),
+        Ok(text) if text.len() <= MAX_CLIPBOARD_BYTES => {
+            Json(json!({"text":text,"available":true})).into_response()
+        }
+        Ok(_) => Json(json!({"text":"","available":false,"error":"Clipboard exceeds 4 MiB."}))
+            .into_response(),
         Err(error) => Json(json!({"text":"","available":false,"error":error})).into_response(),
     }
 }
+// Acquire before JSON extraction, so concurrent large writes cannot all
+// allocate their encoded body before the desktop worker limit applies.
+async fn clipboard_response_limits(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, ApiError> {
+    static WRITES: Semaphore = Semaphore::const_new(2);
+    let _slot = if request.method() == axum::http::Method::POST {
+        Some(
+            WRITES
+                .try_acquire()
+                .map_err(|_| err(StatusCode::TOO_MANY_REQUESTS, "Clipboard is busy"))?,
+        )
+    } else {
+        None
+    };
+    let mut response = tokio::time::timeout(Duration::from_secs(20), next.run(request))
+        .await
+        .map_err(|_| err(StatusCode::REQUEST_TIMEOUT, "Clipboard request timed out"))?;
+    response.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    Ok(response)
+}
+
+// An omitted destination inherits the viewer's selection, but an explicit
+// null resets it. Ignore unrelated fields without building a JSON tree.
+fn provided<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+#[derive(serde::Deserialize)]
+struct ClipboardWrite {
+    text: String,
+    monitor: Option<u32>,
+    #[serde(default, deserialize_with = "provided")]
+    session_id: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "provided")]
+    source: Option<Option<String>>,
+}
+
+impl ClipboardWrite {
+    fn apply_target(&self, cfg: &mut CaptureConfig) -> Result<(), ApiError> {
+        if let Some(monitor) = self.monitor {
+            if !(1..=256).contains(&monitor) {
+                return Err(err(StatusCode::BAD_REQUEST, "Invalid monitor number"));
+            }
+            cfg.monitor = monitor as usize;
+        }
+        if let Some(session) = self.session_id {
+            if session.is_some_and(|id| !(1..=47535).contains(&id)) {
+                return Err(err(StatusCode::BAD_REQUEST, "Invalid desktop session ID"));
+            }
+            cfg.session_id = session;
+        }
+        if let Some(source) = &self.source {
+            if source.as_ref().is_some_and(|s| s.len() > 256) {
+                return Err(err(StatusCode::BAD_REQUEST, "Invalid desktop source"));
+            }
+            cfg.source = source.clone().filter(|s| !s.is_empty());
+            cfg.resolved_source = None;
+        }
+        Ok(())
+    }
+}
+
 async fn clipboard_get(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, ApiError> {
-    let mut cfg = request_selection(&state.remote, &headers, &query);
+    let mut cfg = request_selection(&state.remote, &headers, &query)?;
     resolve_selection(&state.remote, &mut cfg).await?;
     if let Some(sid) = cfg
         .session_id
@@ -2220,11 +2585,18 @@ async fn local_clipboard_get(permit: OwnedSemaphorePermit) -> Result<Response, A
 async fn clipboard_set(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Json(data): Json<Value>,
+    Json(data): Json<ClipboardWrite>,
 ) -> Result<Response, ApiError> {
     let mut cfg = selection(&state.remote, &headers);
-    cfg.update(&data);
+    if !cfg.allow_input {
+        return Err(err(StatusCode::FORBIDDEN, "Remote input is disabled"));
+    }
+    data.apply_target(&mut cfg)?;
+    let text = clipboard_text(data.text)?;
     resolve_selection(&state.remote, &mut cfg).await?;
+    if !capture_config(&state.remote).allow_input {
+        return Err(err(StatusCode::FORBIDDEN, "Remote input is disabled"));
+    }
     if let Some(sid) = cfg
         .session_id
         .filter(|s| *s != crate::windows_agent::own_session_id())
@@ -2234,14 +2606,13 @@ async fn clipboard_set(
             sid,
             reqwest::Method::POST,
             "/clipboard",
-            Some(data),
+            Some(json!({"text":text})),
         )
         .await;
     }
     let permit = desktop_operation(&state.remote)?;
     #[cfg(not(windows))]
     {
-        let text = clipboard_text(&data)?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             remote_linux::clipboard_set_in(&text, &cfg.environment)
@@ -2252,25 +2623,27 @@ async fn clipboard_set(
         Ok(Json(json!({"status":"ok"})).into_response())
     }
     #[cfg(windows)]
-    local_clipboard_set(data, permit).await
+    local_clipboard_set(text, permit).await
 }
-fn clipboard_text(data: &Value) -> Result<String, ApiError> {
-    let text = data["text"]
-        .as_str()
-        .ok_or_else(|| err(StatusCode::BAD_REQUEST, "text must be a string"))?;
-    if text.len() > 4 * 1024 * 1024 {
+fn clipboard_text(text: String) -> Result<String, ApiError> {
+    if text.len() > MAX_CLIPBOARD_BYTES {
         return Err(err(
             StatusCode::PAYLOAD_TOO_LARGE,
             "Clipboard text exceeds 4 MiB",
         ));
     }
-    Ok(text.to_owned())
+    if text.contains('\0') {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Clipboard text cannot contain NUL",
+        ));
+    }
+    Ok(text)
 }
 async fn local_clipboard_set(
-    data: Value,
+    text: String,
     permit: OwnedSemaphorePermit,
 ) -> Result<Response, ApiError> {
-    let text = clipboard_text(&data)?;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         platform::clipboard_set(&text)
@@ -2280,9 +2653,53 @@ async fn local_clipboard_set(
     .map_err(desktop_error)?;
     Ok(Json(json!({"status":"ok"})).into_response())
 }
-async fn audio(State(state): State<AppState>, headers: HeaderMap) -> Result<Response, ApiError> {
+async fn audio(
+    State(state): State<AppState>,
+    axum::Extension(lease): axum::Extension<crate::auth::SessionLease>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    // Concurrent tabs share a login, but may be viewing different Windows sessions.
+    let cfg = request_selection(&state.remote, &headers, &query)?;
+    let response = tokio::select! {
+        biased;
+        _ = lease.clone().revoked() => return Err(err(StatusCode::UNAUTHORIZED, "Session expired")),
+        result = tokio::time::timeout(Duration::from_secs(15), open_audio(&state.remote, cfg.session_id)) => {
+            result.map_err(|_| desktop_error("Audio initialization timed out".into()))??
+        }
+    };
+    Ok(session_audio(response, lease, Duration::from_secs(10)))
+}
+
+// A blocked HTTP writer may stop polling its body altogether. Keep the device
+// or agent response in a separate task so revocation and timeouts still drop
+// the upstream stream and its permit, even with a full socket buffer.
+fn session_audio(response: Response, lease: crate::auth::SessionLease, idle: Duration) -> Response {
+    let (parts, body) = response.into_parts();
+    let (tx, rx) = mpsc::channel(1);
+    tokio::spawn(lease.clone().run_until_revoked(async move {
+        let mut source = body.into_data_stream();
+        loop {
+            let next = tokio::select! {
+                _ = tx.closed() => return,
+                next = tokio::time::timeout(idle, source.next()) => next,
+            };
+            let Ok(Some(chunk)) = next else { return };
+            if !matches!(tokio::time::timeout(idle, tx.send(chunk)).await, Ok(Ok(()))) {
+                return;
+            }
+        }
+    }));
+    // Also discard the single buffered chunk if the user has logged out.
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|chunk| (chunk, rx))
+    })
+    .take_until(lease.revoked());
+    Response::from_parts(parts, Body::from_stream(stream))
+}
+
+async fn open_audio(state: &RemoteState, session_id: Option<u32>) -> Result<Response, ApiError> {
     let permit = state
-        .remote
         .audio_streams
         .clone()
         .try_acquire_owned()
@@ -2292,23 +2709,26 @@ async fn audio(State(state): State<AppState>, headers: HeaderMap) -> Result<Resp
                 "Maximum two audio streams at once",
             )
         })?;
-    if let Some(sid) = selection(&state.remote, &headers)
-        .session_id
-        .filter(|s| *s != crate::windows_agent::own_session_id())
-    {
-        let (port, token) = agent(&state.remote, sid).await?;
-        let resp = state
-            .remote
+    if let Some(sid) = session_id.filter(|s| *s != crate::windows_agent::own_session_id()) {
+        let (port, token) = agent(state, sid).await?;
+        let request = state
             .stream_client
             .get(format!("http://127.0.0.1:{port}/audio"))
-            .header("X-Winmng-Agent-Token", token)
-            .send()
+            .header("X-Winmng-Agent-Token", token);
+        let resp = tokio::time::timeout(Duration::from_secs(8), request.send())
             .await
+            .map_err(|_| desktop_error("Session audio initialization timed out".into()))?
             .map_err(|e| desktop_error(e.to_string()))?;
         let status = resp.status();
         return Ok((
             status,
-            [("Content-Type", "audio/raw"), ("X-Accel-Buffering", "no")],
+            [
+                ("Content-Type", "audio/raw"),
+                ("X-Accel-Buffering", "no"),
+                ("Cache-Control", "no-store"),
+                ("X-Audio-Sample-Rate", "44100"),
+                ("X-Audio-Channels", "2"),
+            ],
             Body::from_stream(futures_util::stream::unfold(
                 (resp.bytes_stream(), permit),
                 |(mut stream, permit)| async move {
@@ -2338,6 +2758,7 @@ async fn local_audio(permit: Option<OwnedSemaphorePermit>) -> Result<Response, A
         [
             ("Content-Type", "audio/raw"),
             ("X-Accel-Buffering", "no"),
+            ("Cache-Control", "no-store"),
             ("X-Audio-Sample-Rate", "44100"),
             ("X-Audio-Channels", "2"),
         ],
@@ -2425,7 +2846,10 @@ fn agent_router(state: Arc<RemoteState>, auth_token: String) -> Router {
         .route("/action", post(agent_action))
         .route(
             "/clipboard",
-            get(agent_clipboard_get).post(agent_clipboard_set),
+            get(agent_clipboard_get)
+                .post(agent_clipboard_set)
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_CLIPBOARD_JSON))
+                .layer(axum::middleware::from_fn(clipboard_response_limits)),
         )
         .route("/audio", get(agent_audio))
         .route("/screenshot", get(agent_screenshot))
@@ -2508,9 +2932,9 @@ async fn agent_clipboard_get(State(state): State<Arc<RemoteState>>) -> Result<Re
 }
 async fn agent_clipboard_set(
     State(state): State<Arc<RemoteState>>,
-    Json(data): Json<Value>,
+    Json(data): Json<ClipboardWrite>,
 ) -> Result<Response, ApiError> {
-    local_clipboard_set(data, desktop_operation(&state)?).await
+    local_clipboard_set(clipboard_text(data.text)?, desktop_operation(&state)?).await
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -3078,6 +3502,20 @@ mod platform {
                 .clamp(-12000., 12000.) as i32;
             return mouse(0x800, delta as u32);
         }
+        let (down, up) = match v["button"].as_str().unwrap_or("left") {
+            "left" => (2, 4),
+            "right" => (8, 16),
+            "middle" => (32, 64),
+            _ => return Err("Unsupported mouse button".into()),
+        };
+        let touch_pointer = v["type"].as_str() == Some("touch") && down == 2;
+        if action == "mouseup" && v.get("x_percent").is_none() && v.get("y_percent").is_none() {
+            return if touch_pointer {
+                release_touch(&mut touch_active)
+            } else {
+                mouse(up, 0)
+            };
+        }
         let index = v["monitor"].as_u64().unwrap_or(1) as usize;
         let list = monitors()?;
         let m = list
@@ -3096,7 +3534,7 @@ mod platform {
             m.top + (coordinate("y_percent") * (m.height.saturating_sub(1)) as f64).round() as i32;
         // A long press in the mobile client explicitly requests the right
         // button. Native touch contacts only generate primary clicks.
-        if v["type"].as_str() == Some("touch") && v["button"].as_str().unwrap_or("left") == "left" {
+        if touch_pointer {
             return match action {
                 "mousedown" => {
                     release_touch(&mut touch_active)?;
@@ -3133,12 +3571,6 @@ mod platform {
         if unsafe { SetCursorPos(x, y) } == 0 {
             return Err(winerror("SetCursorPos"));
         }
-        let (down, up) = match v["button"].as_str().unwrap_or("left") {
-            "left" => (2, 4),
-            "right" => (8, 16),
-            "middle" => (32, 64),
-            _ => return Err("Unsupported mouse button".into()),
-        };
         match action {
             "mousedown" => mouse(down, 0),
             "mouseup" => mouse(up, 0),
@@ -3205,16 +3637,20 @@ mod platform {
             if h.is_null() {
                 return Ok(String::new());
             }
-            let len = (GlobalSize(h) / 2).min(2 * 1024 * 1024);
+            // A 4 MiB ASCII clipboard uses 4 Mi UTF-16 code units plus NUL.
+            // Reject an oversized clipboard instead of silently truncating it.
+            let len = (GlobalSize(h) / 2).min(MAX_CLIPBOARD_BYTES + 1);
             let p = GlobalLock(h) as *const u16;
             if p.is_null() {
                 return Err(winerror("GlobalLock"));
             }
             let slice = std::slice::from_raw_parts(p, len);
             let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-            let text = String::from_utf16_lossy(&slice[..end]);
+            let text =
+                (end <= MAX_CLIPBOARD_BYTES).then(|| String::from_utf16_lossy(&slice[..end]));
             GlobalUnlock(h);
-            Ok(text)
+            text.filter(|s| s.len() <= MAX_CLIPBOARD_BYTES)
+                .ok_or_else(|| "Clipboard exceeds 4 MiB.".into())
         }
     }
     pub fn clipboard_set(text: &str) -> Result<(), String> {
@@ -3451,6 +3887,169 @@ mod tests {
         }
     }
 
+    fn simulated_audio(
+        lease: crate::auth::SessionLease,
+        idle: Duration,
+    ) -> (mpsc::Sender<Bytes>, Arc<Semaphore>, Response) {
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = slots.clone().try_acquire_owned().unwrap();
+        let (tx, rx) = mpsc::channel::<Bytes>(1);
+        let stream = futures_util::stream::unfold((rx, permit), |(mut rx, permit)| async move {
+            let data = rx.recv().await?;
+            Some((Ok::<_, std::io::Error>(data), (rx, permit)))
+        });
+        let response = ([("Cache-Control", "no-store")], Body::from_stream(stream)).into_response();
+        (tx, slots, session_audio(response, lease, idle))
+    }
+
+    #[tokio::test]
+    async fn audio_revocation_stops_a_blocked_writer_and_discards_buffered_pcm() {
+        let (alive, lease) = crate::auth::SessionLease::test_pair(Duration::from_secs(60));
+        let (tx, slots, response) = simulated_audio(lease, Duration::from_secs(10));
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let mut body = response.into_body().into_data_stream();
+        let pcm = Bytes::from_static(&[42; 8192]);
+        tx.send(pcm.clone()).await.unwrap();
+        assert_eq!(body.next().await.unwrap().unwrap(), pcm);
+        tx.send(pcm.clone()).await.unwrap();
+        tx.send(pcm).await.unwrap();
+        drop(tx.reserve().await.unwrap()); // One queued, one blocked on the HTTP writer.
+        assert_eq!(slots.available_permits(), 0);
+        drop(alive);
+        tokio::time::timeout(Duration::from_secs(1), tx.closed())
+            .await
+            .unwrap();
+        assert_eq!(slots.available_permits(), 1);
+        assert!(body.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn audio_releases_the_source_on_expiry_client_drop_or_either_stall() {
+        let short = Duration::from_millis(40);
+        let long = Duration::from_secs(60);
+        for (ttl, idle, blocked, disconnect) in [
+            (short, long, false, false),
+            (long, long, false, true),
+            (long, short, false, false),
+            (long, short, true, false),
+        ] {
+            let (_alive, lease) = crate::auth::SessionLease::test_pair(ttl);
+            let (tx, slots, response) = simulated_audio(lease, idle);
+            if blocked {
+                for _ in 0..2 {
+                    tx.send(Bytes::from_static(b"pcm")).await.unwrap();
+                }
+            }
+            if disconnect {
+                drop(response);
+            }
+            tokio::time::timeout(Duration::from_secs(1), tx.closed())
+                .await
+                .unwrap();
+            assert_eq!(slots.available_permits(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn audio_rejects_invalid_sessions_and_revoked_initialization_before_capture() {
+        let root = SettingsRoot::new();
+        let state = root.state();
+        let (alive, lease) = crate::auth::SessionLease::test_pair(Duration::from_secs(60));
+        drop(alive);
+        for (sid, expected) in [
+            ("0", StatusCode::BAD_REQUEST),
+            ("null", StatusCode::UNAUTHORIZED),
+        ] {
+            let result = audio(
+                State(state.clone()),
+                axum::Extension(lease.clone()),
+                HeaderMap::new(),
+                Query(HashMap::from([("session_id".into(), sid.into())])),
+            )
+            .await;
+            assert_eq!(result.unwrap_err().0, expected);
+            assert_eq!(state.remote.audio_streams.available_permits(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_permissions_and_turbo_survive_partial_updates() {
+        let root = SettingsRoot::new();
+        let state = root.state();
+        let error = clipboard_set(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(serde_json::from_value(json!({"allow_input":true,"text":"test"})).unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        let error = update_rdp_settings(State(state.clone()), Json(json!({"allow_power":true})))
+            .await
+            .unwrap_err();
+        assert_eq!(error.0, StatusCode::FORBIDDEN);
+        let _ = update_rdp_settings(
+            State(state.clone()),
+            Json(json!({"allow_input":true,"turbo_mode":true})),
+        )
+        .await
+        .unwrap();
+        let _ = update_rdp_settings(State(state.clone()), Json(json!({"quality":45})))
+            .await
+            .unwrap();
+        let cfg = config::load(&root.0).unwrap().remote_desktop;
+        assert!(cfg.turbo_mode && cfg.allow_input && !cfg.allow_power);
+        let request = serde_json::from_value(
+            json!({"action":"invalid", "confirm":"invalid", "session_id":null}),
+        )
+        .unwrap();
+        assert_eq!(
+            remote_power::power(State(state.clone()), Json(request))
+                .await
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        config::update(&root.0, |persisted| {
+            persisted.remote_desktop.allow_power = true;
+            Ok(())
+        })
+        .unwrap();
+        let updated = update_rdp_settings(State(state), Json(json!({"turbo_mode":false})))
+            .await
+            .unwrap();
+        assert_eq!(updated.0["allow_power"], false);
+        let persisted = config::load(&root.0).unwrap().remote_desktop;
+        assert!(!persisted.turbo_mode && persisted.allow_power);
+    }
+
+    #[test]
+    fn clipboard_limits_and_explicit_local_target_are_preserved() {
+        let mut cfg = CaptureConfig::default();
+        cfg.update(&json!({"source":"display", "monitor":3, "session_id":42}));
+        let unchanged: ClipboardWrite = serde_json::from_str(r#"{"text":"test"}"#).unwrap();
+        unchanged.apply_target(&mut cfg).unwrap();
+        assert_eq!(cfg.session_id, Some(42));
+        assert_eq!(cfg.source.as_deref(), Some("display"));
+        let local: ClipboardWrite =
+            serde_json::from_str(r#"{"text":"","monitor":1,"session_id":null,"source":null}"#)
+                .unwrap();
+        local.apply_target(&mut cfg).unwrap();
+        assert!(cfg.session_id.is_none() && cfg.source.is_none());
+        assert_eq!(cfg.monitor, 1);
+        assert_eq!(
+            clipboard_text("abc\0def".into()).unwrap_err().0,
+            StatusCode::BAD_REQUEST
+        );
+        let mut value = "🦀".repeat(MAX_CLIPBOARD_BYTES / 4);
+        value = clipboard_text(value).unwrap();
+        value.push('!');
+        assert_eq!(
+            clipboard_text(value).unwrap_err().0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
     #[tokio::test]
     async fn settings_handlers_round_trip_saved_codec_preferences_and_preserve_partial_updates() {
         let root = SettingsRoot::new();
@@ -3588,6 +4187,7 @@ mod tests {
             json!({"fast_mode":"true"}),
             json!({"fast_mode":null}),
             json!({"fast_mode":1}),
+            json!({"turbo_mode":"false"}),
             json!({"allow_input":"false"}),
             json!(null),
             json!([]),
@@ -4259,6 +4859,22 @@ mod tests {
         }
     }
     #[test]
+    fn encoder_only_update_restarts_negotiated_video_without_upgrading_legacy_clients() {
+        let mut cfg = CaptureConfig::default();
+        cfg.update(&json!({"encoder":"rust"}));
+        assert!(cfg.h264.is_none());
+        cfg.update(&json!({"codec":"h264","video_protocol":1,"encoder":"libx264"}));
+        let before = cfg.encoder_identity();
+        cfg.update(&json!({"encoder":"rust"}));
+        assert_eq!(cfg.h264, Some(remote_h264::EncoderChoice::Rust));
+        assert_ne!(cfg.encoder_identity(), before);
+        let mut agent = CaptureConfig::default();
+        agent.update(&cfg.json());
+        assert_eq!(agent.encoder_identity(), cfg.encoder_identity());
+        cfg.update(&json!({"encoder":"unknown"}));
+        assert_eq!(cfg.json()["codec"], "jpeg");
+    }
+    #[test]
     fn h264_requires_explicit_protocol_and_survives_session_agent_forwarding() {
         for encoder in [
             "auto",
@@ -4359,6 +4975,34 @@ mod tests {
         assert!(held.is_empty());
     }
     #[test]
+    fn invalid_targets_never_default_to_the_local_display() {
+        for session in [json!(0), json!(-1), json!(47536), json!(1.5), json!("1")] {
+            let target = json!({"session_id":session,"action":"click"});
+            assert!(validate_desktop_target(&target).is_err());
+            assert!(validate_action(&target).is_err());
+        }
+        for monitor in [json!(0), json!(257), json!(1.5), json!("bad"), json!("NaN")] {
+            let target = json!({"monitor":monitor,"action":"click"});
+            assert!(validate_desktop_target(&target).is_err());
+            assert!(validate_action(&target).is_err());
+        }
+        let mut cfg = CaptureConfig {
+            monitor: 2,
+            ..Default::default()
+        };
+        let invalid: ClipboardWrite =
+            serde_json::from_value(json!({"monitor":0,"text":""})).unwrap();
+        assert!(invalid.apply_target(&mut cfg).is_err());
+        assert_eq!(cfg.monitor, 2);
+        for target in [
+            json!({}),
+            json!({"monitor":"1","session_id":null}),
+            json!({"monitor":256,"session_id":47535}),
+        ] {
+            assert!(validate_desktop_target(&target).is_ok());
+        }
+    }
+    #[test]
     fn clipboard_query_can_clear_an_old_windows_session() {
         let state = RemoteState::with_config(config::RemoteDesktopConfig::default());
         let headers = HeaderMap::new();
@@ -4378,9 +5022,19 @@ mod tests {
                 ("monitor".into(), "1".into()),
                 ("session_id".into(), "null".into()),
             ]),
-        );
+        )
+        .unwrap();
         assert_eq!(cfg.monitor, 1);
         assert_eq!(cfg.session_id, None);
+        for value in ["-1", "0", "47536", "malformed"] {
+            let query = HashMap::from([("session_id".into(), value.to_owned())]);
+            assert!(matches!(
+                request_selection(&state, &headers, &query),
+                Err(ApiError(StatusCode::BAD_REQUEST, _))
+            ));
+            assert!(validate_action(&json!({"action":"click","session_id":value})).is_err());
+        }
+        assert_eq!(selection(&state, &headers).session_id, Some(42));
     }
     #[test]
     fn input_connection_rejects_another_source_with_the_same_monitor() {
@@ -4421,7 +5075,8 @@ mod tests {
             &state,
             &headers,
             &HashMap::from([("source".into(), "b".repeat(64))]),
-        );
+        )
+        .unwrap();
         assert_eq!(request.source, Some("b".repeat(64)));
         assert_eq!(selection(&state, &headers).source, cfg.source);
     }
@@ -4589,6 +5244,102 @@ mod tests {
             .0;
         assert!(!agents.contains("SessionLease"));
         assert!(!agents.contains("run_until_revoked"));
+    }
+    #[tokio::test]
+    async fn previous_ack_releases_capture_credit_and_bytes_during_a_blocked_video_write() {
+        let state = Arc::new(RemoteState::with_config(Default::default()));
+        let (config, mut observer) = watch::channel(CaptureConfig {
+            frame_ack: true,
+            frame_window: 2,
+            ..Default::default()
+        });
+        let (frames, rx) = mpsc::channel(2);
+        let credits = Arc::new(Semaphore::new(2));
+        let budget = Arc::new(Semaphore::new(FRAME_BYTE_BUDGET));
+        let reserve = || budget.clone().try_acquire_many_owned(MAX_JPEG_BYTES as u32);
+        let first = reserve().unwrap();
+        let second = reserve().unwrap();
+        assert!(reserve().is_err());
+        for (bytes, len) in [(first, 19), (second, 43)] {
+            let frame = DesktopFrame {
+                credit: credits.clone().try_acquire_owned().unwrap(),
+                packet: vec![0; len],
+                size: None,
+                format: None,
+                fallback: None,
+            };
+            let queued = QueuedFrame::new(frame, bytes).unwrap();
+            assert_eq!(queued.bytes.num_permits(), len);
+            assert!(frames.try_send(Ok(queued)).is_ok());
+        }
+        assert_eq!(budget.available_permits(), FRAME_BYTE_BUDGET - 62);
+
+        // The sink accepts the first frame immediately, and holds the second
+        // binary write open until the test explicitly allows it to complete.
+        let (observed, mut sent) = mpsc::channel(8);
+        let gate = Arc::new(Semaphore::new(0));
+        let sink = futures_util::sink::unfold(
+            (observed, gate.clone()),
+            |(observed, gate), msg| async move {
+                let blocked = matches!(&msg, Message::Binary(b) if b.len() == 43);
+                observed.send(msg).await.unwrap();
+                if blocked {
+                    gate.acquire().await.unwrap().forget();
+                }
+                Ok::<_, ()>((observed, gate))
+            },
+        );
+        let (input, incoming) = mpsc::channel::<Message>(4);
+        let source = futures_util::stream::unfold(incoming, |mut rx| async move {
+            rx.recv().await.map(|msg| (Ok::<_, ()>(msg), rx))
+        });
+        let channels = socket_input_worker(state.clone(), false, None);
+        let stream = serve_video(
+            (Box::pin(sink), Box::pin(source)),
+            state,
+            "test".into(),
+            channels,
+            config,
+            rx,
+        );
+        let client = async move {
+            for len in [19, 43] {
+                assert!(matches!(sent.recv().await, Some(Message::Text(t)) if t == JPEG_FORMAT));
+                assert!(matches!(sent.recv().await, Some(Message::Binary(b)) if b.len() == len));
+            }
+            assert_eq!(credits.available_permits(), 0);
+            let ack = Message::Text(r#"{"type":"frame_ack"}"#.into());
+            input.send(ack.clone()).await.unwrap();
+            let first = credits.acquire().await.unwrap();
+            assert_eq!(budget.available_permits(), FRAME_BYTE_BUDGET - 43);
+            assert_eq!(credits.available_permits(), 0);
+            // The second binary is visible to the peer, but flush is still
+            // blocked. The refresh is a barrier proving the ACK was read.
+            input.send(ack).await.unwrap();
+            input
+                .send(Message::Text(r#"{"type":"refresh"}"#.into()))
+                .await
+                .unwrap();
+            observer.changed().await.unwrap();
+            assert_eq!(credits.available_permits(), 0);
+            assert_eq!(budget.available_permits(), FRAME_BYTE_BUDGET - 43);
+            let ping = Message::Text(r#"{"type":"desktop_ping","id":7}"#.into());
+            input.send(ping).await.unwrap();
+            gate.add_permits(1);
+            assert!(
+                matches!(sent.recv().await, Some(Message::Text(t)) if t.contains("desktop_pong"))
+            );
+            let second = credits.acquire().await.unwrap();
+            assert_eq!(budget.available_permits(), FRAME_BYTE_BUDGET);
+            drop((first, second));
+            input.send(Message::Close(None)).await.unwrap();
+            frames.closed().await;
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(stream, client)
+        })
+        .await
+        .unwrap();
     }
     #[tokio::test]
     async fn cancelled_socket_with_queued_input_releases_its_worker_permit() {

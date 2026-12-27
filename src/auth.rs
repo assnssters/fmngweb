@@ -220,7 +220,7 @@ pub fn login_locked_response(wait: Duration) -> Response {
 struct Session {
     created: Instant,
     // Only the session table owns a sender. Removal, eviction or shutdown
-    // closes every subscribed WebSocket without retaining the login token.
+    // closes subscribed sockets and streams without retaining the login token.
     alive: tokio::sync::watch::Sender<()>,
 }
 
@@ -250,7 +250,19 @@ pub struct SessionLease {
     allow(dead_code)
 )]
 impl SessionLease {
-    async fn revoked(mut self) {
+    #[cfg(test)]
+    pub(crate) fn test_pair(ttl: Duration) -> (tokio::sync::watch::Sender<()>, Self) {
+        let (sender, alive) = tokio::sync::watch::channel(());
+        (
+            sender,
+            Self {
+                expires: Instant::now() + ttl,
+                alive,
+            },
+        )
+    }
+
+    pub(crate) async fn revoked(mut self) {
         if self.expires <= Instant::now() || self.alive.has_changed().is_err() {
             return;
         }
@@ -1216,11 +1228,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_lease_revokes_idle_work_on_removal_and_absolute_expiry() {
-        let (alive, receiver) = tokio::sync::watch::channel(());
-        let lease = SessionLease {
-            expires: Instant::now() + TTL,
-            alive: receiver,
-        };
+        let (alive, lease) = SessionLease::test_pair(TTL);
         let task = tokio::spawn(lease.run_until_revoked(std::future::pending()));
         drop(alive);
         tokio::time::timeout(Duration::from_secs(1), task)
@@ -1228,11 +1236,7 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let (_alive, receiver) = tokio::sync::watch::channel(());
-        let lease = SessionLease {
-            expires: Instant::now() + Duration::from_millis(20),
-            alive: receiver,
-        };
+        let (_alive, lease) = SessionLease::test_pair(Duration::from_millis(20));
         tokio::time::timeout(
             Duration::from_secs(1),
             lease.run_until_revoked(std::future::pending()),

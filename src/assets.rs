@@ -40,6 +40,21 @@ pub fn static_asset(path: &str) -> Option<(&'static str, &'static [u8])> {
             "text/javascript; charset=utf-8",
             include_bytes!("../static/navigation.js") as &'static [u8],
         )),
+        #[cfg(winmng_feature = "monitor")]
+        "remote-media.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/remote-media.js"),
+        )),
+        #[cfg(winmng_feature = "monitor")]
+        "remote-snapshot.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/remote-snapshot.js"),
+        )),
+        #[cfg(winmng_feature = "monitor")]
+        "remote-tools.js" => Some((
+            "text/javascript; charset=utf-8",
+            include_bytes!("../static/remote-tools.js"),
+        )),
         "file-picker.js" => Some((
             "text/javascript; charset=utf-8",
             include_bytes!("../static/file-picker.js") as &'static [u8],

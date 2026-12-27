@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'static', 'settings.js'), 'utf8');
 
-function environment(initial = {}, blocked = false, timers = { setTimeout, clearTimeout }) {
+function environment(initial = {}, blocked = false) {
     const stored = new Map(Object.entries(initial));
     const handlers = new Map();
     const classes = new Set();
@@ -25,7 +25,7 @@ function environment(initial = {}, blocked = false, timers = { setTimeout, clear
         addEventListener(type, listener) { handlers.set(type, listener); },
         dispatchEvent(event) { handlers.get(event.type)?.(event); }
     };
-    vm.runInNewContext(source, { window, document, AbortController, ...timers, CustomEvent: class {
+    vm.runInNewContext(source, { window, document, CustomEvent: class {
         constructor(type, options) { this.type = type; this.detail = options.detail; }
     } });
     return { api: window.WinMNGSettings, window, stored, handlers, classes, nodes, document };
@@ -137,80 +137,12 @@ test('server transport settings use authenticated API and never cache certificat
     await assert.rejects(api.saveServerSettings({ protocol: 'https' }), /Invalid TLS certificate/);
 });
 
-test('automatic capture ignores legacy backend preferences and never sends or persists a browser backend', async () => {
-    const { api, window, stored } = environment({ 'winmng.remoteDesktop': JSON.stringify({ backend: 'wayland', quality: 84 }) });
-    const requests = [];
-    window.fetch = async (url, options) => {
-        requests.push({ url, options });
-        return { ok: true, json: async () => ({ backend: options.method === 'PUT' ? 'gpu' : 'x11',
-            default_xstartup: 'my-wayland-command', fps: 30, quality: 80, scale: 0.8, allow_input: true }) };
-    };
-    assert.equal(api.getRemoteDesktop().backend, 'auto');
-    assert.equal(api.getRemoteDesktop().quality, 84, 'legacy preferences retain capture quality');
-    assert.equal((await api.loadRemoteDesktop()).backend, 'auto');
-    assert.equal(api.getRemoteDesktop().backend, 'auto', 'provider selection belongs to the server');
-    assert.equal((await api.saveRemoteDesktop({ backend: 'gpu', quality: 90, unknown: 'discard' })).backend, 'auto');
-    assert.equal(requests[1].url, '/api/rdp/settings');
-    assert.equal(requests[1].options.credentials, 'same-origin');
-    assert.deepEqual(JSON.parse(requests[1].options.body), { quality: 90 });
-    assert.equal(Object.hasOwn(JSON.parse(stored.get('winmng.remoteDesktop')), 'backend'), false);
-    const restarted = environment(Object.fromEntries(stored));
-    assert.equal(restarted.api.getRemoteDesktop().backend, 'auto');
-    assert.equal(restarted.api.getRemoteDesktop().default_xstartup, undefined);
-    for (const backend of ['auto', 'x11', 'wayland', 'gpu', 'windows']) {
-        assert.equal(api.setRemoteDesktop({ backend }).backend, 'auto');
-    }
-    assert.equal(api.setRemoteDesktop({ backend: 'unsupported' }).backend, 'auto');
-    assert.equal(api.setRemoteDesktop({ backend: null }).backend, 'auto');
-});
-
-test('late Remote settings cannot overwrite a newer View only save or the next page load', async () => {
-    const { api, window, stored } = environment();
-    let finish;
-    window.fetch = async (_, options) => ({ ok:true, json:() => options.method === 'PUT'
-        ? { allow_input:false, fps:120 } : new Promise(resolve => { finish = resolve; }) });
-    const loading = api.loadRemoteDesktop();
-    await api.saveRemoteDesktop({ allow_input:false, fps:120 });
-    finish({ allow_input:true, fps:25 });
-    assert.equal((await loading).allow_input, false);
-    const restored = environment(Object.fromEntries(stored)).api.getRemoteDesktop();
-    assert.equal(restored.allow_input, false);
-    assert.equal(restored.fps, 120);
-});
-
-test('a stuck Remote save releases the settings queue and keeps the last confirmed choice', async () => {
-    const timers = new Set();
-    const { api, window } = environment({}, false, {
-        setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); }
-    });
-    api.set({ language: 'vi' });
-    window.fetch = (_, { signal }) => new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
-    const save = api.saveRemoteDesktop({ allow_input: true });
-    for (const expire of timers) expire();
-    await assert.rejects(save, /Hãy thử lại/);
-    assert.equal(timers.size, 0);
-    assert.equal(api.getRemoteDesktop().allow_input, false);
-    window.fetch = async () => ({ ok: true, json: async () => ({ allow_input: true }) });
-    assert.equal((await api.saveRemoteDesktop({ allow_input: true })).allow_input, true);
-    assert.equal(timers.size, 0);
-});
-
-test('obsolete virtual desktop startup values never enter capture settings API patches', async () => {
-    const saved = { backend: 'wayland', default_xstartup: 'keep-user-configuration-on-server',
-        fps: 30, quality: 80, scale: 0.8, allow_input: true };
-    const { api, window, stored } = environment({ 'winmng.remoteDesktop': JSON.stringify(saved) });
-    assert.equal(api.getRemoteDesktop().backend, 'auto', 'obsolete browser choices cannot force a capture provider');
-    assert.equal(api.getRemoteDesktop().default_xstartup, undefined);
-    const requests = [];
-    window.fetch = async (url, options) => {
-        requests.push({ url, options });
-        return { ok: true, json: async () => ({ ...saved, backend: 'x11' }) };
-    };
-    const loaded = await api.loadRemoteDesktop();
-    assert.equal(loaded.backend, 'auto');
-    assert.equal(loaded.default_xstartup, undefined, 'legacy server fields are ignored by the client');
-    await api.saveRemoteDesktop({ backend: 'gpu', quality: 85, default_xstartup: 'do-not-send' });
-    assert.deepEqual(JSON.parse(requests[1].options.body), { quality: 85 }, 'quality update cannot rewrite legacy provider or startup config');
-    assert.equal(Object.hasOwn(JSON.parse(stored.get('winmng.remoteDesktop')), 'backend'), false);
-    assert.equal(JSON.parse(stored.get('winmng.remoteDesktop')).default_xstartup, undefined);
+test('shared settings no longer expose a second Remote API or cache manager grants', () => {
+    const old = JSON.stringify({ allow_input: true, backend: 'wayland', quality: 84 });
+    const { api, stored } = environment({ 'winmng.remoteDesktop': old });
+    assert.doesNotMatch(source, /winmng\.remoteDesktop|\/api\/rdp\/settings/);
+    assert.ok(Object.keys(api).every(name => !name.endsWith('RemoteDesktop')));
+    api.set({ language: 'vi', allow_input: true });
+    assert.equal(stored.get('winmng.remoteDesktop'), old);
+    assert.equal(api.get().allow_input, undefined);
 });

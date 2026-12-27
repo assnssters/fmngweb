@@ -15,26 +15,19 @@ window.WinMNGSettings?.registerTranslations({
         "Move or hide remote controls": "Kéo hoặc ẩn thanh điều khiển",
         "Keyboard": "Bàn phím",
         "Show shortcut keys": "Hiện hàng phím tắt",
-        "Show FPS": "Hiện FPS",
-        "Displayed frames per second": "Số khung hình thực hiển thị mỗi giây",
         "Full screen": "Toàn màn hình",
         "Toggle audio": "Bật/tắt âm thanh",
         "Finding displays…": "Đang tìm màn hình…",
         "Connecting to WebSocket...": "Đang kết nối WebSocket...",
-        "Done": "Xong",
         "Touch controls": "Điều khiển cảm ứng",
         "Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the sidebar to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.": "Vuốt một ngón để di chuyển con trỏ; chạm để nhấp trái. Chạm hai ngón để nhấp phải, vuốt hai ngón lên/xuống để cuộn. Chụm hoặc tách hai ngón để thu phóng. Chạm hai lần rồi giữ để kéo thả. Dùng thanh bên để chỉnh mức phóng hoặc vừa màn hình. Ctrl + lăn chuột cũng thu phóng.",
-        "Cancel": "Hủy",
         "Back": "Quay lại",
-        "No": "Không",
-        "RDP Settings": "Cài đặt điều khiển từ xa",
         "Monitor": "Màn hình",
-        "Resolution": "Độ phân giải",
         "Stream limit": "Độ phân giải tối đa",
         "Scale": "Tỷ lệ",
         "JPEG quality": "Chất lượng JPEG",
         "Video quality": "Chất lượng video",
-        "Changing quality turns off Fast mode.": "Đổi chất lượng sẽ tắt Chế độ nhanh.",
+        "Changing quality or FPS turns off Fast and Turbo.": "Đổi chất lượng hoặc FPS sẽ tắt chế độ Nhanh và Turbo.",
         "Stream profile": "Chế độ truyền",
         "No displays found": "Chưa tìm thấy màn hình",
         "Low data": "Tiết kiệm",
@@ -42,13 +35,15 @@ window.WinMNGSettings?.registerTranslations({
         "Smooth": "Mượt",
         "Refresh displays": "Tìm lại màn hình",
         "Reconnecting…": "Đang kết nối lại…",
+        "Your session has ended.": "Phiên đăng nhập đã kết thúc.",
+        "Sign in again": "Đăng nhập lại",
+        "Save recording": "Lưu bản ghi",
         "Waiting for first frame…": "Đang chờ hình ảnh đầu tiên…",
         "Connection timed out. Reconnecting…": "Hết thời gian kết nối. Đang kết nối lại…",
         "First frame timed out. Reconnecting…": "Hết thời gian chờ hình ảnh đầu tiên. Đang kết nối lại…",
         "All four desktop capture slots are in use": "Đã dùng hết 4 phiên chụp màn hình",
         "Audio unavailable.": "Không có âm thanh.",
         "Auto (Scale)": "Tự động (co giãn)",
-        "Clipboard Sync": "Đồng bộ khay nhớ tạm",
         "Client → Server": "Thiết bị → Máy chủ",
         "Server → Client": "Máy chủ → Thiết bị",
         "Clipboard unavailable for this desktop.": "Khay nhớ tạm không khả dụng cho màn hình này.",
@@ -61,6 +56,7 @@ window.WinMNGSettings?.registerTranslations({
         "No displays available. Start a desktop on this machine.": "Chưa có màn hình. Hãy mở desktop trên máy này.",
         "Could not load displays.": "Không tải được danh sách màn hình.",
         "Saved.": "Đã lưu.",
+        "Remote settings were not confirmed in time. Please retry.": "Máy chủ chưa xác nhận cài đặt Remote. Hãy thử lại.",
         "Codec": "Bộ mã hóa",
         "Encoder": "Trình mã hóa",
         "Auto (Rust CPU, built-in)": "Tự động (Rust CPU, tích hợp)",
@@ -69,7 +65,11 @@ window.WinMNGSettings?.registerTranslations({
         "FFmpeg / libx264 (optional)": "FFmpeg / libx264 (tùy chọn)",
         "Preset": "Thiết lập mã hóa",
         "Fast mode": "Chế độ nhanh",
-        "Turbo mode": "Chế độ 터bo",
+        "Turbo mode": "Chế độ Turbo",
+        "Tools": "Công cụ",
+        "Paused": "Tạm dừng",
+        "Hidden on this device": "Đã ẩn trên thiết bị này",
+        "No frames received. Reconnecting…": "Không nhận được hình. Đang kết nối lại…",
         "On": "Bật",
         "Off": "Tắt",
         "H.264 needs WebCodecs on HTTPS or localhost. Using JPEG for this connection.": "H.264 cần WebCodecs qua HTTPS hoặc localhost. Phiên này đang dùng JPEG.",
@@ -102,6 +102,20 @@ window.WinMNGSettings?.registerTranslations({
         overflow: hidden;
     }
 
+    #monitor-wrapper[data-expired] > :not(#remote-session-ended) { display: none !important; }
+    #remote-session-ended:not([hidden]) {
+        display: grid;
+        height: 100%;
+        padding: 16px;
+        box-sizing: border-box;
+        overflow: auto;
+        place-content: safe center;
+        gap: 12px;
+        color: white;
+        background: #101820;
+        text-align: center;
+    }
+    #remote-login { text-decoration: none; }
     #remote-viewport {
         position: absolute;
         inset: 0;
@@ -164,24 +178,6 @@ window.WinMNGSettings?.registerTranslations({
         overflow-wrap: anywhere;
         pointer-events: none;
     }
-
-    #remote-fps-overlay {
-        position: absolute;
-        top: max(8px, env(safe-area-inset-top));
-        left: max(8px, env(safe-area-inset-left));
-        z-index: 30;
-        padding: 2px 5px;
-        border-radius: 3px;
-        background: #0009;
-        color: #fff;
-        font: 11px/1.4 ui-monospace, monospace;
-        font-variant-numeric: tabular-nums;
-        white-space: nowrap;
-        pointer-events: none;
-        user-select: none;
-        -webkit-user-select: none;
-    }
-    #remote-fps-overlay[hidden] { display: none; }
 
     #remote-controls {
         position: absolute;
@@ -320,77 +316,6 @@ window.WinMNGSettings?.registerTranslations({
     .remote-zoom-buttons { display: flex; gap: 6px; }
     .remote-zoom-buttons button { flex: 1; min-height: 36px; touch-action: manipulation; }
 
-    #rdp-settings-modal,
-    #tutorial-modal {
-        position: fixed;
-        inset: 0;
-        z-index: 1200;
-        align-items: center;
-        justify-content: center;
-        box-sizing: border-box;
-        padding: 12px;
-        background: rgba(0, 0, 0, 0.5);
-        backdrop-filter: blur(2px);
-    }
-
-    .rdp-dialog {
-        box-sizing: border-box;
-        background: var(--card-bg);
-        border: 1px solid var(--card-border);
-        border-radius: 6px;
-        padding: 20px;
-        margin: 0;
-        width: 420px;
-        max-width: 100%;
-        max-height: 100%;
-        overflow: auto;
-        color: var(--text-color);
-        font-size: 14px;
-        box-shadow: 0 10px 25px rgba(0,0,0,.2);
-    }
-
-    .rdp-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
-    .rdp-dialog-header h2, .rdp-dialog-header h3 { margin: 0; font-size: 18px; font-weight: 600; }
-    .rdp-dialog-header .close-btn { flex: 0 0 auto; margin: -6px -8px -6px 0; }
-    .rdp-setting { margin-top: 14px; }
-    .rdp-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
-    .rdp-toggle input { flex: 0 0 auto; width: 17px; height: 17px; accent-color: var(--primary); }
-    .rdp-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--card-border); }
-    .rdp-section h4 { margin: 0 0 14px; font-size: 15px; font-weight: 600; }
-    .rdp-dialog-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
-    .rdp-status { font-size: 13px; overflow-wrap: anywhere; }
-    .rdp-profiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-    .rdp-profiles button { font-size: 13px; padding: 9px 4px; }
-    .rdp-profiles button[aria-pressed="true"] { color: var(--primary); border-color: currentColor; background: color-mix(in srgb, var(--primary) 10%, var(--card-bg)); }
-    .rdp-display-row { display: flex; gap: 8px; }
-    .rdp-display-row select { min-width: 0; flex: 1; }
-    .rdp-display-row select:empty { display: none; }
-    .rdp-display-row select:not(:empty) + span { display: none; }
-    .rdp-display-row span { flex: 1; align-self: center; font-size: 13px; }
-    .rdp-display-row button { padding: 6px 12px; font-size: 18px; }
-    #rdp-stream-stats { font-size: 12px; font-variant-numeric: tabular-nums; margin: 6px 0; overflow-wrap: anywhere; }
-    .rdp-dialog input[type="range"] { width: 100%; accent-color: var(--primary); }
-    .rdp-dialog p { line-height: 1.5; }
-
-    .rdp-field {
-        display: block;
-        width: 100%;
-        box-sizing: border-box;
-        padding: 9px 10px;
-        border-radius: 4px;
-        background: var(--bg-color);
-        color: var(--text-color);
-        border: 1px solid var(--card-border);
-        font: inherit;
-    }
-
-    .rdp-label {
-        display: block;
-        font-size: 13px;
-        color: var(--text-color);
-        margin-bottom: 6px;
-    }
-
     .rdp-button {
         padding: 9px 16px;
         border: 1px solid transparent;
@@ -484,9 +409,14 @@ window.WinMNGSettings?.registerTranslations({
 </style>
 
 <div id="monitor-wrapper">
+    <div id="remote-session-ended" hidden>
+        <strong role="alert" data-i18n="Your session has ended.">Your session has ended.</strong>
+        <button type="button" id="remote-save-recording" hidden class="rdp-button rdp-secondary" data-i18n="Save recording">Save recording</button>
+        <a href="/login" id="remote-login" class="rdp-button" data-i18n="Sign in again">Sign in again</a>
+    </div>
     <div id="remote-view-controls" hidden>
         <label for="zoom-slider"><span data-i18n="Zoom">Zoom</span><output id="zoom-value" class="remote-zoom-value" for="zoom-slider">Fit</output></label>
-        <input id="zoom-slider" type="range" min="100" max="600" step="1" value="100" aria-label="Zoom" data-i18n-aria-label="Zoom">
+        <input id="zoom-slider" type="range" min="50" max="600" step="1" value="100" aria-label="Zoom" data-i18n-aria-label="Zoom">
         <div class="remote-zoom-buttons">
             <button type="button" id="zoom-out-btn" class="rdp-button" title="Zoom out" aria-label="Zoom out" data-i18n-title="Zoom out" data-i18n-aria-label="Zoom out">−</button>
             <button type="button" id="zoom-reset-btn" class="rdp-button" title="Fit screen" aria-label="Fit screen" data-i18n-title="Fit screen" data-i18n-aria-label="Fit screen">Fit</button>
@@ -494,7 +424,6 @@ window.WinMNGSettings?.registerTranslations({
         </div>
     </div>
     <div id="loading-txt" role="status"></div>
-    <div id="remote-fps-overlay" hidden title="Displayed frames per second" data-i18n-title="Displayed frames per second" aria-live="off">0 FPS</div>
     <div id="remote-viewport">
         <div id="monitor-box">
             <div id="interaction-layer"
@@ -506,152 +435,23 @@ window.WinMNGSettings?.registerTranslations({
                 style="position: absolute; z-index: -1; width: 1px; height: 1px; top: 0; left: 0; opacity: 0; pointer-events: none; border: none; outline: none; font-size: 16px;"
                 autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" inputmode="text"></textarea>
 
-            <div id="rdp-settings-modal" role="dialog" aria-modal="true" aria-labelledby="rdp-settings-title" style="display:none;">
-                <div class="rdp-dialog" tabindex="-1">
-                    <div class="rdp-dialog-header">
-                        <h3 id="rdp-settings-title" data-i18n="RDP Settings">RDP Settings</h3>
-                        <button type="button" class="close-btn" onclick="toggleSettingsModalRDP()" aria-label="Close" data-i18n-aria-label="Close">&times;</button>
-                    </div>
-                    <label class="rdp-toggle">
-                        <span data-i18n="View only">View only</span>
-                        <input id="setting-view-only" type="checkbox" role="switch" checked onchange="toggleRemoteViewOnly().catch(() => {})">
-                    </label>
-                    <label class="rdp-toggle">
-                        <span data-i18n="Show shortcut keys">Show shortcut keys</span>
-                        <input id="setting-show-keybar" type="checkbox" checked>
-                    </label>
-                    <label class="rdp-toggle">
-                        <span data-i18n="Show FPS">Show FPS</span>
-                        <input id="setting-show-fps" type="checkbox" role="switch" onchange="toggleDesktopFps()">
-                    </label>
-                    <label class="rdp-toggle">
-                        <span data-i18n="Toggle audio">Toggle audio</span>
-                        <input id="setting-audio" type="checkbox" onchange="toggleAudio()">
-                    </label>
-                    <p id="rdp-settings-status" class="rdp-status" role="status" aria-live="polite"></p>
-                    <div class="rdp-setting">
-                        <label for="setting-monitor" class="rdp-label" data-i18n="Monitor">Monitor</label>
-                        <div class="rdp-display-row">
-                            <select id="setting-monitor" class="rdp-field" onchange="updateRDPConfig('monitor')"></select>
-                            <span id="rdp-display-status"></span>
-                            <button type="button" class="rdp-button rdp-secondary" disabled onclick="refreshDisplays(this)" title="Refresh displays" aria-label="Refresh displays" data-i18n-title="Refresh displays" data-i18n-aria-label="Refresh displays">↻</button>
-                        </div>
-                        <p id="rdp-stream-stats"></p>
-                    </div>
-                    <div class="rdp-setting">
-                        <span id="rdp-profile-label" class="rdp-label" data-i18n="Stream profile">Stream profile</span>
-                        <div class="rdp-profiles" role="group" aria-labelledby="rdp-profile-label">
-                            <button type="button" class="rdp-button rdp-secondary" data-profile="low" onclick="setStreamProfile('low')" data-i18n="Low data">Low data</button>
-                            <button type="button" class="rdp-button rdp-secondary" data-profile="balanced" onclick="setStreamProfile('balanced')" data-i18n="Balanced">Balanced</button>
-                            <button type="button" class="rdp-button rdp-secondary" data-profile="smooth" onclick="setStreamProfile('smooth')" data-i18n="Smooth">Smooth</button>
-                        </div>
-                    </div>
-                    <div class="rdp-setting">
-                        <label for="setting-resolution" class="rdp-label" data-i18n="Stream limit">Stream limit</label>
-                        <select id="setting-resolution" class="rdp-field" onchange="updateRDPConfig('resolution')">
-                            <option value="auto" data-i18n="Auto (Scale)">Auto (Scale)</option>
-                            <option value="1920x1080">1920x1080</option><option value="1600x900">1600x900</option>
-                            <option value="1366x768">1366x768</option><option value="1280x720">1280x720</option><option value="854x480">854x480</option>
-                        </select>
-                    </div>
-                    <div class="rdp-setting">
-                        <label for="setting-fps" class="rdp-label">FPS: <b id="val-fps">30</b></label>
-                        <input type="range" id="setting-fps" min="1" max="120" value="30" oninput="document.getElementById('val-fps').innerText=this.value" onchange="updateRDPConfig()">
-                    </div>
-                    <div class="rdp-setting">
-                        <label for="setting-scale" class="rdp-label"><span data-i18n="Scale">Scale</span>: <b id="val-scale">70</b>%</label>
-                        <input type="range" id="setting-scale" min="10" max="100" value="70" oninput="document.getElementById('val-scale').innerText=this.value" onchange="updateRDPConfig()">
-                    </div>
-                    <div class="rdp-setting">
-                        <label for="setting-quality" class="rdp-label"><span id="rdp-quality-label" data-i18n="JPEG quality">JPEG quality</span>: <b id="val-quality">70</b>%</label>
-                        <input type="range" id="setting-quality" min="10" max="100" value="70" oninput="document.getElementById('val-quality').innerText=this.value" onchange="updateRDPQuality()">
-                        <p id="rdp-quality-hint" class="rdp-status" hidden data-i18n="Changing quality turns off Fast mode.">Changing quality turns off Fast mode.</p>
-                    </div>
-                    <div class="rdp-setting">
-                        <label for="setting-codec" class="rdp-label" data-i18n="Codec">Codec</label>
-                        <select id="setting-codec" class="rdp-field" onchange="updateRDPConfig('codec')">
-                            <option value="jpeg">JPEG (built-in)</option>
-                            <option value="h264">H.264</option>
-                        </select>
-                        <p id="rdp-codec-status" class="rdp-status" role="status" aria-live="polite"></p>
-                    </div>
-                    <div class="rdp-setting" id="setting-encoder-group" style="display:none;">
-                        <label for="setting-encoder" class="rdp-label" data-i18n="Encoder">Encoder</label>
-                        <select id="setting-encoder" class="rdp-field" onchange="updateRDPConfig('encoder')">
-                            <option value="auto" data-i18n="Auto (Rust CPU, built-in)">Auto (Rust CPU, built-in)</option>
-                            <option value="cpu" data-i18n="CPU (Rust, built-in)">CPU (Rust, built-in)</option>
-                            <option value="rust" data-i18n="Rust (CPU, built-in)">Rust (CPU, built-in)</option>
-                            <option value="libx264" data-i18n="FFmpeg / libx264 (optional)">FFmpeg / libx264 (optional)</option>
-                            <option value="gpu">Auto GPU</option>
-                            <option value="h264_nvenc">NVIDIA NVENC</option>
-                            <option value="h264_qsv">Intel QSV</option>
-                            <option value="h264_amf">AMD AMF</option>
-                            <option value="h264_vaapi">Intel/AMD VAAPI</option>
-                        </select>
-                    </div>
-                    <div class="rdp-setting" id="setting-preset-group" style="display:none;">
-                        <label for="setting-preset" class="rdp-label" data-i18n="Preset">Preset</label>
-                        <select id="setting-preset" class="rdp-field" onchange="updateRDPConfig('preset')">
-                            <option value="auto">Auto</option>
-                            <option value="low-latency">Low latency</option>
-                            <option value="ultrafast">Ultrafast</option>
-                            <option value="superfast">Super fast</option>
-                            <option value="veryfast">Very fast</option>
-                            <option value="faster">Faster</option>
-                            <option value="fast">Fast</option>
-                            <option value="medium">Medium</option>
-                            <option value="slow">Slow</option>
-                            <option value="slower">Slower</option>
-                            <option value="veryslow">Very slow</option>
-                            <option value="fastest">Fastest</option>
-                            <option value="slowest">Slowest</option>
-                            <option value="speed">Speed</option>
-                            <option value="balanced">Balanced</option>
-                            <option value="quality">Quality</option>
-                            <option value="p1">NVENC P1</option>
-                            <option value="p2">NVENC P2</option>
-                            <option value="p3">NVENC P3</option>
-                            <option value="p4">NVENC P4</option>
-                            <option value="p5">NVENC P5</option>
-                            <option value="p6">NVENC P6</option>
-                            <option value="p7">NVENC P7</option>
-                        </select>
-                    </div>
-                    <div class="rdp-setting">
-                        <label class="rdp-toggle" style="display:flex;align-items:center;gap:8px;">
-                            <span data-i18n="Fast mode">Fast mode</span>
-                            <input type="checkbox" id="setting-fast-mode" onchange="updateRDPConfig('fast_mode')">
-                            <span id="val-fast-mode" data-i18n="Off">Off</span>
-                        </label>
-                    </div>
-                    <div class="rdp-setting">
-                        <label class="rdp-toggle" style="display:flex;align-items:center;gap:8px;">
-                            <span data-i18n="Turbo mode">Turbo mode</span>
-                            <input type="checkbox" id="setting-turbo-mode" onchange="updateRDPConfig('turbo_mode')">
-                            <span id="val-turbo-mode" data-i18n="Off">Off</span>
-                        </label>
-                    </div>
-                    <section class="rdp-section">
-                        <h4 data-i18n="Clipboard Sync">Clipboard Sync</h4>
-                        <label class="rdp-toggle"><span data-i18n="Client → Server">Client → Server</span><input type="checkbox" id="setting-clip-c2s" onchange="onClipSettingChange()"></label>
-                        <label class="rdp-toggle"><span data-i18n="Server → Client">Server → Client</span><input type="checkbox" id="setting-clip-s2c" onchange="onClipSettingChange()"></label>
-                        <p id="rdp-clipboard-status" class="rdp-status" role="status" aria-live="polite"></p>
-                    </section>
-                    <div class="rdp-dialog-footer"><button type="button" class="rdp-button rdp-secondary" onclick="toggleTutorialModal()" data-i18n="Touch controls">Touch controls</button><button type="button" class="rdp-button" onclick="toggleSettingsModalRDP()" data-i18n="Done">Done</button></div>
-                </div>
-            </div>
         </div>
     </div>
     <div id="remote-toolbar-dock" data-side="right" data-collapsed="false">
         <button type="button" id="remote-toolbar-handle" aria-expanded="true" aria-controls="floating-toolbar" title="Move or hide remote controls" aria-label="Move or hide remote controls" data-i18n-title="Move or hide remote controls" data-i18n-aria-label="Move or hide remote controls"><span aria-hidden="true">›</span></button>
         <div id="floating-toolbar" role="toolbar" aria-label="Remote controls" data-i18n-aria-label="Remote controls" aria-orientation="vertical">
-            <button type="button" id="remote-settings-btn" onclick="toggleSettingsModalRDP()" title="RDP Settings" aria-label="RDP Settings" data-i18n-title="RDP Settings" data-i18n-aria-label="RDP Settings"><i class="fas fa-cog" aria-hidden="true"></i></button>
+            <button type="button" id="remote-tools-btn" aria-haspopup="dialog" aria-controls="remote-tools-modal" title="Tools" aria-label="Tools" data-i18n-title="Tools" data-i18n-aria-label="Tools">
+                <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                    <path d="M3 5h3m4 0h11M3 12h11m4 0h3M3 19h5m4 0h9"/><circle cx="8" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="19" r="2"/>
+                </svg>
+            </button>
             <button type="button" id="keyboard-btn" aria-pressed="false" title="Keyboard" aria-label="Keyboard" data-i18n-title="Keyboard" data-i18n-aria-label="Keyboard"><i class="fas fa-keyboard" aria-hidden="true"></i></button>
             <button type="button" id="view-controls-btn" title="Zoom and fit" aria-label="Zoom and fit" data-i18n-title="Zoom and fit" data-i18n-aria-label="Zoom and fit" aria-expanded="false" aria-controls="remote-view-controls"><span aria-hidden="true">⌕</span><br><span id="zoom-badge">Fit</span></button>
             <button type="button" onclick="toggleFullScreen()" id="fs-btn" title="Full screen" aria-label="Full screen" data-i18n-title="Full screen" data-i18n-aria-label="Full screen"><i class="fas fa-expand" aria-hidden="true"></i></button>
             <button type="button" id="toggle-keybar-btn" aria-pressed="true" title="Show shortcut keys" aria-label="Show shortcut keys" data-i18n-title="Show shortcut keys" data-i18n-aria-label="Show shortcut keys" aria-controls="remote-keybar"><i class="fas fa-ellipsis-h" aria-hidden="true"></i></button>
         </div>
     </div>
+    {% include 'remote_tools.html' %}
     <div id="remote-controls">
         <div id="remote-keybar" role="toolbar" aria-label="Remote keyboard shortcuts" aria-orientation="horizontal">
             <button type="button" class="remote-key" data-remote-key="Escape" aria-label="Escape">Esc</button>
@@ -674,14 +474,8 @@ window.WinMNGSettings?.registerTranslations({
     </div>
 </div>
 
-<div id="tutorial-modal" role="dialog" aria-modal="true" aria-labelledby="rdp-tutorial-title" style="display:none;">
-    <div class="rdp-dialog" tabindex="-1">
-        <div class="rdp-dialog-header"><h2 id="rdp-tutorial-title" data-i18n="Touch controls">Touch controls</h2><button type="button" class="close-btn" onclick="toggleTutorialModal()" aria-label="Close" data-i18n-aria-label="Close">&times;</button></div>
-        <p data-i18n="Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the sidebar to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.">Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the sidebar to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.</p>
-        <div class="rdp-dialog-footer"><button type="button" class="rdp-button" onclick="toggleTutorialModal()" data-i18n="Done">Done</button></div>
-    </div>
-</div>
-
+<script src="{{ url_for('static', filename='remote-media.js') }}"></script>
+<script src="{{ url_for('static', filename='remote-tools.js') }}"></script>
 <script>
     const canvas = document.getElementById('screen-canvas');
     const ctx = canvas.getContext('2d', { alpha: false });
@@ -702,49 +496,50 @@ window.WinMNGSettings?.registerTranslations({
         loading.dataset.message = key;
         loading.textContent = remoteText(key);
         loading.style.display = '';
+        globalThis.remoteTools?.streamStatus();
     }
     showStreamStatus('Finding displays…');
     window.WinMNGSettings?.subscribe(() => {
         if (loading.style.display !== 'none') loading.textContent = remoteText(loading.dataset.message);
         updateDisplayLabel();
     });
-    let remoteControls = window.WinMNGSettings?.getRemoteDesktop() || { backend: 'auto', allow_input: false };
+    // Only a confirmed response from this manager may grant control.
+    let remoteControls = { allow_input: false, allow_power: false };
     let remoteSave = Promise.resolve();
     let remoteControlsRevision = 0;
     let leavingRemote = false;
-    const remoteDialogIds = ['rdp-settings-modal', 'tutorial-modal'];
-    const remoteDialogFocus = new WeakMap();
-    function activeRemoteDialog() {
-        return [...remoteDialogIds].reverse().map(id => document.getElementById(id))
-            .find(modal => modal.style.display === 'flex');
-    }
-    function showRemoteDialog(id, visible) {
-        const modal = document.getElementById(id);
-        const alreadyOpen = modal.style.display === 'flex';
-        if (visible === alreadyOpen) return;
-        if (visible) remoteDialogFocus.set(modal, document.activeElement);
-        modal.style.display = visible ? 'flex' : 'none';
+    const toolsModal = document.getElementById('remote-tools-modal');
+    const toolsOpen = () => toolsModal.style.display === 'flex';
+    let toolsPreviousFocus;
+    function showRemoteTools(visible) {
+        if (visible === toolsOpen() || (visible && leavingRemote)) return;
+        if (visible) toolsPreviousFocus = document.activeElement;
+        toolsModal.style.display = visible ? 'flex' : 'none';
+        globalThis.remoteTools.dialog(visible);
         if (visible) {
             updateRemoteLayout();
-            (modal.querySelector('.close-btn, button') || modal.querySelector('.rdp-dialog'))?.focus({ preventScroll: true });
+            document.getElementById('tool-close').focus({ preventScroll: true });
+            if (!initialDiscovery) {
+                loadRemoteControls().catch(error => { document.getElementById('tool-status').textContent = error.message; });
+                refreshDisplays();
+            }
         } else {
-            const previous = remoteDialogFocus.get(modal);
-            remoteDialogFocus.delete(modal);
+            const previous = toolsPreviousFocus;
+            toolsPreviousFocus = null;
             if (previous?.isConnected && previous !== hiddenInput) previous.focus({ preventScroll: true });
         }
     }
     document.addEventListener('keydown', event => {
-        const modal = activeRemoteDialog();
-        if (!modal || event.isComposing || event.keyCode === 229) return;
+        if (!toolsOpen() || event.target.closest?.('dialog[open]') || event.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape') {
             event.preventDefault();
             event.stopImmediatePropagation();
-            showRemoteDialog(modal.id, false);
+            showRemoteTools(false);
         } else if (event.key === 'Tab') {
-            const controls = [...modal.querySelectorAll('button, input, textarea, select, [tabindex="0"]')]
+            const controls = [...toolsModal.querySelectorAll('button, input, textarea, select, summary, [tabindex="0"]')]
                 .filter(control => !control.disabled && control.getClientRects().length);
             const first = controls[0], last = controls.at(-1);
-            if (!controls.length || (event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last) || !modal.contains(document.activeElement)) {
+            if (!controls.length || (event.shiftKey && document.activeElement === first) || (!event.shiftKey && document.activeElement === last) || !toolsModal.contains(document.activeElement)) {
                 event.preventDefault();
                 (event.shiftKey ? last : first)?.focus();
             }
@@ -785,7 +580,7 @@ window.WinMNGSettings?.registerTranslations({
         const slider = document.getElementById('zoom-slider');
         slider.value = String(zoomLevel * 100);
         slider.setAttribute('aria-valuetext', zoomLevel === 1 ? remoteText('Fit screen') : label);
-        document.getElementById('zoom-out-btn').disabled = zoomLevel <= 1;
+        document.getElementById('zoom-out-btn').disabled = zoomLevel <= 0.5;
         document.getElementById('zoom-in-btn').disabled = zoomLevel >= maxRemoteZoom;
         if (zoomLevel > 1) {
             // Use the actual desktop rectangle: fit mode may letterbox it in
@@ -802,7 +597,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function setZoom(value, point) {
         if (!Number.isFinite(value)) return;
-        zoomLevel = Math.max(1, Math.min(maxRemoteZoom, value));
+        zoomLevel = Math.max(0.5, Math.min(maxRemoteZoom, value));
         fitRemoteViewport(point);
     }
 
@@ -850,11 +645,9 @@ window.WinMNGSettings?.registerTranslations({
     viewControls.addEventListener('pointerdown', event => {
         if (event.target.closest('button')) event.preventDefault();
     });
-    remoteViewport.addEventListener('pointerdown', event => {
-        if (!event.target.closest('#rdp-settings-modal, #tutorial-modal')) {
-            viewControls.hidden = true;
-            viewControlsButton.setAttribute('aria-expanded', 'false');
-        }
+    remoteViewport.addEventListener('pointerdown', () => {
+        viewControls.hidden = true;
+        viewControlsButton.setAttribute('aria-expanded', 'false');
     });
     const remoteToolbarDock = document.getElementById('remote-toolbar-dock');
     const remoteToolbarHandle = document.getElementById('remote-toolbar-handle');
@@ -992,9 +785,7 @@ window.WinMNGSettings?.registerTranslations({
         if (full) { wrapper.style.right = 'auto'; wrapper.style.bottom = 'auto'; }
         hiddenInput.style.left = `${left + 4}px`;
         hiddenInput.style.top = `${top + Math.max(4, height - 12)}px`;
-        for (const id of remoteDialogIds) {
-            Object.assign(document.getElementById(id).style, { inset: 'auto', left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
-        }
+        Object.assign(toolsModal.style, { inset: 'auto', left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px` });
         remoteKeybarHeight = document.getElementById('remote-controls').hidden ? 0 : document.getElementById('remote-controls').offsetHeight;
         wrapper.style.setProperty('--remote-keybar-height', `${remoteKeybarHeight}px`);
         positionRemoteToolbar();
@@ -1020,48 +811,58 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     async function remoteJson(url, options = {}, timeout = 12000) {
+        if (leavingRemote) throw new Error(remoteText('Your session has ended.'));
+        const token = rdpSwitchToken;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeout);
         try {
             const response = await fetch(url, { ...options, signal: options.signal || controller.signal, credentials: 'same-origin' });
+            if (response.status === 401 && token === rdpSwitchToken) endRemoteSession();
             const value = await response.json();
             if (!response.ok) {
                 const error = new Error(value.error || response.statusText);
                 throw error;
             }
             return value;
+        } catch (error) {
+            if (url === '/api/rdp/settings' && controller.signal.aborted)
+                throw new Error(remoteText('Remote settings were not confirmed in time. Please retry.'));
+            throw error;
         } finally { clearTimeout(timer); }
     }
 
     function applyRemoteControls(value, applyQuality = false) {
         remoteControls = { ...remoteControls, ...value };
-        document.getElementById('setting-view-only').checked = !remoteControls.allow_input;
-        setRemoteInputEnabled(!!remoteControls.allow_input);
+        document.getElementById('setting-view-only').checked = remoteControls.allow_input !== true;
+        setRemoteInputEnabled(remoteControls.allow_input === true);
         if (applyQuality) {
             for (const name of ['fps', 'quality', 'scale']) {
                 const number = name === 'scale' ? Math.round(remoteControls.scale * 100) : remoteControls[name];
                 document.getElementById('setting-' + name).value = number;
-                document.getElementById('val-' + name).textContent = number;
             }
             // Codec choices are per-browser preferences. New server defaults
             // must not silently replace choices saved by an older viewer.
             // Missing local fields still inherit the server's saved settings.
             restoreStreamChoices({ ...remoteControls, ...localStreamChoices });
-        }
-        if (typeof remoteControls.turbo_mode === 'boolean') {
-            const turbo = document.getElementById('setting-turbo-mode');
-            if (turbo) turbo.checked = remoteControls.turbo_mode;
-            document.getElementById('val-turbo-mode').textContent = remoteControls.turbo_mode ? 'On' : 'Off';
+            // The user can open Stream before display discovery finishes.
+            syncStreamControls();
         }
     }
 
+    let inputRevocations = 0;
+    function remoteInputDisabled() {
+        // The manager releases accepted drags on every transport. Invalidate
+        // stale reads and writes before dropping unsent keyboard/pointer work.
+        inputRevocations++;
+        remoteControlsRevision++;
+        desktopHttpButtons.clear();
+        applyRemoteControls({ allow_input: false });
+    }
+
     async function loadRemoteControls(applyQuality = false) {
-        const revision = remoteControlsRevision;
-        // The shared settings helper only knows legacy fields and filters codec
-        // choices on both reads and writes. Use the complete API response here.
+        const revision = ++remoteControlsRevision;
         const value = await remoteJson('/api/rdp/settings', {}, 5000);
         if (revision === remoteControlsRevision && !document.getElementById('setting-view-only').disabled) {
-            window.WinMNGSettings?.setRemoteDesktop?.(value);
             applyRemoteControls(value, applyQuality);
         }
         return value;
@@ -1078,7 +879,7 @@ window.WinMNGSettings?.registerTranslations({
             const value = await saveRemoteControls();
             applyRemoteControls(value);
         } catch (error) {
-            document.getElementById('rdp-settings-status').textContent = error.message;
+            document.getElementById('tool-status').textContent = error.message;
             applyRemoteControls(remoteControls);
             throw error;
         } finally {
@@ -1089,6 +890,7 @@ window.WinMNGSettings?.registerTranslations({
 
     function saveRemoteControls(includeInput = true) {
         remoteControlsRevision++;
+        const revocations = inputRevocations;
         const patch = {
             ...(includeInput ? { allow_input: !document.getElementById('setting-view-only').checked } : {}),
             fps: Number(document.getElementById('setting-fps').value),
@@ -1097,15 +899,23 @@ window.WinMNGSettings?.registerTranslations({
             codec: document.getElementById('setting-codec').value,
             encoder: document.getElementById('setting-encoder').value,
             preset: document.getElementById('setting-preset').value,
-            fast_mode: document.getElementById('setting-fast-mode').checked
+            fast_mode: document.getElementById('setting-fast-mode').checked,
+            ...(document.getElementById('setting-turbo-mode')?.checked || remoteControls.turbo_mode !== undefined
+                ? { turbo_mode: !!document.getElementById('setting-turbo-mode')?.checked } : {})
         };
-        const status = document.getElementById('rdp-settings-status');
+        const status = document.getElementById('tool-status');
         const cleanup = desktopHttpCleanup;
         const save = async () => {
             await cleanup;
             await desktopHttpCleanup;
+            // A different viewer may have revoked input while this grant
+            // waited behind a slow settings write. Never send the stale PUT.
+            if (patch.allow_input && revocations !== inputRevocations) return remoteControls;
             const value = await remoteJson('/api/rdp/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch) });
-            window.WinMNGSettings?.setRemoteDesktop?.(value);
+            // A codec/quality save may observe a revocation, but it is never
+            // an explicit request to start controlling this desktop.
+            if (!includeInput && value.allow_input === false && remoteControls.allow_input) remoteInputDisabled();
+            if (revocations !== inputRevocations || !includeInput) value.allow_input = remoteControls.allow_input;
             remoteControls = { ...remoteControls, ...value };
             status.textContent = remoteText('Saved.');
             return value;
@@ -1117,79 +927,6 @@ window.WinMNGSettings?.registerTranslations({
     let desktopMonitorPreference = '';
     let desktopVideoFallback = '';
     let localStreamChoices = {};
-    let desktopFpsMeter = null;
-    function syncDesktopFpsOverlay() {
-        const output = document.getElementById('remote-fps-overlay');
-        if (output) output.hidden = !document.getElementById('setting-show-fps')?.checked;
-        desktopFpsMeter?.sync();
-    }
-    function toggleDesktopFps() {
-        syncDesktopFpsOverlay();
-        // This is a browser-only display preference. Do not pin inherited
-        // stream defaults or send an unsupported field to the settings API.
-        let cfg = {};
-        try {
-            const saved = JSON.parse(localStorage.getItem(RDP_STORAGE_KEY) || '{}');
-            if (saved && typeof saved === 'object' && !Array.isArray(saved)) cfg = saved;
-        } catch (_) {}
-        if (document.getElementById('setting-show-fps').checked) cfg.showFps = true;
-        else delete cfg.showFps;
-        try { localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(cfg)); } catch (_) {}
-    }
-    function createDesktopFpsMeter(output, isCurrent) {
-        if (!output) return { rendered() {}, reset() {}, sync() {}, stop() {} };
-        // A fixed one-second rolling window stays bounded even after bursts.
-        const buckets = new Array(20).fill(null), bucketMs = 50;
-        let timer = null, presentation = null, stopped = false;
-        const active = () => !stopped && isCurrent() && !output.hidden && document.visibilityState !== 'hidden';
-        function publish(frames) {
-            const text = `${frames} FPS`;
-            if (output.textContent !== text) output.textContent = text;
-        }
-        function reset() {
-            if (presentation !== null) cancelAnimationFrame(presentation);
-            presentation = null;
-            buckets.fill(null);
-            publish(0);
-        }
-        function pause() {
-            if (timer !== null) clearInterval(timer);
-            timer = null;
-            reset();
-        }
-        function refresh() {
-            if (!active()) { pause(); return; }
-            const tick = Math.floor(performance.now() / bucketMs);
-            publish(buckets.reduce((sum, bucket) => sum + (bucket && tick >= bucket.tick
-                && tick - bucket.tick < buckets.length ? bucket.frames : 0), 0));
-        }
-        function sync() {
-            pause();
-            if (active()) timer = setInterval(refresh, 250);
-        }
-        function count() {
-            if (!active()) return;
-            const tick = Math.floor(performance.now() / bucketMs), index = tick % buckets.length;
-            if (buckets[index]?.tick !== tick) buckets[index] = { tick, frames: 0 };
-            buckets[index].frames++;
-        }
-        function rendered() {
-            if (!active()) return;
-            // JPEG tiles and rapid H.264 outputs can overwrite the same canvas
-            // before repaint. Count at most once per browser presentation;
-            // decode completion and ACKs remain immediate for both codecs.
-            if (presentation === null) presentation = requestAnimationFrame(() => {
-                presentation = null;
-                count();
-            });
-        }
-        function stop() {
-            if (stopped) return;
-            stopped = true;
-            pause();
-        }
-        return { rendered, reset, sync, stop };
-    }
     function normalizeStreamChoices(cfg) {
         const encoders = ['auto', 'cpu', 'rust', 'libx264', 'gpu', 'h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi'];
         const presets = ['auto', 'low-latency', 'ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium',
@@ -1200,7 +937,7 @@ window.WinMNGSettings?.registerTranslations({
             encoder: encoders.includes(cfg.encoder) ? cfg.encoder : 'auto',
             preset: presets.includes(cfg.preset) ? cfg.preset : 'auto',
             fast_mode: cfg.fast_mode === true,
-            ...(cfg.turbo_mode === true ? { turbo_mode: true } : {})
+            ...(typeof cfg.turbo_mode === 'boolean' ? { turbo_mode: cfg.turbo_mode } : {})
         };
     }
     function getStreamChoices() {
@@ -1209,7 +946,8 @@ window.WinMNGSettings?.registerTranslations({
             encoder: document.getElementById('setting-encoder').value,
             preset: document.getElementById('setting-preset').value,
             fast_mode: document.getElementById('setting-fast-mode').checked,
-            turbo_mode: document.getElementById('setting-turbo-mode')?.checked === true
+            turbo_mode: document.getElementById('setting-turbo-mode')?.checked ||
+                (typeof remoteControls !== 'undefined' && typeof remoteControls.turbo_mode === 'boolean' ? false : undefined)
         });
     }
     function validSavedStreamChoices(cfg) {
@@ -1218,7 +956,7 @@ window.WinMNGSettings?.registerTranslations({
             if (cfg[name] === normalized[name]) choices[name] = normalized[name];
         }
         if (typeof cfg.fast_mode === 'boolean') choices.fast_mode = cfg.fast_mode;
-        if (cfg.turbo_mode === true) choices.turbo_mode = true;
+        if (typeof cfg.turbo_mode === 'boolean') choices.turbo_mode = cfg.turbo_mode;
         return choices;
     }
     function desktopVideoAvailable() {
@@ -1229,15 +967,15 @@ window.WinMNGSettings?.registerTranslations({
         const cfg = getStreamChoices(), video = cfg.codec === 'h264';
         document.getElementById('setting-encoder-group').style.display = video ? '' : 'none';
         document.getElementById('setting-preset-group').style.display = video ? '' : 'none';
-        document.getElementById('val-fast-mode').textContent = remoteText(cfg.fast_mode ? 'On' : 'Off');
-        const qualityLabel = document.getElementById('rdp-quality-label');
-        if (qualityLabel) {
-            qualityLabel.dataset.i18n = video ? 'Video quality' : 'JPEG quality';
-            qualityLabel.textContent = remoteText(qualityLabel.dataset.i18n);
+        for (const name of ['fast', 'turbo']) {
+            const label = document.getElementById('val-' + name + '-mode');
+            if (label) label.textContent = remoteText(cfg[name + '_mode'] ? 'On' : 'Off');
         }
+        const qualityLabel = document.getElementById('rdp-quality-label');
+        if (qualityLabel) qualityLabel.textContent = remoteText(video ? 'Video quality' : 'JPEG quality');
         document.getElementById('setting-quality').disabled = false;
         const qualityHint = document.getElementById('rdp-quality-hint');
-        if (qualityHint) qualityHint.hidden = !cfg.fast_mode;
+        if (qualityHint) qualityHint.hidden = !cfg.fast_mode && !cfg.turbo_mode;
         const reason = desktopVideoFallback || (!desktopVideoAvailable()
             ? 'H.264 needs WebCodecs on HTTPS or localhost. Using JPEG for this connection.' : '');
         document.getElementById('rdp-codec-status').textContent = video && reason ? remoteText(reason) : '';
@@ -1245,8 +983,9 @@ window.WinMNGSettings?.registerTranslations({
     function restoreStreamChoices(cfg) {
         const value = normalizeStreamChoices({ ...getStreamChoices(), ...cfg });
         for (const name of ['codec', 'encoder', 'preset']) document.getElementById('setting-' + name).value = value[name];
-        document.getElementById('setting-fast-mode').checked = value.fast_mode;
-        syncCodecControls();
+        document.getElementById('setting-fast-mode').checked = value.fast_mode && !value.turbo_mode;
+        const turbo = document.getElementById('setting-turbo-mode');
+        if (turbo) turbo.checked = !!value.turbo_mode;
     }
     function desktopWireConfig(cfg) {
         const video = cfg.codec === 'h264' && desktopVideoAvailable() && !desktopVideoFallback;
@@ -1269,9 +1008,7 @@ window.WinMNGSettings?.registerTranslations({
             monitor: desktopMonitorPreference || sel.value,
             monitorKey: desktopMonitorPreference,
             resolution: document.getElementById('setting-resolution').value,
-            clipC2S: document.getElementById('setting-clip-c2s').checked,
-            clipS2C: document.getElementById('setting-clip-s2c').checked,
-            ...(document.getElementById('setting-show-fps')?.checked ? { showFps: true } : {})
+            clipC2S, clipS2C
         };
         try { localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(cfg)); } catch (_) {}
     }
@@ -1281,14 +1018,11 @@ window.WinMNGSettings?.registerTranslations({
             if (!saved) return;
             const cfg = JSON.parse(saved);
             if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return;
-            const showFps = document.getElementById('setting-show-fps');
-            if (showFps) showFps.checked = cfg.showFps === true;
-            syncDesktopFpsOverlay();
             localStreamChoices = validSavedStreamChoices(cfg);
             restoreStreamChoices(localStreamChoices);
-            if (cfg.fps) { document.getElementById('setting-fps').value = cfg.fps; document.getElementById('val-fps').innerText = cfg.fps; }
-            if (cfg.scale) { document.getElementById('setting-scale').value = cfg.scale; document.getElementById('val-scale').innerText = cfg.scale; }
-            if (cfg.quality) { document.getElementById('setting-quality').value = cfg.quality; document.getElementById('val-quality').innerText = cfg.quality; }
+            for (const name of ['fps', 'scale', 'quality']) {
+                if (cfg[name]) document.getElementById('setting-' + name).value = cfg[name];
+            }
             if (typeof cfg.monitorKey === 'string') desktopMonitorPreference = cfg.monitorKey;
             else if (typeof cfg.monitor === 'string') desktopMonitorPreference = cfg.monitor;
             if (cfg.resolution) {
@@ -1296,16 +1030,17 @@ window.WinMNGSettings?.registerTranslations({
                 resolution.value = cfg.resolution;
                 if (!resolution.value) resolution.value = 'auto';
             }
-            if (cfg.clipC2S) { document.getElementById('setting-clip-c2s').checked = cfg.clipC2S; clipC2S = !!cfg.clipC2S; }
-            if (cfg.clipS2C) { document.getElementById('setting-clip-s2c').checked = cfg.clipS2C; clipS2C = !!cfg.clipS2C; }
+            document.getElementById('tool-paste').checked = clipC2S = cfg.clipC2S === true;
+            document.getElementById('tool-receive').checked = clipS2C = cfg.clipS2C === true;
             // Drop obsolete choices but do not invent saved defaults for absent
             // fields: those must keep inheriting server settings after reload.
             const migrated = { ...cfg, ...localStreamChoices };
-            for (const name of ['codec', 'encoder', 'preset', 'fast_mode']) {
+            for (const name of ['codec', 'encoder', 'preset', 'fast_mode', 'turbo_mode']) {
                 if (!(name in localStreamChoices)) delete migrated[name];
             }
             delete migrated.decoder;
-            if ('showFps' in migrated && typeof migrated.showFps !== 'boolean') delete migrated.showFps;
+            // Only import a previous opt-in when Tools has no explicit HUD preference.
+            if (cfg.showFps !== true || globalThis.remoteTools.importHud()) delete migrated.showFps;
             if (JSON.stringify(migrated) !== JSON.stringify(cfg)) {
                 try { localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify(migrated)); } catch (_) {}
             }
@@ -1335,34 +1070,40 @@ window.WinMNGSettings?.registerTranslations({
     const streamProfiles = { low: [15, 45, 50], balanced: [25, 70, 70], smooth: [60, 70, 65] };
     function syncStreamControls() {
         syncCodecControls();
+        // Committed values can change without an input event, for example
+        // when restoring settings or selecting a profile.
+        for (const name of ['fps', 'scale', 'quality']) {
+            document.getElementById('val-' + name).textContent = document.getElementById('setting-' + name).value;
+        }
         const cfg = getStreamLimits();
         const auto = cfg.resolution === 'auto';
         document.getElementById('setting-scale').disabled = !auto;
         for (const button of document.querySelectorAll('.rdp-profiles button')) {
             const [fps, scale, quality] = streamProfiles[button.dataset.profile];
-            button.setAttribute('aria-pressed', String(auto && cfg.fps === fps && cfg.scale === scale / 100 && cfg.quality === quality));
+            const manual = !document.getElementById('setting-fast-mode').checked && !document.getElementById('setting-turbo-mode')?.checked;
+            button.setAttribute('aria-pressed', String(manual && auto && cfg.fps === fps && cfg.scale === scale / 100 && cfg.quality === quality));
         }
-        const turbo = document.getElementById('setting-turbo-mode');
-        if (turbo) turbo.checked = cfg.turbo_mode === true;
-        const turboVal = document.getElementById('val-turbo-mode');
-        if (turboVal) turboVal.textContent = turbo && turbo.checked ? 'On' : 'Off';
     }
     function setStreamProfile(profile) {
         const values = streamProfiles[profile];
         for (const [i, name] of ['fps', 'scale', 'quality'].entries()) {
             document.getElementById('setting-' + name).value = values[i];
-            document.getElementById('val-' + name).textContent = values[i];
         }
         document.getElementById('setting-resolution').value = 'auto';
-        return updateRDPConfig();
+        return updateRDPQuality();
     }
     function updateRDPQuality() {
-        // An explicit quality choice must not be silently replaced by Fast's
-        // speed/quality override. Persist both changes through the usual path.
+        // Manual FPS, quality and profile choices supersede both overrides.
         document.getElementById('setting-fast-mode').checked = false;
+        const turbo = document.getElementById('setting-turbo-mode');
+        if (turbo) turbo.checked = false;
         return updateRDPConfig();
     }
     async function updateRDPConfig(change) {
+        const turbo = document.getElementById('setting-turbo-mode');
+        const fast = document.getElementById('setting-fast-mode');
+        if (change === 'turbo_mode' && turbo?.checked) fast.checked = false;
+        if (change === 'fast_mode' && fast.checked && turbo) turbo.checked = false;
         const codecChange = ['codec', 'encoder', 'preset'].includes(change);
         if (codecChange) desktopVideoFallback = '';
         syncStreamControls();
@@ -1371,7 +1112,8 @@ window.WinMNGSettings?.registerTranslations({
         try {
             // Updating the current stream keeps input and clipboard connected.
             // A different desktop needs its own control socket and first frame.
-            if (change === 'monitor' || !rdpRunning || !wsConn || wsConn.readyState > 1) {
+            if (change === 'monitor' || change === 'turbo_mode' || !rdpRunning || !wsConn || wsConn.readyState > 1
+                || (wsConn.readyState === 1 && wsConn.frameWindow !== desktopFrameWindow(cfg))) {
                 await startWebSocketRDP(cfg);
             } else if (wsConn.readyState === 1) {
                 const wire = desktopWireConfig(cfg);
@@ -1387,8 +1129,9 @@ window.WinMNGSettings?.registerTranslations({
     const DESKTOP_RECONNECT_MS = 2000;
     const DESKTOP_CONNECT_TIMEOUT_MS = 6000;
     const DESKTOP_FIRST_FRAME_TIMEOUT_MS = 12000;
+    function desktopFrameWindow(cfg) { return globalThis.remoteTools?.frameWindow || (cfg.turbo_mode ? 4 : 2); }
     let wsConn = null, rdpRunning = false, stopDesktopRenderer = null, stopDesktopControl = null;
-    let initialDiscovery = true;
+    let initialDiscovery = true, desktopFrameReady = false;
     let rdpSwitchToken = 0;
     function buildWsUrl(path) {
         const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1401,44 +1144,46 @@ window.WinMNGSettings?.registerTranslations({
         const p = path.startsWith('/') ? path : `/${path}`;
         return `${proto}//${location.host}${p}`;
     }
-    async function startWebSocketRDP(cfg) {
-        // The last pending operation starts the stream with the latest settings.
-        if (leavingRemote || initialDiscovery || document.getElementById('setting-view-only').disabled) return;
-        const hasDisplay = document.getElementById('setting-monitor').options.length > 0;
-        const switchToken = ++rdpSwitchToken;
-        cancelRemoteTouchGesture();
-        cancelNativeMove();
+    function closeDesktopStream() {
+        const token = ++rdpSwitchToken;
+        rdpRunning = false;
+        endDesktopInput();
         if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
         if (stopDesktopRenderer) { stopDesktopRenderer(); stopDesktopRenderer = null; }
         clearDesktopInputSocket(wsConn);
-        if (wsConn) { wsConn.onclose = null; wsConn.onerror = null; try { wsConn.close(); } catch (e) { } }
+        if (wsConn) {
+            wsConn.onclose = wsConn.onerror = null;
+            wsConn.onmessage = wsConn.onopen = () => {};
+            try { wsConn.close(); } catch (_) {}
+            wsConn = null;
+        }
+        globalThis.remoteTools?.closed();
+        return token;
+    }
+    async function startWebSocketRDP(cfg) {
+        // The last pending operation starts the stream with the latest settings.
+        if (leavingRemote || initialDiscovery || globalThis.remoteTools?.suspended || document.getElementById('setting-view-only').disabled) return;
+        const hasDisplay = document.getElementById('setting-monitor').options.length > 0;
+        const switchToken = closeDesktopStream();
+        // Closing a floating player can synchronously pause the hidden tab.
+        if (switchToken !== rdpSwitchToken) return;
         startClipS2C();
         if (!hasDisplay) {
             rdpRunning = false;
-            document.getElementById('rdp-stream-stats').textContent = '';
             showStreamStatus(displayDiscoveryError ? 'Could not load displays.' : 'No displays available. Start a desktop on this machine.');
             return;
         }
         rdpRunning = true;
-        if (switchToken !== rdpSwitchToken) return;
         const connection = new WebSocket(buildWsUrl('/ws/rdp'));
         wsConn = connection;
         connection.binaryType = 'arraybuffer';
         let acknowledgeFrames = false;
-        let streamError = '', ended = false, renderedCodec = 'JPEG';
+        let streamError = '', ended = false;
         const isCurrent = () => !ended && switchToken === rdpSwitchToken;
-        const fpsMeter = createDesktopFpsMeter(document.getElementById('remote-fps-overlay'), isCurrent);
-        desktopFpsMeter = fpsMeter;
-        fpsMeter.sync();
-        const stats = document.getElementById('rdp-stream-stats');
-        let started = 0, frames = 0, bytes = 0;
-        let statsTimer, startupTimer = null, retryTimer = null;
-        function setStatus(key) {
-            showStreamStatus(key);
-            if (stats) stats.textContent = loading.textContent;
-        }
+        let statsTimer, startupTimer = null, retryTimer = null, sessionProbe = null;
+        let lastFrame = 0, lastPing = 0, pingId = 0;
         function waitForStream(status, timeout, timeoutStatus) {
-            setStatus(status);
+            showStreamStatus(status);
             clearTimeout(startupTimer);
             const timer = setTimeout(() => {
                 if (startupTimer === timer) reconnect(timeoutStatus);
@@ -1447,11 +1192,19 @@ window.WinMNGSettings?.registerTranslations({
         }
         waitForStream('Connecting to WebSocket...', DESKTOP_CONNECT_TIMEOUT_MS, 'Connection timed out. Reconnecting…');
         function refreshStats() {
-            if (!isCurrent() || streamError) return;
-            const now = performance.now(), elapsed = (now - started) / 1000;
-            if (elapsed <= 0) return;
-            stats.textContent = `${canvas.width}×${canvas.height} · ${renderedCodec} · ${Math.round(frames / elapsed)} FPS · ${(bytes * 8 / elapsed / 1e6).toFixed(2)} Mb/s`;
-            frames = bytes = 0; started = now;
+            if (!isCurrent()) return;
+            const now = performance.now();
+            // The server refreshes even a static desktop every 10 seconds.
+            if (now - lastFrame > 25000 && !document.hidden) {
+                reconnect('No frames received. Reconnecting…');
+                return;
+            }
+            if (streamError) return;
+            if (connection.desktopPing && now - lastPing >= 5000 && connection.readyState === 1) {
+                lastPing = now;
+                connection.send(JSON.stringify({type:'desktop_ping', id:++pingId}));
+            }
+            globalThis.remoteTools?.sample(now);
         }
         const renderer = createDesktopFrameRenderer(canvas, ctx, isCurrent,
             (codec) => {
@@ -1464,8 +1217,15 @@ window.WinMNGSettings?.registerTranslations({
             },
             (codec = 'jpeg') => {
                 if (connection.readyState !== 1 || !isCurrent()) return;
-                fpsMeter.rendered(codec);
-                renderedCodec = codec === 'h264' ? 'H.264' : 'JPEG';
+                lastFrame = performance.now();
+                const first = !desktopFrameReady;
+                if (first) {
+                    // A touch begun on the previous image cannot finish on the
+                    // new display, even if it is still held during first paint.
+                    resetDesktopGestures();
+                    desktopFrameReady = true;
+                    startClipS2C();
+                }
                 // Only a successful JPEG or H.264 draw completes startup.
                 if (startupTimer !== null || streamError) {
                     clearTimeout(startupTimer); startupTimer = null;
@@ -1473,19 +1233,15 @@ window.WinMNGSettings?.registerTranslations({
                     loading.style.display = 'none';
                 }
                 if (acknowledgeFrames) connection.send(JSON.stringify({ type: 'frame_ack' }));
-                if (stats && !statsTimer) {
-                    started = performance.now();
-                    stats.textContent = `${canvas.width}×${canvas.height} · ${renderedCodec}`;
-                    statsTimer = setInterval(refreshStats, 1000);
-                    bytes = 0;
-                } else frames++;
+                if (!statsTimer) statsTimer = setInterval(refreshStats, 1000);
+                globalThis.remoteTools?.rendered(codec, first);
             }, () => connection.desktopVideoNegotiated === true, () => !acknowledgeFrames);
         stopDesktopRenderer = () => {
+            sessionProbe?.abort();
             clearTimeout(startupTimer);
             clearTimeout(retryTimer);
             if (statsTimer) clearInterval(statsTimer);
             renderer.stop();
-            fpsMeter.stop();
         };
 
         connection.onmessage = (ev) => {
@@ -1494,7 +1250,11 @@ window.WinMNGSettings?.registerTranslations({
                 let message;
                 try { message = JSON.parse(ev.data); } catch (_) { return; }
                 if (!message || typeof message !== 'object') return;
+                if (message.type === 'input_disabled') { remoteInputDisabled(); return; }
                 if (message.type === 'capabilities') {
+                    if (message.allow_input === false && remoteInputEnabled) remoteInputDisabled();
+                    connection.desktopPing = message.desktop_ping === true;
+                    connection.canRefresh = message.refresh === true;
                     acknowledgeFrames = message.frame_ack === true;
                     if (remoteInputEnabled && message.input_ws_path === '/ws/rdp/input') {
                         if (!stopDesktopControl) stopDesktopControl = createDesktopControlSocket(cfg, () => switchToken === rdpSwitchToken && rdpRunning, cancelRemoteTouchGesture);
@@ -1502,20 +1262,33 @@ window.WinMNGSettings?.registerTranslations({
                     return;
                 }
                 if (message.type === 'input_ack') { acknowledgeDesktopInput(message); return; }
+                if (message.type === 'desktop_pong') {
+                    if (message.id === pingId && lastPing) globalThis.remoteTools?.pong(performance.now() - lastPing);
+                    return;
+                }
+                if (message.type === 'desktop_format') globalThis.remoteTools?.format(message.encoder);
                 if (message.type === 'codec_fallback' && message.codec === 'jpeg') {
                     desktopVideoFallback = 'H.264 encoder unavailable. Using JPEG for this connection.';
                     syncCodecControls();
                     return;
                 }
                 if (message.error) {
-                    fpsMeter.reset();
                     streamError = String(message.error).slice(0, 512);
-                    setStatus(streamError);
+                    showStreamStatus(streamError);
+                    // A draw queued before this error cannot establish that the
+                    // display is usable again. Restart from a fresh full frame.
+                    if (renderer.pending) { reconnect(); return; }
+                    if (desktopFrameReady) {
+                        endDesktopInput();
+                        if (desktopInputSocket && desktopInputSocket !== connection) desktopInputSocket.close();
+                        startClipS2C();
+                        globalThis.remoteTools?.closed();
+                    }
                     return;
                 }
                 renderer.push(message);
             } else {
-                bytes += ev.data.byteLength;
+                globalThis.remoteTools?.received(ev.data.byteLength);
                 renderer.push(ev.data);
             }
         };
@@ -1525,21 +1298,41 @@ window.WinMNGSettings?.registerTranslations({
             // Profile changes during the handshake can use this same socket.
             const latest = desktopWireConfig(getCurrentCfg());
             connection.desktopVideoNegotiated = latest.codec === 'h264';
-            connection.send(JSON.stringify({ ...latest, source: latest.source || undefined, frame_ack: true, frame_window: 2 }));
+            const frameWindow = connection.frameWindow = desktopFrameWindow(latest);
+            connection.send(JSON.stringify({ ...latest, source: latest.source || undefined, frame_ack: true, frame_window: frameWindow }));
         };
-        connection.onclose = () => reconnect();
+        connection.onclose = async () => {
+            if (!isCurrent()) return;
+            reconnect();
+            if (!rdpRunning || switchToken !== rdpSwitchToken) return;
+            // WebSocket hides the HTTP status of a refused upgrade. Check in
+            // parallel with the retry delay; network failures still reconnect.
+            sessionProbe = new AbortController();
+            let response;
+            try {
+                response = await fetch('/api/rdp/settings', { method: 'HEAD', credentials: 'same-origin',
+                    cache: 'no-store', redirect: 'error', signal: sessionProbe.signal });
+            } catch (_) { return; }
+            if (response.status === 401 && !sessionProbe.signal.aborted && switchToken === rdpSwitchToken) endRemoteSession();
+        };
         function reconnect(status = 'Reconnecting…', reason = status) {
             if (!isCurrent()) return;
             ended = true;
+            endDesktopInput();
+            startClipS2C();
+            globalThis.remoteTools?.retry();
+            // Closing Picture-in-Picture may have synchronously suspended the
+            // hidden page and disposed this renderer. Resume owns the next dial.
+            if (switchToken !== rdpSwitchToken) return;
             stopDesktopRenderer();
             clearDesktopInputSocket(connection);
-            cancelRemoteTouchGesture();
             if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
-            if (!streamError) setStatus(status);
+            if (!streamError) showStreamStatus(status);
             // A stalled peer may never complete the close handshake. Start the
             // retry delay now; a later close event is ignored by isCurrent().
             if (connection.readyState < 2) connection.close(1000, reason);
             if (rdpRunning) retryTimer = setTimeout(() => {
+                sessionProbe?.abort();
                 if (switchToken === rdpSwitchToken) startWebSocketRDP(getCurrentCfg());
             }, DESKTOP_RECONNECT_MS);
         }
@@ -1564,6 +1357,10 @@ window.WinMNGSettings?.registerTranslations({
                 if (stopped || !isCurrent() || connection !== socket || typeof event.data !== 'string') return;
                 let message;
                 try { message = JSON.parse(event.data); } catch (_) { return; }
+                if (!message || typeof message !== 'object') return;
+                if (message.type === 'input_disabled' || (message.type === 'capabilities' && message.allow_input === false)) {
+                    remoteInputDisabled(); return;
+                }
                 if (message.type === 'capabilities' && message.input_ws === true && message.input_ack === true) {
                     clearTimeout(readyTimer); readyTimer = null;
                     configureDesktopInputSocket(socket, config);
@@ -1818,56 +1615,83 @@ window.WinMNGSettings?.registerTranslations({
             if (queue.length > 12 || queuedBytes > 2 * maxJpegBytes) { fail(); return; }
             drain();
         }
-        return { push, stop };
+        return { push, stop, get pending() { return queuedBytes > 0; } };
     }
 
     const AUDIO_SR = 44100, AUDIO_CH = 2, AUDIO_CHUNK_SAMPLES = 2048, AUDIO_CHUNK_BYTES = AUDIO_CHUNK_SAMPLES * AUDIO_CH * 2;
-    let audioCtx = null, audioActive = false, nextAudioTime = 0, audioBuf = new Uint8Array(0), abortCtrl = null;
+    let audioCtx = null, audioGain = null, audioActive = false, nextAudioTime = 0, abortCtrl = null;
+    const audioBuf = new Uint8Array(AUDIO_CHUNK_BYTES);
+    let audioUsed = 0, audioTimer = null;
+    function applyDesktopVolume() {
+        if (audioGain) audioGain.gain.value = Number(document.getElementById('tool-volume').value) / 100;
+    }
     function decodeAndPlayPCM(data) {
-        const tmp = new Uint8Array(audioBuf.length + data.length);
-        tmp.set(audioBuf); tmp.set(data, audioBuf.length); audioBuf = tmp;
-        while (audioBuf.length >= AUDIO_CHUNK_BYTES) {
-            const chunk = audioBuf.slice(0, AUDIO_CHUNK_BYTES); audioBuf = audioBuf.slice(AUDIO_CHUNK_BYTES);
+        // Retain one fixed PCM block. Repeatedly slicing the unconsumed tail
+        // used to copy megabytes after a large network burst.
+        for (let offset = 0; offset < data.length;) {
+            const count = Math.min(AUDIO_CHUNK_BYTES - audioUsed, data.length - offset);
+            audioBuf.set(data.subarray(offset, offset + count), audioUsed);
+            offset += count; audioUsed += count;
+            if (audioUsed < AUDIO_CHUNK_BYTES) return;
+            audioUsed = 0;
             if (!audioCtx || audioCtx.state === 'closed') return;
             // Discard stale packets after a network burst instead of allowing
             // playback to drift seconds behind the desktop.
             if (nextAudioTime > audioCtx.currentTime + 0.25) continue;
-            const ab = audioCtx.createBuffer(AUDIO_CH, AUDIO_CHUNK_SAMPLES, AUDIO_SR); const dv = new DataView(chunk.buffer);
+            const ab = audioCtx.createBuffer(AUDIO_CH, AUDIO_CHUNK_SAMPLES, AUDIO_SR); const dv = new DataView(audioBuf.buffer);
             for (let ch = 0; ch < AUDIO_CH; ch++) {
                 const chData = ab.getChannelData(ch);
                 for (let i = 0; i < AUDIO_CHUNK_SAMPLES; i++) { chData[i] = dv.getInt16((i * AUDIO_CH + ch) * 2, true) / 32768.0; }
             }
-            const src = audioCtx.createBufferSource(); src.buffer = ab; src.connect(audioCtx.destination);
+            const src = audioCtx.createBufferSource(); src.buffer = ab; src.connect(audioGain);
             const t = Math.max(nextAudioTime, audioCtx.currentTime + 0.04);
             src.start(t); nextAudioTime = t + ab.duration;
         }
     }
     function startAudio() {
+        if (!desktopFrameReady || leavingRemote || wsConn?.readyState !== 1) { stopAudio(); return; }
         const controller = abortCtrl = new AbortController();
         const unavailable = () => {
             if (controller !== abortCtrl) return;
             stopAudio();
-            document.getElementById('rdp-settings-status').textContent = remoteText('Audio unavailable.');
+            document.getElementById('tool-status').textContent = remoteText('Audio unavailable.');
         };
-        try { audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: AUDIO_SR }); }
+        const armTimeout = ms => {
+            clearTimeout(audioTimer);
+            audioTimer = setTimeout(unavailable, ms);
+        };
+        try {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: AUDIO_SR });
+            audioGain = audioCtx.createGain(); audioGain.connect(audioCtx.destination); applyDesktopVolume();
+            if (audioCtx.state === 'suspended') audioCtx.resume().catch(unavailable);
+        }
         catch (_) { unavailable(); return; }
         nextAudioTime = audioCtx.currentTime + 0.1;
-        fetch('/api/monitor/audio', { signal: controller.signal }).then(async response => {
-            if (!response.ok || !response.body) return unavailable();
+        const query = new URLSearchParams({ session_id: getCurrentCfg().session_id ?? 'null' });
+        armTimeout(20000);
+        fetch('/api/monitor/audio?' + query, { signal: controller.signal, cache: 'no-store', redirect: 'error' }).then(async response => {
+            if (controller !== abortCtrl) return;
+            if (!response.ok || !response.body || response.headers.get('content-type')?.split(';')[0] !== 'audio/raw') return unavailable();
             const reader = response.body.getReader();
-            while (controller === abortCtrl) {
-                const { done, value } = await reader.read();
-                if (controller !== abortCtrl) return;
-                if (done) return unavailable();
-                decodeAndPlayPCM(value);
-            }
+            try {
+                armTimeout(12000);
+                while (controller === abortCtrl) {
+                    const { done, value } = await reader.read();
+                    if (controller !== abortCtrl) return;
+                    if (done) return unavailable();
+                    if (!value?.length) continue;
+                    armTimeout(12000);
+                    decodeAndPlayPCM(value);
+                }
+            } finally { reader.releaseLock(); }
         }).catch(unavailable);
     }
     function stopAudio() {
         audioActive = false;
+        clearTimeout(audioTimer); audioTimer = null;
         abortCtrl?.abort(); abortCtrl = null;
         audioCtx?.close().catch(() => {}); audioCtx = null;
-        audioBuf = new Uint8Array(0);
+        audioUsed = 0; audioGain = null; nextAudioTime = 0;
         document.getElementById('setting-audio').checked = false;
     }
     function toggleAudio() {
@@ -1881,30 +1705,67 @@ window.WinMNGSettings?.registerTranslations({
     let remoteInputEnabled = false, desktopInputGeneration = 0;
     let desktopHttpCleanup = Promise.resolve();
     const desktopHttpButtons = new Map();
-    function releaseDesktopHttpButtons() {
-        if (!desktopHttpButtons.size) return desktopHttpCleanup;
-        const releases = [...desktopHttpButtons.entries()];
-        // HTTP has no disconnect cleanup. Finish any press already in flight,
-        // then release it before persisting allow_input:false. Never replay
-        // ordinary queued input during this cleanup.
+    const desktopHttpReleases = new Map();
+    function resetDesktopGestures() {
+        cancelNativeMove();
+        cancelRemoteTouchGesture();
+        releaseNativePointer();
+        stopRemoteKeyRepeat();
+        resetRemoteModifiers();
+        desktopInput.reset();
+        wheelRemainder = 0;
+    }
+    function endDesktopInput() {
+        // Invalidate waiters *before* closing the socket: an isolated input
+        // socket loss can use HTTP, but an obsolete desktop must never do so.
+        desktopFrameReady = false;
+        if (audioActive) stopAudio();
+        desktopInputGeneration++;
+        pointerQueue.length = 0;
+        pointerButtons.clear();
+        resetDesktopGestures();
+        releaseDesktopHttpButtons().catch(reportDesktopReleaseError);
+    }
+    function reportDesktopReleaseError(error) {
+        document.getElementById('tool-status').textContent = error.message;
+    }
+    async function releaseDesktopHttpPress(key, press, attempts) {
+        // Omit coordinates to keep the pointer at the end of the drag.
+        const { monitor, session_id, source, type, button, drag_id } = press;
+        const body = JSON.stringify({ action: 'mouseup', monitor, session_id, source, type, button, drag_id });
+        for (let attempt = 0; attempt < attempts && desktopHttpButtons.get(key) === press; attempt++) {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 6000);
+            try {
+                const response = await fetch('/api/monitor/action', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body, signal: controller.signal
+                });
+                if (desktopHttpButtons.get(key) !== press) break;
+                if (response.ok) desktopHttpButtons.delete(key);
+                else if (response.status === 403) remoteInputDisabled();
+            } catch (_) {} finally { clearTimeout(timer); }
+        }
+        return desktopHttpButtons.get(key) !== press;
+    }
+    function releaseDesktopHttpButtons(onlyKey) {
+        // Reconnects can happen every two seconds while one HTTP release waits
+        // up to six seconds per attempt. Join the same batch instead of queuing
+        // another set of retries for every disconnect. Map iteration includes
+        // any other held buttons added while the first release is in flight.
+        const pending = desktopHttpReleases.size > 0;
+        for (const [key, press] of desktopHttpButtons) {
+            if (onlyKey === undefined || key === onlyKey) desktopHttpReleases.set(key, press);
+        }
+        if (pending || !desktopHttpReleases.size) return desktopHttpCleanup;
         const release = async () => {
-            for (const [key, press] of releases) {
-                // A normal release may already be in flight. Only forget a
-                // press after a confirmed release; retry transient failures.
-                for (let attempt = 0; attempt < 3 && desktopHttpButtons.get(key) === press; attempt++) {
-                    const controller = new AbortController();
-                    const timer = setTimeout(() => controller.abort(), 6000);
-                    try {
-                        const response = await fetch('/api/monitor/action', {
-                            method: 'POST', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ ...press, action: 'mouseup' }), signal: controller.signal
-                        });
-                        if (response.ok) desktopHttpButtons.delete(key);
-                    } catch (_) {} finally { clearTimeout(timer); }
+            let failed = false;
+            try {
+                for (const [key, press] of desktopHttpReleases) {
+                    if (!await releaseDesktopHttpPress(key, press, 3)) failed = true;
                 }
-                if (desktopHttpButtons.get(key) === press)
-                    throw new Error(remoteText('Could not release remote mouse. Try switching View only again.'));
-            }
+            } finally { desktopHttpReleases.clear(); }
+            if (failed) throw new Error(remoteText('Could not release remote mouse. Try switching View only again.'));
         };
         desktopHttpPending++;
         desktopHttpRequest = desktopHttpRequest.then(release, release).finally(() => { desktopHttpPending--; });
@@ -1943,7 +1804,7 @@ window.WinMNGSettings?.registerTranslations({
             clearDesktopInputSocket(socket);
             if (socket) { try { socket.close(); } catch (_) {} }
         }
-        if (changed) startClipS2C(true);
+        if (changed) { startClipS2C(true); globalThis.remoteTools?.permissions(); }
         return !enabled && changed ? releaseDesktopHttpButtons() : Promise.resolve();
     }
     let desktopInputSocket = null, desktopSocketTarget = null, nextDesktopInputId = 0;
@@ -1981,8 +1842,9 @@ window.WinMNGSettings?.registerTranslations({
         clearTimeout(pending.timer);
         desktopInputAcks.delete(message.id);
         pending.resolve?.();
+        if (message.status === 403) remoteInputDisabled();
         if (message.ok === false && message.error && typeof document !== 'undefined')
-            document.getElementById('rdp-settings-status').textContent = message.error;
+            document.getElementById('tool-status').textContent = message.error;
         while (desktopInputWaiters.length && desktopInputAcks.size < desktopInputWindow) {
             const waiter = desktopInputWaiters.shift();
             waiter.resolve(sendDesktopAction(waiter.payload, waiter.waitForAck, waiter.onSend, waiter.generation));
@@ -1992,7 +1854,10 @@ window.WinMNGSettings?.registerTranslations({
         if (!remoteInputEnabled || generation !== desktopInputGeneration) { onSend(); return Promise.resolve(); }
         const payload = typeof source === 'function' ? source() : source;
         const socket = desktopInputSocket;
-        if (socket?.readyState === 1 && desktopSocketTarget === desktopActionTarget(payload) && desktopHttpPending === 0) {
+        // Finish an HTTP drag on HTTP even if the control socket has recovered.
+        // Its worker has no knowledge of the outstanding HTTP button press.
+        if (socket?.readyState === 1 && desktopSocketTarget === desktopActionTarget(payload)
+            && desktopHttpPending === 0 && !desktopHttpButtons.size) {
             // The server executes socket input in wire order. Keep a small
             // bounded window in flight so each key need not pay a round trip.
             // Wait for space instead of dropping keys or a drag's release.
@@ -2014,23 +1879,41 @@ window.WinMNGSettings?.registerTranslations({
             catch (_) { clearDesktopInputSocket(socket); }
             return acknowledged;
         }
-        const send = () => {
+        const send = async () => {
             if (!remoteInputEnabled || generation !== desktopInputGeneration) { onSend(); return; }
             const payload = typeof source === 'function' ? source() : source;
             onSend();
             const buttonKey = JSON.stringify([payload.monitor, payload.session_id ?? null, payload.source || null, payload.button || 'left']);
-            if (payload.action === 'mousedown' && !desktopHttpButtons.has(buttonKey)) desktopHttpButtons.set(buttonKey, payload);
+            const press = desktopHttpButtons.get(buttonKey);
+            // Correlate a release with just this drag, including when another
+            // tab shares the login. This is an event ID, never a permission.
+            if (payload.action === 'mousedown') {
+                // If all responses were lost, a delayed release may still be
+                // on the wire. Confirm the old drag is over before re-pressing.
+                if (press && !await releaseDesktopHttpPress(buttonKey, press, 1)) return;
+                if (!remoteInputEnabled || generation !== desktopInputGeneration) return;
+                payload.drag_id = Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
+                desktopHttpButtons.set(buttonKey, payload);
+            } else if (payload.action === 'mouseup' && press) payload.drag_id = press.drag_id;
             const controller = typeof AbortController === 'function' ? new AbortController() : null;
             const timer = controller ? setTimeout(() => controller.abort(), 6000) : null;
             return fetch('/api/monitor/action', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
                 ...(controller ? { signal: controller.signal } : {})
             }).then(response => {
+                if (response.status === 403 && generation === desktopInputGeneration) remoteInputDisabled();
                 if (response.ok && payload.action === 'mouseup') desktopHttpButtons.delete(buttonKey);
                 if (!response.ok && payload.action === 'mousedown' && desktopHttpButtons.get(buttonKey) === payload)
                     desktopHttpButtons.delete(buttonKey);
             }).catch(() => {}).finally(() => {
                 if (timer !== null) clearTimeout(timer);
+                // A lost mouseup otherwise keeps the button held as long as
+                // motion continues, and pins all later input to HTTP. Queue an
+                // in-place release before the next move, never another click.
+                if (payload.action === 'mouseup' && press && desktopHttpButtons.get(buttonKey) === press
+                    && generation === desktopInputGeneration) {
+                    releaseDesktopHttpButtons(buttonKey).catch(reportDesktopReleaseError);
+                }
             });
         };
         // Both producers share HTTP ordering, including unsent events resumed
@@ -2061,7 +1944,8 @@ window.WinMNGSettings?.registerTranslations({
         } finally { pointerRequest = false; }
     }
     function sendAction(action, coords, pointerType = 'mouse') {
-        if (!remoteInputEnabled) return Promise.resolve();
+        if (!remoteInputEnabled || !desktopFrameReady || (globalThis.remoteTools?.suspended && action !== 'mouseup')) return Promise.resolve();
+        if (action === 'scroll' && globalThis.remoteTools?.reverseScroll) coords = { ...coords, delta: -coords.delta };
         let config = getCurrentCfg();
         const button = coords?.button || 'left';
         // A release must reach the desktop that received the press, even if
@@ -2078,7 +1962,7 @@ window.WinMNGSettings?.registerTranslations({
             // of Backspaces. Bound memory while preserving those replacements
             // and ordinary large paste batches during a slow connection.
             if (keyboardPending >= 8192 || keyboardPendingBytes + bytes > 4194304) {
-                if (typeof document !== 'undefined') document.getElementById('rdp-settings-status').textContent = remoteText('Connection is slow. Wait before typing again.');
+                if (typeof document !== 'undefined') document.getElementById('tool-status').textContent = remoteText('Connection is slow. Wait before typing again.');
                 return Promise.resolve();
             }
             keyboardPending++; keyboardPendingBytes += bytes;
@@ -2160,7 +2044,7 @@ window.WinMNGSettings?.registerTranslations({
     }
 
     img.addEventListener('pointerdown', e => {
-        if (!remoteInputEnabled || !e.isPrimary || e.pointerType === 'touch' || ![0, 1, 2].includes(e.button)) return;
+        if (!remoteInputEnabled || !desktopFrameReady || !e.isPrimary || e.pointerType === 'touch' || ![0, 1, 2].includes(e.button)) return;
         if (nativePointerId !== null && nativePointerId !== e.pointerId) return;
         flushNativeMove();
         e.preventDefault(); img.setPointerCapture(e.pointerId);
@@ -2192,15 +2076,19 @@ window.WinMNGSettings?.registerTranslations({
         }
     });
 
+    function releaseNativePointer() {
+        flushNativeMove();
+        for (const [button, pointerType] of nativeButtons) sendAction('mouseup', getCoords(lastX, lastY, button), pointerType);
+        nativeButtons.clear();
+        const pointerId = nativePointerId;
+        nativePointerId = null;
+        if (pointerId !== null && img.hasPointerCapture?.(pointerId)) img.releasePointerCapture(pointerId);
+    }
+    for (const name of ['pointercancel', 'lostpointercapture']) img.addEventListener(name, event => {
+        if (event.pointerId === nativePointerId) releaseNativePointer();
+    });
+
     function createDesktopTouchController(options) {
-        function releaseNativePointer() {
-            flushNativeMove();
-            for (const [button, pointerType] of nativeButtons) sendAction('mouseup', getCoords(lastX, lastY, button), pointerType);
-            nativeButtons.clear();
-            const pointerId = nativePointerId;
-            nativePointerId = null;
-            if (pointerId !== null && img.hasPointerCapture?.(pointerId)) img.releasePointerCapture(pointerId);
-        }
         const now = options.now || Date.now;
         const schedule = options.setTimeout || globalThis.setTimeout;
         const unschedule = options.clearTimeout || globalThis.clearTimeout;
@@ -2209,7 +2097,7 @@ window.WinMNGSettings?.registerTranslations({
         const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
         const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
         const clamp = value => Math.max(0, Math.min(1, value));
-        const tapSlop = 8, scrollStep = 12, tapWindow = 200, dragHold = 80;
+        const tapSlop = 8, scrollStep = 12;
         let cursor = { x: 0.5, y: 0.5 }, gesture = null, blocked = false, pendingTap = null, dragging = false;
         let pendingMove = false, moveTimer = null, tapTimer = null, dragTimer = null, pinchTimer = null, pinchSample = null;
         let lastMoveAt = -Infinity, scrollRemainder = 0;
@@ -2250,10 +2138,12 @@ window.WinMNGSettings?.registerTranslations({
         function queueTap(location) {
             // A tap may still be the start of a drag. Do not send an
             // irreversible click until its second-contact window has closed.
-            const tap = pendingTap = { time: now(), point: location, coordinates: coordinates() };
+            const relaxed = options.relaxedTap?.();
+            const tap = pendingTap = { time: now(), point: location, coordinates: coordinates(),
+                window: relaxed ? 420 : 200, hold: relaxed ? 120 : 80 };
             if (schedule) tapTimer = schedule(() => {
                 if (pendingTap === tap) commitPendingTap();
-            }, tapWindow);
+            }, tap.window);
             else commitPendingTap();
         }
         function activateDrag() {
@@ -2307,15 +2197,15 @@ window.WinMNGSettings?.registerTranslations({
             const points = pointsFor(touches);
             if (gesture?.mode === 'multi' && gesture.finishing) { cancel(touches); return; }
             if (points.length === 1 && !gesture) {
-                const dragCandidate = !!pendingTap && now() - pendingTap.time < tapWindow && distance(points[0], pendingTap.point) <= 40;
+                const dragCandidate = !!pendingTap && now() - pendingTap.time < pendingTap.window && distance(points[0], pendingTap.point) <= 40;
                 const firstTap = dragCandidate ? takePendingTap() : null;
                 if (!dragCandidate) commitPendingTap();
                 gesture = { mode: 'single', start: points[0], last: points[0], applied: points[0], moved: false,
-                    startedAt: now(), dragCandidate, dragOrigin: firstTap?.coordinates ?? coordinates() };
+                    startedAt: now(), dragCandidate, dragHold: firstTap?.hold, dragOrigin: firstTap?.coordinates ?? coordinates() };
                 // Briefly allow the second finger of a two-finger gesture to
                 // arrive. A held second tap presses even without movement;
                 // sliding it activates immediately instead of waiting here.
-                if (dragCandidate && schedule) dragTimer = schedule(activateDrag, dragHold);
+                if (dragCandidate && schedule) dragTimer = schedule(activateDrag, gesture.dragHold);
                 paint(true);
             } else if (points.length === 2 && gesture?.mode !== 'multi') {
                 takePendingTap();
@@ -2356,9 +2246,10 @@ window.WinMNGSettings?.registerTranslations({
                 const dx = current.x - gesture.applied.x, dy = current.y - gesture.applied.y;
                 gesture.applied = current;
                 const bounds = options.getBounds();
+                const speed = options.speed?.() || 1;
                 const next = {
-                    x: clamp(cursor.x + dx / Math.max(1, bounds.width)),
-                    y: clamp(cursor.y + dy / Math.max(1, bounds.height))
+                    x: clamp(cursor.x + dx * speed / Math.max(1, bounds.width)),
+                    y: clamp(cursor.y + dy * speed / Math.max(1, bounds.height))
                 };
                 if (Number.isFinite(next.x) && Number.isFinite(next.y) && (next.x !== cursor.x || next.y !== cursor.y)) {
                     cursor = next;
@@ -2438,7 +2329,7 @@ window.WinMNGSettings?.registerTranslations({
             }
             // A busy event loop can deliver lift before the hold timer. Use
             // elapsed time too, so a held second tap never becomes two clicks.
-            if (gesture?.mode === 'single' && gesture.dragCandidate && now() - gesture.startedAt >= dragHold) activateDrag();
+            if (gesture?.mode === 'single' && gesture.dragCandidate && now() - gesture.startedAt >= gesture.dragHold) activateDrag();
             clearDragTimer();
             flushScroll(true);
             flushMove(true);
@@ -2470,6 +2361,8 @@ window.WinMNGSettings?.registerTranslations({
     const desktopTouch = createDesktopTouchController({
         send: (action, fields) => sendAction(action, fields, 'mouse'),
         getBounds: () => img.getBoundingClientRect(),
+        speed: () => globalThis.remoteTools?.speed || 1,
+        relaxedTap: () => globalThis.remoteTools?.relaxedTap ?? (navigator.maxTouchPoints > 0),
         getZoom: () => zoomLevel,
         zoom: (value, point) => {
             const rect = remoteViewport.getBoundingClientRect();
@@ -2481,6 +2374,7 @@ window.WinMNGSettings?.registerTranslations({
             remoteCursor.style.visibility = 'visible';
         },
         follow: point => {
+            if (globalThis.remoteTools?.follow === false) return;
             const rect = monitorBox.getBoundingClientRect(), viewport = remoteViewport.getBoundingClientRect();
             const x = rect.left + rect.width * point.x, y = rect.top + rect.height * point.y;
             const bottom = viewport.top + remoteUsableHeight();
@@ -2503,7 +2397,7 @@ window.WinMNGSettings?.registerTranslations({
     remoteCursorLayer.style.cssText = 'position:absolute;inset:0;overflow:hidden;z-index:20;pointer-events:none;';
     remoteCursorLayer.appendChild(remoteCursor);
     monitorBox.appendChild(remoteCursorLayer);
-    const isRemoteSurface = event => !event.target.closest('button, input, textarea, select, #rdp-settings-modal, #tutorial-modal');
+    const isRemoteSurface = event => !event.target.closest('button, input, textarea, select, #remote-tools-modal');
     const remoteTouchIds = new Set();
     function cancelRemoteTouchGesture() {
         // Keep ownership until lift, but never carry a hold timer or a pending
@@ -2813,7 +2707,7 @@ window.WinMNGSettings?.registerTranslations({
     });
     applyKeybarVisibility();
     document.addEventListener('keydown', event => {
-        if (activeRemoteDialog()) return;
+        if (leavingRemote || toolsOpen() || globalThis.remoteTools?.suspended) return;
         if (document.activeElement === hiddenInput) { desktopInput.keydown(event); return; }
         const target = document.activeElement;
         if (target && (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName) || target.isContentEditable)) return;
@@ -2852,7 +2746,7 @@ window.WinMNGSettings?.registerTranslations({
     async function populateMonitorList(refresh = false) {
         const revision = ++monitorListRevision;
         const select = document.getElementById('setting-monitor');
-        const status = document.getElementById('rdp-settings-status');
+        const status = document.getElementById('tool-status');
         try {
             const data = await remoteJson('/api/monitor/list' + (refresh ? '?refresh=1' : ''));
             if (revision !== monitorListRevision || leavingRemote) return;
@@ -2891,6 +2785,7 @@ window.WinMNGSettings?.registerTranslations({
             updateDisplayLabel();
             if (select.options.length > 0 && select.selectedIndex < 0)
                 select.selectedIndex = 0;
+            globalThis.remoteTools?.displaysChanged();
             return select.options.length > 0;
         } catch (error) {
             if (revision !== monitorListRevision || leavingRemote) return;
@@ -2909,20 +2804,6 @@ window.WinMNGSettings?.registerTranslations({
             const changed = previous !== document.getElementById('setting-monitor').value;
             if (button || changed || !rdpRunning) await startWebSocketRDP(getCurrentCfg());
         } finally { if (button) button.disabled = false; }
-    }
-
-    function toggleSettingsModalRDP() {
-        const modal = document.getElementById('rdp-settings-modal');
-        showRemoteDialog(modal.id, modal.style.display !== 'flex');
-        if (modal.style.display === 'flex' && !initialDiscovery) {
-            loadRemoteControls().catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; });
-            refreshDisplays();
-        }
-    }
-    function toggleTutorialModal() {
-        const modal = document.getElementById('tutorial-modal');
-        document.getElementById('monitor-wrapper').appendChild(modal);
-        showRemoteDialog(modal.id, modal.style.display !== 'flex');
     }
 
     function createRemoteKeyboardController(input, button, viewport = window.visualViewport) {
@@ -3018,7 +2899,7 @@ window.WinMNGSettings?.registerTranslations({
         const selectedTarget = () => {
             const config = options.config();
             return { monitor: config.monitor, session_id: config.session_id ?? null,
-                ...(config.source ? { source: config.source } : {}) };
+                source: config.source || null };
         };
         const ready = () => !stopped && options.ready();
         function cancelTimer() { if (timer !== null) clearTimeout(timer); timer = null; }
@@ -3034,6 +2915,7 @@ window.WinMNGSettings?.registerTranslations({
         }
         async function run() {
             if (active || !ready() || unavailable) return;
+            if (pendingWrite && !options.send(pendingWrite.live)) pendingWrite = null;
             const write = pendingWrite;
             if (!write && (!options.receive() || browserBlocked || !options.canWrite())) return;
             pendingWrite = null;
@@ -3043,27 +2925,35 @@ window.WinMNGSettings?.registerTranslations({
             active = controller;
             const timeout = setTimeout(() => controller.abort(), 5000);
             try {
-                const query = new URLSearchParams();
-                for (const [key, value] of Object.entries(target)) if (value !== null) query.set(key, String(value));
+                const query = new URLSearchParams({ ...target, source: target.source || '' });
                 const response = await options.fetch('/api/clipboard' + (write ? '' : '?' + query), {
-                    credentials: 'same-origin', signal: controller.signal,
+                    credentials: 'same-origin', signal: controller.signal, cache: 'no-store',
                     ...(write ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...target, text: write.text }) } : {})
                 });
-                if (generation !== currentGeneration || stopped) return;
+                if (generation !== currentGeneration || !ready() || controller.signal.aborted) return;
                 if (response.redirected || [401, 403, 404, 501].includes(response.status)) {
                     unsupported(); return;
                 }
                 const value = await response.json();
-                if (generation !== currentGeneration || stopped) return;
+                if (generation !== currentGeneration || !ready() || controller.signal.aborted) return;
                 if (value.available === false) {
                     unsupported(value.error); return;
                 }
                 if (!response.ok) throw new Error(value.error || response.statusText);
                 delay = 1500;
-                if (!write && typeof value.text === 'string' && value.text !== lastServerClip) {
+                if (write) lastServerClip = write.text;
+                if (!write && options.receive() && !pendingWrite && typeof value.text === 'string' && value.text !== lastServerClip) {
                     try {
-                        await options.writeText(value.text);
-                        if (generation === currentGeneration) lastServerClip = value.text;
+                        // Clipboard permissions may wait on a browser prompt, which
+                        // cannot be cancelled via fetch's AbortSignal. Release our
+                        // queue on timeout and ignore completions for older targets.
+                        await Promise.race([options.writeText(value.text), new Promise((_, reject) => {
+                            controller.signal.addEventListener('abort', reject, { once: true });
+                        })]);
+                        if (generation === currentGeneration && ready() && !controller.signal.aborted) {
+                            lastServerClip = value.text;
+                            options.received?.(value.text);
+                        }
                     } catch (_) {
                         if (generation === currentGeneration) {
                             browserBlocked = true;
@@ -3072,31 +2962,43 @@ window.WinMNGSettings?.registerTranslations({
                     }
                 }
             } catch (_) {
-                if (generation === currentGeneration && !stopped) delay = Math.min(30000, delay * 2);
+                if (generation === currentGeneration && !stopped) {
+                    delay = Math.min(30000, delay * 2);
+                    if (write) options.status('Could not sync the clipboard.');
+                }
             } finally {
                 clearTimeout(timeout);
-                active = null;
-                if (pendingWrite && ready() && !unavailable) run();
-                else schedule();
+                if (active === controller) {
+                    active = null;
+                    if (pendingWrite && ready() && !unavailable) run();
+                    else schedule();
+                }
             }
         }
         function refresh(retry = false) {
             const key = JSON.stringify(selectedTarget());
+            // Refocusing the same display must not overwrite a local copy with
+            // unchanged server text. A new target has its own baseline.
+            if (key !== targetKey || !options.receive()) lastServerClip = null;
             if (retry || key !== targetKey) {
                 generation++; targetKey = key;
-                unavailable = browserBlocked = false; lastServerClip = null; delay = 1500;
+                unavailable = browserBlocked = false; delay = 1500;
                 pendingWrite = null;
                 options.status('');
-                if (active) active.abort();
+                if (active) { active.abort(); active = null; }
             }
-            if (!ready() && active) { generation++; active.abort(); pendingWrite = null; }
+            if (!ready()) {
+                pendingWrite = null;
+                if (active) { generation++; active.abort(); active = null; }
+            }
             schedule();
         }
-        function write(text) {
-            if (!ready() || !options.send() || unavailable || typeof text !== 'string' || new Blob([text]).size > 4194304) return;
+        function write(text, live = false) {
+            if (!ready() || !options.send(live) || unavailable || typeof text !== 'string') return;
+            if (text.length > 4194304 || new Blob([text]).size > 4194304) { options.status('Clipboard exceeds 4 MiB.'); return; }
             // Keep only the most recent local clipboard while one request is
             // pending. Clipboard changes must never build an unbounded queue.
-            pendingWrite = { text, target: selectedTarget() };
+            pendingWrite = { text, live, target: selectedTarget() };
             run();
         }
         function stop() {
@@ -3108,31 +3010,37 @@ window.WinMNGSettings?.registerTranslations({
 
     const clipboardSync = createDesktopClipboardSync({
         config: getCurrentCfg,
-        ready: () => !leavingRemote && document.visibilityState !== 'hidden' && document.hasFocus()
+        ready: () => desktopFrameReady && !leavingRemote && !globalThis.remoteTools?.suspended && document.visibilityState !== 'hidden' && document.hasFocus()
             && document.getElementById('setting-monitor').options.length > 0,
         receive: () => clipS2C,
-        send: () => clipC2S && remoteInputEnabled,
+        send: live => remoteInputEnabled && (live ? globalThis.remoteTools?.live : clipC2S),
         canWrite: () => typeof navigator.clipboard?.writeText === 'function',
         fetch: (...args) => fetch(...args),
         writeText: text => navigator.clipboard.writeText(text),
-        status: message => { document.getElementById('rdp-clipboard-status').textContent = message ? remoteText(message) : ''; }
+        received: text => globalThis.remoteTools?.clipboardReceived(text),
+        status: message => { document.getElementById('tool-clip-status').textContent = message ? remoteText(message) : ''; }
     });
 
     function onClipSettingChange() {
-        clipC2S = document.getElementById('setting-clip-c2s').checked;
-        clipS2C = document.getElementById('setting-clip-s2c').checked;
-        saveRDPConfig();
+        clipC2S = document.getElementById('tool-paste').checked;
+        clipS2C = document.getElementById('tool-receive').checked;
+        // Clipboard choices must not pin inherited stream defaults.
+        try {
+            const cfg = JSON.parse(localStorage.getItem(RDP_STORAGE_KEY) || '{}');
+            if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
+                localStorage.setItem(RDP_STORAGE_KEY, JSON.stringify({ ...cfg, clipC2S, clipS2C }));
+            }
+        } catch (_) {}
         startClipS2C(true);
     }
 
     function startClipS2C(retry = false) { clipboardSync.refresh(retry); }
     document.addEventListener('visibilitychange', () => startClipS2C());
-    document.addEventListener('visibilitychange', () => desktopFpsMeter?.sync());
     window.addEventListener('focus', () => startClipS2C(true));
     window.addEventListener('blur', () => startClipS2C());
 
     document.addEventListener('paste', (e) => {
-        if (activeRemoteDialog()) return;
+        if (toolsOpen()) return;
         if (!clipC2S) return;
         const text = e.clipboardData?.getData('text/plain') || '';
         if (!text) return;
@@ -3140,40 +3048,54 @@ window.WinMNGSettings?.registerTranslations({
     });
 
     document.addEventListener('copy', () => {
-        if (activeRemoteDialog()) return;
+        if (toolsOpen()) return;
         if (!clipC2S) return;
+        const token = rdpSwitchToken, generation = desktopInputGeneration;
         setTimeout(async () => {
             try {
+                if (token !== rdpSwitchToken || generation !== desktopInputGeneration || !clipC2S || !document.hasFocus()) return;
                 const text = await navigator.clipboard.readText();
-                if (text) clipboardSync.write(text);
+                if (text && token === rdpSwitchToken && generation === desktopInputGeneration) clipboardSync.write(text);
             } catch (e) { }
         }, 50);
     });
 
+    window.remoteTools = window.createRemoteTools();
     loadRDPConfig();
+    syncStreamControls();
     applyRemoteControls(remoteControls);
     Promise.all([
-        loadRemoteControls(true).catch(error => { document.getElementById('rdp-settings-status').textContent = error.message; }),
+        loadRemoteControls(true).catch(error => { document.getElementById('tool-status').textContent = error.message; }),
         populateMonitorList()
     ]).then(() => {
         if (leavingRemote) return;
         initialDiscovery = false;
-        document.querySelector('.rdp-display-row button').disabled = false;
-        syncStreamControls();
+        document.getElementById('tool-rescan').disabled = false;
         return startWebSocketRDP(getCurrentCfg());
     }).catch(error => console.error(error));
-    window.addEventListener('pagehide', () => {
+    function leaveRemote() {
+        if (leavingRemote) return;
         leavingRemote = true;
-        rdpRunning = false;
-        rdpSwitchToken++;
-        if (stopDesktopRenderer) stopDesktopRenderer();
-        if (stopDesktopControl) { stopDesktopControl(); stopDesktopControl = null; }
-        cancelNativeMove();
-        clearDesktopInputSocket(wsConn);
-        if (wsConn) wsConn.close();
+        closeDesktopStream();
         clipboardSync.stop();
         stopAudio();
-    });
+        globalThis.remoteTools?.shutdown();
+    }
+    function endRemoteSession() {
+        if (leavingRemote) return;
+        // Revocation releases the manager's drags. Never retry those releases
+        // under a new login. Keep the local recording available until navigation.
+        desktopHttpButtons.clear();
+        leaveRemote();
+        remoteInputDisabled();
+        remoteKeyboard.close();
+        showRemoteTools(false);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        document.getElementById('monitor-wrapper').dataset.expired = 'true';
+        document.getElementById('remote-session-ended').hidden = false;
+        document.getElementById('remote-login').focus({ preventScroll: true });
+    }
+    window.addEventListener('pagehide', leaveRemote);
     window.addEventListener('pageshow', event => {
         // A restored document still has the closed sockets and stopped clipboard.
         if (event.persisted && leavingRemote) window.location.reload();

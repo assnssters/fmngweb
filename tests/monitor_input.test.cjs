@@ -19,7 +19,7 @@ class Image {
 }
 const sandbox = vm.createContext({
     ArrayBuffer, DataView, Uint8Array, Blob, Image,
-    window: {},
+    window: {}, desktopFrameReady: true,
     URL: { createObjectURL() { return 'blob:' + images.length; }, revokeObjectURL(url) { revoked.push(url); } },
     document: { getElementById() { return { style: {} }; } },
     setTimeout(fn) { timers.push(fn); return fn; },

@@ -1197,6 +1197,8 @@ async function main() {
             return JSON.parse(text);
         }
         const codecCapabilities = await request('/api/rdp/capabilities');
+        assert.equal(codecCapabilities.max_in_flight_bytes, 48 * 1024 * 1024);
+        assert.equal(codecCapabilities.refresh, true);
         if (!h264Only) verifyJpegCapabilities(codecCapabilities);
         const paint = async (color, operation = 'PAINT') => {
             const mark = events.length;
@@ -1252,11 +1254,12 @@ async function main() {
         const touchSandbox = vm.createContext({});
         vm.runInContext(viewerHtml.slice(touchFrom, touchTo), touchSandbox);
         const finger = (identifier, clientX, clientY) => ({ identifier, clientX, clientY });
-        const touchPad = () => {
+        const touchPad = (relaxed = true) => {
             const packets = [], zooms = [];
             const timers = new Map();
             let clock = 1000, nextTimer = 0, sent = 0;
             const controller = touchSandbox.createDesktopTouchController({
+                relaxedTap: () => relaxed,
                 now: () => clock, getBounds: () => ({ width: 400, height: 200 }), getZoom: () => 2,
                 zoom: value => zooms.push(value), send: (action, fields) => packets.push({ action, ...fields, monitor: 1 }),
                 setTimeout(fn, delay) { timers.set(++nextTimer, { fn, due: clock + delay }); return nextTimer; },
@@ -1316,7 +1319,7 @@ async function main() {
             assert.ok(received.every(event => event.button === button && Math.abs(event.x - 224) <= 2 && Math.abs(event.y - 192) <= 2), 'wheel reaches the retained cursor, in the intended direction');
         }
         for (const kind of ['single', 'double']) {
-            const pad = touchPad();
+            const pad = touchPad(kind === 'double');
             mark = events.length;
             pad.controller.start([finger(1, 80, 80)]); pad.controller.end([]);
             assert.deepEqual(pad.packets, [], `${kind}: first lift sends nothing immediately`);
@@ -1434,6 +1437,19 @@ async function main() {
         const sorted = timings.toSorted((a, b) => a - b), p95 = sorted[Math.floor(sorted.length * .95)];
         assert.ok(p95 < 1000, `native input latency p95 ${p95.toFixed(1)} ms`);
         const unicode = 'Clipboard tiếng Việt, "quotes", emoji 🦀\nsecond line';
+        if (!viaRelay) {
+            // Real manager routes have a 2 MiB default extractor limit. Even
+            // an escaped body must carry a full 4 MiB UTF-8 clipboard.
+            const exact = '\t'.repeat(4 * 1024 * 1024 - 4) + '🦀';
+            await request('/api/rdp/clipboard', { text: exact, session_id: null });
+            const read = await fetch(base + '/api/clipboard?session_id=null', { headers: { cookie } });
+            assert.equal(read.headers.get('cache-control'), 'no-store');
+            assert.ok((await read.json()).text === exact, 'full UTF-8 clipboard survives escaped JSON');
+            for (const [text, status] of [[exact + '!', 413], ['a\0b', 400]]) {
+                const res = await fetch(base + '/api/clipboard', { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ text }) });
+                assert.equal(res.status, status); await res.body?.cancel();
+            }
+        }
         await request('/api/clipboard', { text: unicode });
         mark = events.length; fixture.stdin.write('READ\n');
         const read = await until(() => events.slice(mark).find(event => event.kind === 'read'), 'external client reads native clipboard');
@@ -1453,6 +1469,12 @@ async function main() {
         mark = events.length; fixture.stdin.write('OWN ' + Buffer.from(large).toString('hex') + '\n');
         await until(() => events.slice(mark).some(event => event.kind === 'owned'), 'external incremental clipboard owner');
         assert.equal((await request('/api/clipboard')).text, large, 'inbound INCR preserves UTF-8');
+        // Password verification in a debug build can exceed the ACK deadline
+        // on a loaded CI worker. Log both viewers in before holding any frames.
+        const secondLogin = await fetch(base + '/login', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'password=native-remote-test-password' });
+        assert.ok([302, 303].includes(secondLogin.status));
+        const secondCookie = secondLogin.headers.get('set-cookie').split(';')[0];
+        assert.notEqual(secondCookie, cookie, 'remote browsers use distinct authenticated sessions');
         desktop = await desktopSocket(base, cookie, { backend: 'x11', fps: 10, scale: 1, quality: 60, monitor: 1, frame_ack: true });
         const socketJson = () => desktop.messages.filter(message => message.opcode === 1).map(message => JSON.parse(message.payload.toString()));
         const capabilities = await until(() => socketJson().find(message => message.type === 'capabilities'), 'desktop protocol capabilities');
@@ -1519,10 +1541,6 @@ async function main() {
         // Terminal ownership must never become a desktop-wide controller lock.
         // A separately authenticated browser can view and control this same X11
         // display while the first browser's video and control stay connected.
-        const secondLogin = await fetch(base + '/login', { method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 'password=native-remote-test-password' });
-        assert.ok([302, 303].includes(secondLogin.status));
-        const secondCookie = secondLogin.headers.get('set-cookie').split(';')[0];
-        assert.notEqual(secondCookie, cookie, 'remote browsers use distinct authenticated sessions');
         secondDesktop = await desktopSocket(base, secondCookie, { backend: 'x11', fps: 10, scale: 1, quality: 60, monitor: 1, frame_ack: true });
         const secondJson = () => secondDesktop.messages.filter(message => message.opcode === 1).map(message => JSON.parse(message.payload.toString()));
         const secondCapabilities = await until(() => secondJson().find(message => message.type === 'capabilities'), 'second concurrent desktop capabilities');
@@ -1637,8 +1655,56 @@ async function main() {
             return false;
         }, 'same connection catches up to latest magenta desktop', 15000);
         assert.ok(!blockedVideo.messages.some(message => message.opcode === 8), 'video recovered without reconnecting');
+
+        // A second administrator can turn on View only while this viewer is
+        // dragging. No client-side mouseup or disconnect should be necessary.
+        const heldButton = button => ({ action: 'mousedown', button, x_percent: .4, y_percent: .3, monitor: 1 });
+        const videoJson = () => blockedVideo.messages.filter(m => m.opcode === 1).map(m => JSON.parse(m.payload));
+        const buttons = down => events.slice(mark).filter(e => e.kind === 'button' && e.down === down).map(e => e.button).sort();
+        // A lost HTTP response can cause the browser to repeat a release after
+        // a different tab (same login) has already started its next drag.
+        mark = events.length;
+        const releaseDrag = drag_id => action({ action: 'mouseup', button: 'middle', monitor: 1, drag_id });
+        await action({ ...heldButton('middle'), drag_id: 20 });
+        await releaseDrag(20);
+        await action({ ...heldButton('middle'), drag_id: 21 });
+        await until(() => buttons(true).length === 2 && buttons(false).length === 1, 'second HTTP drag');
+        await releaseDrag(20);
+        await action({ action: 'mousemove', x_percent: .8, y_percent: .6, monitor: 1 });
+        await until(() => events.slice(mark).some(e => e.kind === 'motion' && e.x > 500 && e.y > 280), 'motion after repeated release');
+        assert.deepEqual(buttons(false), [2], 'a late release cannot end the next drag');
+        await releaseDrag(21);
+        await until(() => buttons(false).length === 2, 'matching HTTP release');
+        assert.ok(events.slice(mark).filter(e => e.kind === 'button' && !e.down).at(-1).x > 500);
+        mark = events.length;
+        control.send({ type: 'input', id: 501, data: heldButton('left') });
+        blockedVideo.send({ type: 'input', id: 502, data: heldButton('right') });
+        await action(heldButton('middle'));
+        await until(() => buttons(true).length === 3, 'three simultaneous drag transports');
+        assert.deepEqual(buttons(true), [1, 2, 3]);
+        await action({ action: 'mousemove', x_percent: .8, y_percent: .6, monitor: 1 });
+        await until(() => events.slice(mark).some(e => e.kind === 'motion' && e.x > 500 && e.y > 280), 'pointer moved during drag');
+        const revoke = await fetch(base + '/api/rdp/settings', { method: 'PUT', headers: { cookie: secondCookie, 'content-type': 'application/json' }, body: JSON.stringify({ allow_input: false }) });
+        assert.equal(revoke.status, 200);
+        await until(() => buttons(false).length === 3, 'View only releases held HTTP and WebSocket buttons on another browser', 3000);
+        await until(() => [controlJson(), videoJson()].every(list => list.some(m => m.type === 'input_disabled')), 'input revocation delivered to both channels');
+        const beforeRefresh = jpegFrames(blockedVideo).length;
+        blockedVideo.send({ type: 'refresh' });
+        await until(() => jpegFrames(blockedVideo).length > beforeRefresh, 'local video continues in View only');
+        assert.deepEqual(buttons(false), [1, 2, 3]);
+        assert.ok(events.slice(mark).filter(e => e.kind === 'button' && !e.down).every(e => e.x > 500 && e.y > 280), 'revocation releases in place');
+        console.log('View only from another browser released all three held buttons (HTTP, input and video sockets) and left video running.');
         blockedVideo.socket.destroy(); blockedVideo = null;
         control.socket.destroy(); control = null;
+        await request('/api/rdp/settings', { allow_input: true }, 'PUT');
+        mark = events.length;
+        const otherPress = await fetch(base + '/api/monitor/action', { method: 'POST', headers: { cookie: secondCookie, 'content-type': 'application/json' }, body: JSON.stringify(heldButton('middle')) });
+        assert.equal(otherPress.status, 200);
+        await until(() => buttons(true).length === 1, 'HTTP drag before logout');
+        const logout = await fetch(base + '/logout', { headers: { cookie: secondCookie }, redirect: 'manual' });
+        assert.ok([302,303].includes(logout.status));
+        await until(() => buttons(false).length === 1, 'logout releases HTTP drag');
+        assert.deepEqual(buttons(false), [2]);
         for (const type of ['x11', 'wayland', 'other']) {
             const removed = await fetch(base + '/api/rdp/sessions', {
                 method: 'POST', headers: { cookie, 'content-type': 'application/json' },

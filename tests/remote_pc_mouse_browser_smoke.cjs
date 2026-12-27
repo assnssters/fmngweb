@@ -101,7 +101,7 @@ async function main() {
         })();` });
         await call('Page.navigate', { url: `http://127.0.0.1:${server.address().port}/monitor` });
         await until(() => evaluate('typeof desktopTouch!=="undefined" && rdpSwitchToken>0 && !rdpRunning'), 'remote source initialization');
-        await evaluate("canvas.width=1600;canvas.height=900;document.getElementById('loading-txt').style.display='none';setZoom(1);true");
+        await evaluate("canvas.width=1600;canvas.height=900;desktopFrameReady=true;document.getElementById('loading-txt').style.display='none';setZoom(1);true");
         await settle();
         let box = await rect();
         const point = (x, y) => ({ x: box.x + box.width * x, y: box.y + box.height * y });

@@ -1002,28 +1002,35 @@ impl Desktop {
                 }
             }
             action @ ("mousemove" | "mousedown" | "mouseup" | "click") => {
-                let monitors = self.monitors()?;
-                let monitor = value["monitor"]
-                    .as_u64()
-                    .unwrap_or(1)
-                    .clamp(1, MAX_MONITORS as u64) as usize;
-                let monitor = monitors
-                    .get(monitor - 1)
-                    .ok_or("Display index is unavailable")?;
-                let x = monitor.left
-                    + (super::coordinate(value, "x_percent")
-                        * monitor.width.saturating_sub(1) as f64)
-                        .round() as i32;
-                let y = monitor.top
-                    + (super::coordinate(value, "y_percent")
-                        * monitor.height.saturating_sub(1) as f64)
-                        .round() as i32;
-                self.fake(
-                    MOTION_NOTIFY_EVENT,
-                    0,
-                    x.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                    y.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
-                )?;
+                // A disconnect or revocation releases in place, even if the
+                // original monitor disappeared while the button was held.
+                if action != "mouseup"
+                    || value.get("x_percent").is_some()
+                    || value.get("y_percent").is_some()
+                {
+                    let monitors = self.monitors()?;
+                    let monitor = value["monitor"]
+                        .as_u64()
+                        .unwrap_or(1)
+                        .clamp(1, MAX_MONITORS as u64) as usize;
+                    let monitor = monitors
+                        .get(monitor - 1)
+                        .ok_or("Display index is unavailable")?;
+                    let x = monitor.left
+                        + (super::coordinate(value, "x_percent")
+                            * monitor.width.saturating_sub(1) as f64)
+                            .round() as i32;
+                    let y = monitor.top
+                        + (super::coordinate(value, "y_percent")
+                            * monitor.height.saturating_sub(1) as f64)
+                            .round() as i32;
+                    self.fake(
+                        MOTION_NOTIFY_EVENT,
+                        0,
+                        x.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                        y.clamp(i16::MIN as i32, i16::MAX as i32) as i16,
+                    )?;
+                }
                 let button = match value["button"].as_str().unwrap_or("left") {
                     "right" => 3,
                     "middle" => 2,

@@ -17,7 +17,7 @@ function queue() {
     let active = 0, peak = 0;
     let config = { monitor: 1, session_id: 7 };
     const sandbox = vm.createContext({
-        AbortController,
+        AbortController, desktopFrameReady: true,
         setTimeout(fn) { const id = ++nextTimer; timers.set(id, fn); return id; },
         clearTimeout(id) { timers.delete(id); },
         getCurrentCfg: () => ({ ...config }),
@@ -294,6 +294,49 @@ test('a full socket input window retains the drag release and latest movement', 
     for (let i = 0; i < q.socketSent.length; i++) await q.ack(i);
     assert.deepEqual(q.socketSent.slice(8).map(item => item.data.action), ['mousedown', 'mousemove', 'mouseup']);
     assert.equal(q.socketSent.at(-1).data.x_percent, 0.999);
+    q.disconnect();
+});
+
+test('a recovered input socket waits until an HTTP drag has been released', async () => {
+    const q = queue();
+    q.send('mousedown', point(.1)); await q.next();
+    q.connect();
+    q.send('mousemove', point(.5)); q.send('mouseup', point(.6)); await q.drain();
+    assert.deepEqual(q.sent.map(item => item.action), ['mousedown','mousemove','mouseup']);
+    await q.send('key', {key:'Tab'});
+    assert.deepEqual(q.socketSent.map(item => item.data.action), ['key']);
+});
+
+test('a lost HTTP release is retried in place before later movement and restores WebSocket input', async () => {
+    const q = queue();
+    q.send('mousedown', point(.1)); await q.next();
+    q.connect();
+    q.send('mouseup', point(.6)); await q.next(true);
+    assert.deepEqual(q.sent.map(item => item.action), ['mousedown', 'mouseup', 'mouseup']);
+    assert.equal(q.sent[2].button, 'left');
+    assert.equal(q.sent[2].x_percent, undefined);
+    assert.equal(q.sent[2].y_percent, undefined);
+    assert.ok(Number.isSafeInteger(q.sent[0].drag_id));
+    assert.ok(q.sent.every(p => p.drag_id === q.sent[0].drag_id));
+    await q.next();
+    q.send('mousemove', point(.7)); await tick();
+    assert.equal(q.peak(), 1);
+    assert.deepEqual(q.socketSent.map(packet => packet.data.action), ['mousemove']);
+    await q.ack(0); q.disconnect();
+});
+
+test('recovering one lost HTTP release does not lift another held button', async () => {
+    const q = queue();
+    q.send('mousedown', point(.2)); await q.next();
+    q.send('mousedown', { ...point(.2), button: 'right' }); await q.next();
+    q.connect();
+    q.send('mouseup', point(.3)); await q.next(true); await q.drain();
+    assert.deepEqual(q.sent.filter(p => p.action === 'mouseup').map(p => p.button), ['left', 'left']);
+    q.send('mousemove', point(.4)); q.send('mouseup', { ...point(.5), button: 'right' });
+    await q.drain();
+    assert.deepEqual(q.sent.slice(-2).map(p => p.action), ['mousemove', 'mouseup']);
+    assert.equal(q.sent.at(-1).button, 'right');
+    assert.equal(q.socketSent.length, 0);
     q.disconnect();
 });
 

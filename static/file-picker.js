@@ -76,7 +76,7 @@
             const session = { controllers: new Set() }; active = session;
             const opener = document.activeElement;
             let current = '', loaded = false, items = [], page = 0, selection = null;
-            let generation = 0, listing = null, busy = false, editKind = null, editTarget = null;
+            let generation = 0, listing = null, busy = false;
             const dialog = element('dialog', 'wm-file-picker');
             dialog.setAttribute('aria-labelledby', 'wm-picker-title');
             const content = element('div', 'wm-picker-content'); dialog.append(content);
@@ -91,19 +91,8 @@
             toolbar.append(pathInput, go, up, drives);
             toolbar.addEventListener('submit', event => { event.preventDefault(); if (!busy) navigate(pathInput.value); });
             content.append(toolbar);
-            const actions = element('div', 'wm-picker-actions');
-            const createFile = button('wm-picker-create-file', 'Create file', () => edit('file'));
-            const createDirectory = button('wm-picker-create-directory', 'Create folder', () => edit('directory'));
-            const rename = button('wm-picker-rename', 'Rename', () => edit('rename'));
-            const upload = button('wm-picker-upload', 'Upload', () => uploadInput.click());
-            const uploadInput = element('input', 'wm-picker-upload-input'); uploadInput.type = 'file'; uploadInput.multiple = true; uploadInput.hidden = true;
-            actions.append(createFile, createDirectory, rename, upload, uploadInput); content.append(actions);
-            const nameForm = element('form', 'wm-picker-name-form'); nameForm.hidden = true;
-            const nameLabel = element('label', null, 'Name'); nameLabel.htmlFor = 'wm-picker-name';
-            const nameInput = element('input', 'wm-picker-name'); nameInput.required = true; nameInput.autocomplete = 'off'; nameInput.maxLength = 255;
-            const nameSubmit = element('button', 'wm-picker-name-submit', 'Save'); nameSubmit.type = 'submit';
-            const nameCancel = button('wm-picker-name-cancel', 'Cancel', () => { nameForm.hidden = true; editKind = null; pathInput.focus({ preventScroll: true }); });
-            nameForm.append(nameLabel, nameInput, nameSubmit, nameCancel); content.append(nameForm);
+            // A read-only picker has no write controls or mutation handlers.
+            const editor = options.readOnly === true ? null : createEditor();
             const status = element('p', 'wm-picker-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite'); content.append(status);
             const list = element('div', 'wm-picker-list'); list.setAttribute('aria-label', text('Server path')); content.append(list);
             const pager = element('div', 'wm-picker-pagination');
@@ -147,10 +136,8 @@
                 select.disabled = busy || !loaded || !selection;
                 for (const node of [go, drives, pathInput]) node.disabled = busy;
                 up.disabled = busy || !current;
-                for (const node of [createFile, createDirectory, upload]) node.disabled = busy || !loaded || !current;
-                rename.disabled = busy || !loaded || !selection || !parent(selection.path);
+                editor?.update();
                 previous.disabled = busy || page <= 0; next.disabled = busy || (page + 1) * 100 >= items.length;
-                for (const node of [nameInput, nameSubmit, nameCancel]) node.disabled = busy;
                 for (const node of list.children) {
                     node.disabled = busy || (node.dataset.directory !== 'true' && mode === 'directory');
                     node.setAttribute('aria-pressed', String(!!selection && node.dataset.path === selection.path));
@@ -166,7 +153,7 @@
                     row.dataset.path = path; row.dataset.directory = String(!!item.is_dir);
                     row.addEventListener('click', () => {
                         if (busy) return;
-                        nameForm.hidden = true; editKind = null; editTarget = null;
+                        editor?.reset();
                         if (item.is_dir) navigate(path);
                         else if (mode !== 'directory') { selection = { path, name: item.name, isDirectory: false }; update(); }
                     });
@@ -197,7 +184,7 @@
             async function navigate(path, fromMutation = false) {
                 if (!live() || (busy && !fromMutation)) return;
                 const id = ++generation; listing?.abort(); listing = new AbortController();
-                selection = null; loaded = false; items = []; page = 0; nameForm.hidden = true; editKind = null;
+                selection = null; loaded = false; items = []; page = 0; editor?.reset();
                 status.textContent = text('Loading...'); delete status.dataset.error; render();
                 try {
                     const data = path ? await request('/api/files/list', { path }, 30000, listing) : await request('/api/files/drives', undefined, 30000, listing);
@@ -209,54 +196,83 @@
                     status.textContent = current ? '' : text('Choose a drive or enter a server path.'); render();
                 } catch (error) { if (live() && id === generation) { failure(error); update(); } }
             }
-            function edit(kind) {
-                if (busy || !loaded || !current) return;
-                editKind = kind; editTarget = selection; nameForm.hidden = false;
-                nameInput.value = kind === 'rename' ? selection.name : '';
-                nameInput.focus({ preventScroll: true }); nameInput.select();
-            }
-            async function mutation(work) {
+            async function withBusy(work) {
                 if (!live() || busy) return;
                 busy = true; status.textContent = text('Loading...'); delete status.dataset.error; update();
                 try { await work(); }
                 catch (error) { if (live()) failure(error); }
                 finally { if (live()) { busy = false; update(); } }
             }
-            nameForm.addEventListener('submit', event => {
-                event.preventDefault(); if (busy || !editKind || !nameInput.value) return;
-                const kind = editKind, value = nameInput.value, target = editTarget, directory = current;
-                mutation(async () => {
-                    const data = kind === 'rename'
-                        ? await request('/api/files/rename', { old_path: target.path, new_name: value })
-                        : await request('/api/files/create', { path: directory, name: value, kind });
-                    if (!live()) return;
-                    nameForm.hidden = true; editKind = null;
-                    const targetPath = data.new_path || data.path;
-                    await navigate(kind === 'directory' || (kind === 'rename' && target.isDirectory) ? targetPath : directory, true);
-                    if (live() && loaded && kind !== 'directory' && !(kind === 'rename' && target.isDirectory) && mode !== 'directory') {
-                        selection = { path: targetPath, name: name(targetPath), isDirectory: false }; update();
-                    }
-                });
-            });
-            uploadInput.addEventListener('change', () => {
-                const files = Array.from(uploadInput.files || []); uploadInput.value = '';
-                if (!files.length || busy || !loaded || !current) return;
-                if (files.length > 128) { status.textContent = text('Upload at most 128 files at a time.'); return; }
-                const directory = current;
-                mutation(async () => {
-                    for (const file of files) {
+            function createEditor() {
+                let editKind = null, editTarget = null;
+                const actions = element('div', 'wm-picker-actions');
+                const createFile = button('wm-picker-create-file', 'Create file', () => edit('file'));
+                const createDirectory = button('wm-picker-create-directory', 'Create folder', () => edit('directory'));
+                const rename = button('wm-picker-rename', 'Rename', () => edit('rename'));
+                const upload = button('wm-picker-upload', 'Upload', () => uploadInput.click());
+                const uploadInput = element('input', 'wm-picker-upload-input'); uploadInput.type = 'file'; uploadInput.multiple = true; uploadInput.hidden = true;
+                actions.append(createFile, createDirectory, rename, upload, uploadInput); content.append(actions);
+                const nameForm = element('form', 'wm-picker-name-form'); nameForm.hidden = true;
+                const nameLabel = element('label', null, 'Name'); nameLabel.htmlFor = 'wm-picker-name';
+                const nameInput = element('input', 'wm-picker-name'); nameInput.required = true; nameInput.autocomplete = 'off'; nameInput.maxLength = 255;
+                const nameSubmit = element('button', 'wm-picker-name-submit', 'Save'); nameSubmit.type = 'submit';
+                const nameCancel = button('wm-picker-name-cancel', 'Cancel', cancelEdit);
+                nameForm.append(nameLabel, nameInput, nameSubmit, nameCancel); content.append(nameForm);
+                function edit(kind) {
+                    if (busy || !loaded || !current) return;
+                    editKind = kind; editTarget = selection; nameForm.hidden = false;
+                    nameInput.value = kind === 'rename' ? selection.name : '';
+                    nameInput.focus({ preventScroll: true }); nameInput.select();
+                }
+                function reset() { nameForm.hidden = true; editKind = null; editTarget = null; }
+                function cancelEdit() {
+                    if (nameForm.hidden) return false;
+                    reset(); pathInput.focus({ preventScroll: true }); return true;
+                }
+                nameForm.addEventListener('submit', event => {
+                    event.preventDefault(); if (busy || !editKind || !nameInput.value) return;
+                    const kind = editKind, value = nameInput.value, target = editTarget, directory = current;
+                    withBusy(async () => {
+                        const data = kind === 'rename'
+                            ? await request('/api/files/rename', { old_path: target.path, new_name: value })
+                            : await request('/api/files/create', { path: directory, name: value, kind });
                         if (!live()) return;
-                        const form = new FormData(); form.append('path', directory); form.append('files', file);
-                        await request('/api/files/upload', form, 600000);
-                    }
-                    if (!live()) return;
-                    await navigate(directory, true);
+                        reset();
+                        const targetPath = data.new_path || data.path;
+                        await navigate(kind === 'directory' || (kind === 'rename' && target.isDirectory) ? targetPath : directory, true);
+                        if (live() && loaded && kind !== 'directory' && !(kind === 'rename' && target.isDirectory) && mode !== 'directory') {
+                            selection = { path: targetPath, name: name(targetPath), isDirectory: false }; update();
+                        }
+                    });
                 });
-            });
+                uploadInput.addEventListener('change', () => {
+                    const files = Array.from(uploadInput.files || []); uploadInput.value = '';
+                    if (!files.length || busy || !loaded || !current) return;
+                    if (files.length > 128) { status.textContent = text('Upload at most 128 files at a time.'); return; }
+                    const directory = current;
+                    withBusy(async () => {
+                        for (const file of files) {
+                            if (!live()) return;
+                            const form = new FormData(); form.append('path', directory); form.append('files', file);
+                            await request('/api/files/upload', form, 600000);
+                        }
+                        if (!live()) return;
+                        await navigate(directory, true);
+                    });
+                });
+                return {
+                    reset, cancel: cancelEdit,
+                    update() {
+                        for (const node of [createFile, createDirectory, upload]) node.disabled = busy || !loaded || !current;
+                        rename.disabled = busy || !loaded || !selection || !parent(selection.path);
+                        for (const node of [nameInput, nameSubmit, nameCancel]) node.disabled = busy;
+                    }
+                };
+            }
             async function confirm() {
                 if (!selection || !loaded || busy) return;
                 const chosen = selection;
-                await mutation(async () => {
+                await withBusy(async () => {
                     const result = await request('/api/files/pick', { path: chosen.path, mode });
                     if (live()) finish(result);
                 });
@@ -269,7 +285,7 @@
                 event.stopPropagation();
                 if (event.key === 'Escape' && !composing && !event.isComposing && event.keyCode !== 229) {
                     event.preventDefault();
-                    if (!nameForm.hidden && !busy) nameCancel.click(); else finish(null);
+                    if (busy || !editor?.cancel()) finish(null);
                 }
             });
             window.addEventListener('pagehide', abort, { once: true }); options.signal?.addEventListener('abort', abort, { once: true });

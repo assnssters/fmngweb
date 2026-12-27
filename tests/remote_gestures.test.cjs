@@ -13,7 +13,7 @@ const sandbox = vm.createContext({});
 vm.runInContext(html.slice(from, to), sandbox);
 
 const finger = (identifier, clientX, clientY) => ({ identifier, clientX, clientY });
-function trackpad(initialZoom = 1) {
+function trackpad(initialZoom = 1, relaxed = false) {
     const sent = [], zooms = [], painted = [];
     const timers = new Map();
     let time = 1000, zoom = initialZoom, nextTimer = 0;
@@ -33,6 +33,7 @@ function trackpad(initialZoom = 1) {
         time = target;
     };
     const controller = sandbox.createDesktopTouchController({
+        relaxedTap: () => relaxed,
         send(action, fields) { sent.push({ action, ...fields }); },
         getBounds: () => ({ width: 400, height: 200 }),
         getZoom: () => zoom,
@@ -322,6 +323,18 @@ test('the second tap window expires at 200ms even when its click timer has not r
         assert.deepEqual(pad.sent.map(item => item.action), expired
             ? ['click', 'mousemove'] : ['mousedown', 'mousemove', 'mouseup']);
         assert.equal(clicks(pad).length, expired ? 1 : 0, 'no deferred second click leaks from either gesture');
+        assert.equal(pad.timers.size, 0);
+    }
+});
+
+test('extended double-tap window accepts a slow second contact and expires exactly at 420ms', () => {
+    for (const elapsed of [250, 350, 419, 420]) {
+        const pad = trackpad(1, true);
+        pad.start(finger(1, 80, 80)); pad.end(); pad.advance(elapsed);
+        pad.start(finger(2, 88, 80)); pad.advance(119);
+        assert.deepEqual(pad.sent.map(item => item.action), elapsed < 420 ? [] : ['click']);
+        pad.advance(1); pad.end(); pad.advance(500);
+        assert.deepEqual(pad.sent.map(item => item.action), elapsed < 420 ? ['mousedown', 'mouseup'] : ['click', 'click']);
         assert.equal(pad.timers.size, 0);
     }
 });

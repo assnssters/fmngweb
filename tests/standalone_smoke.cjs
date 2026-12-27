@@ -69,6 +69,13 @@ async function main() {
         assert.equal(preferences.status, 200, 'embedded settings script');
         assert.match(preferences.headers.get('content-type'), /javascript/);
         assert.match(await preferences.text(), /WinMNGSettings/);
+        for (const [file, symbol] of [['remote-tools.js', 'createRemoteTools'], ['remote-media.js', 'createRemoteMedia'],
+            ['remote-snapshot.js', 'convertToBlob']]) {
+            const script = await fetch(base + '/static/' + file);
+            assert.equal(script.status, 200, file);
+            assert.match(script.headers.get('content-type'), /javascript/, file);
+            assert.ok((await script.text()).includes(symbol), file);
+        }
         assert.equal((await fetch(base + '/static/not-a-file')).status, 404);
         const protectedSettings = await fetch(base + '/settings', { redirect: 'manual' });
         assert.ok([302, 303].includes(protectedSettings.status), 'settings require authentication');

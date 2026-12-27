@@ -55,8 +55,8 @@ Chọn bộ cài x64/ARM64 trong cùng bản phát hành với binary. Linux dù
 chứa sẵn binary musl tĩnh, ví dụ:
 
 ```sh
-sh winmng-2.0.14-linux-x64.sh --check
-sh winmng-2.0.14-linux-x64.sh --yes --prefix "$HOME/.local"
+sh winmng-2.0.18-linux-x64.sh --check
+sh winmng-2.0.18-linux-x64.sh --yes --prefix "$HOME/.local"
 ```
 
 Tải trọn file trước khi chạy; installer kiểm tra Linux/kiến trúc, checksum
@@ -102,7 +102,7 @@ trong Command Prompt admin hoặc WinMNG Shell có quyền admin/LocalSystem. V�
 với bản x64, sau khi lưu cả hai file vào `C:\Downloads`:
 
 ```bat
-C:\Downloads\winmng-2.0.14-windows-x64-crt-static.exe --install-msi "C:\Downloads\winmng-2.0.14-windows-x64.msi"
+C:\Downloads\winmng-2.0.18-windows-x64-crt-static.exe --install-msi "C:\Downloads\winmng-2.0.18-windows-x64.msi"
 ```
 
 Lệnh không mở giao diện cài đặt và không tự gọi UAC. Thêm
@@ -157,13 +157,14 @@ hỗ trợ. `--reset-id` tạo ID ngẫu nhiên mới rồi thoát.
 | `server` | `null`; URL relay để manager kết nối ra |
 | `terminal_home` | `null` tương đương `~`; thư mục PTY bắt đầu |
 | `http` | `protocol: "http"`, `cert_path: null`, `key_path: null` |
-| `remote_desktop` | `backend: "auto"`, `fps: 25`, `quality: 70`, `scale: 0.7`, `allow_input: false` |
+| `remote_desktop` | `backend: "auto"`, `fps: 30`, `quality: 70`, `scale: 0.7`, `codec: "jpeg"`, `encoder: "auto"`, `preset: "auto"`, `fast_mode: false`, `turbo_mode: false`, `allow_input: false`, `allow_power: false` |
 | `relay.token` | `null`; token đăng ký relay tùy chọn |
 
-Host/port ưu tiên **CLI → biến `HOST`/`PORT` → JSON**. `--server` ưu tiên
-trường `server`. Chỉnh file rồi khởi động lại; Settings lưu HTTP/HTTPS,
-bánh răng trong Remote lưu cấu hình Remote. Lỗi nặng được in ra terminal và
-ghi vào `<root>/winmng.log`; log được làm rỗng khi khởi động và xóa khi thoát sạch.
+Host/port ưu tiên **CLI → biến `HOST`/`PORT` → JSON**. `--server` ưu tiên hơn
+trường `server`. Sau khi chỉnh file, khởi động lại WinMNG. Trang **Cài đặt** lưu
+cấu hình HTTP/HTTPS. Nút **Công cụ** trong Remote Desktop lưu tuỳ chọn luồng hình
+và quyền điều khiển. Lỗi nặng được in ra terminal và ghi vào `<root>/winmng.log`;
+log được làm rỗng khi khởi động và xóa khi thoát sạch.
 
 Để bật HTTPS, chuẩn bị certificate và private key PEM khớp nhau:
 
@@ -228,7 +229,7 @@ chuyển relay. Không đưa token, mật khẩu hoặc dữ liệu riêng vào 
 | Task Manager (`/`) | CPU, RAM, mạng và danh sách tiến trình có tìm kiếm/lọc/sắp xếp |
 | File Manager (`/file_manager`) | Duyệt, sửa, upload/download, nén/giải nén; hỗ trợ Unicode và HTTP Range |
 | Console (`/shell`) | Terminal PTY/ConPTY, tab độc lập, phím phụ và bàn phím mobile |
-| Remote Desktop (`/monitor`) | Xem/điều khiển desktop đang có, clipboard và âm thanh khi nền tảng hỗ trợ |
+| Remote Desktop (`/monitor`) | Xem và điều khiển desktop, chuyển màn hình, chụp/ghi hình, đồng bộ clipboard và chuyển tệp |
 | Module Store (`/module_store`) | Duyệt repository, chọn phiên bản, cài/gỡ module thành tab trên drawer; vẫn nhận JSON/ZIP |
 | Settings (`/settings`) | Ngôn ngữ, sáng/tối, cỡ chữ terminal và cấu hình HTTP/HTTPS |
 
@@ -245,7 +246,9 @@ tạo thư mục, đổi tên và upload. Bấm file để đánh dấu; bấm t
 trong rồi chọn thư mục hiện tại. Chỉ nút **Select** trả kết quả
 `{path, name, isDirectory}`; đóng hoặc **Cancel** trả `null`. Đường dẫn
 thuộc máy chạy server, giữ nguyên UTF-8 và cú pháp Linux/Windows. Trong
-iframe module cùng origin, lời gọi tự mở hộp chọn ở trang cha.
+iframe module cùng origin, lời gọi tự mở hộp chọn ở trang cha. Truyền thêm
+`readOnly: true` để chỉ duyệt và chọn, không tạo các nút sửa hoặc tải lên.
+Tuỳ chọn này chỉ áp dụng cho hộp chọn, không đổi quyền ở API File Manager.
 
 **Terminal** bắt đầu ở `terminal_home`. Mọi người đã đăng nhập có thể cùng gõ
 trong một tab và thấy cùng đầu ra. Mỗi gói được ghi liền mạch vào PTY. Các lần
@@ -272,45 +275,122 @@ Dòng dài tự ngắt theo chiều rộng terminal vẫn được sao chép th�
 Thanh phím mobile bám bàn phím ảo, hỗ trợ giữ Ctrl/Alt,
 nhấn giữ phím điều hướng, IME tiếng Việt, emoji và paste.
 
-Trong **Remote**, tắt **View only / Chỉ xem** ở bánh răng để điều khiển
-(mặc định chỉ xem). Khi chỉ xem, con trỏ nhỏ có gạch chéo bên dưới, bàn phím,
-chuột và gửi clipboard bị chặn; thu phóng vẫn hoạt động. Tuỳ chọn lưu qua
-`remote_desktop.allow_input` hiện có (ngược với View only). Máy chủ cho phép
-tối đa 4 luồng chụp đồng thời, tính cả chụp ảnh màn hình. Điện thoại dùng thao tác
-bàn rê chuột: chạm để click, chạm hai ngón để nhấp phải, vuốt hai ngón lên/xuống
-để cuộn, chụm/tách để zoom tối đa **600%**. Để kéo tab/cửa sổ, đưa con trỏ đến
-vị trí cần kéo, chạm hai lần rồi giữ lần thứ hai và rê ngón tay; nhấc tay để thả.
-Thao tác kéo không gửi click trước đó; chạm đơn chờ tối đa 420 ms để phân biệt
-với kéo, còn hai chạm nhanh vẫn nhấp đúp.
-PC hỗ trợ kéo thả, wheel và Ctrl+wheel để zoom. Keyboard mở/ẩn bàn phím;
-thanh bên có phím tắt và Fit.
+### Remote Desktop (`/monitor`)
 
-Chọn **Tiết kiệm**, **Cân bằng** hoặc **Mượt** để đặt nhanh tốc độ, tỷ lệ
-và chất lượng. Có thể điều chỉnh từ 1 đến 120 FPS. Bật **Show FPS / Hiện FPS**
-trong Settings để hiện bộ đếm nhỏ ở góc màn hình (mặc định ẩn, lưu riêng trên
-trình duyệt). Bộ đếm chỉ tính khung đã vẽ, về 0 khi ảnh đứng yên hoặc ngừng vẽ;
-không lấy số FPS cấu hình làm FPS thực.
+Bấm **Tools / Công cụ** (biểu tượng ba thanh trượt ở đầu thanh bên), chọn
+**Màn hình** rồi chọn màn hình muốn xem. Để điều khiển, tắt **View only / Chỉ xem**
+ở đầu bảng Công cụ. Công tắc này luôn hiện khi chuyển mục.
+Tuỳ chọn này đổi `remote_desktop.allow_input` trên **cả manager**. Khi bật
+lại Chỉ xem, máy chủ ngừng nhận phím, chuột và ghi clipboard, đồng thời nhả
+những nút chuột đang giữ. Vẫn có thể xem và thu phóng. Sau khi đổi màn hình
+hoặc kết nối lại, hãy chờ khung hình đầu tiên hiện ra trước khi thao tác.
+
+**Điện thoại:** rê một ngón để di chuyển con trỏ, chạm để nhấp trái, chạm
+hai ngón để nhấp phải, vuốt hai ngón để cuộn, chụm/tách để thu phóng. Để kéo
+cửa sổ, đưa con trỏ tới vị trí cần kéo, chạm hai lần, giữ lần thứ hai rồi rê
+và nhấc tay để thả. Trong **Công cụ → Hiển thị**, chọn thời gian chạm đúp/giữ
+420/120 ms (mặc định trên thiết bị cảm ứng) hoặc 200/80 ms để phản hồi nhanh.
+**PC:** kéo bằng chuột, lăn để cuộn, Ctrl+lăn để thu phóng. Thanh bên cho
+phép chỉnh mức thu phóng **50–600%**, đưa ảnh về vừa màn hình và mở bàn phím.
+
+#### Công cụ khi đang xem
+
+Nếu đã thu thanh bên, bấm tay nắm ở mép màn hình để mở lại. Bảng **Công cụ**
+nhớ mục đang dùng trong phiên. Khi đang ghi hình, mở bảng sẽ vào ngay **Chụp
+và ghi**. Các tuỳ chọn hiển thị được lưu trên trình duyệt.
+
+- **Phiên:** xem FPS, lưu lượng, độ trễ khứ hồi, biểu đồ và số lần nối lại;
+  sao chép báo cáo, kiểm tra encoder hoặc lấy lại một khung hình. **Tạm dừng
+  truyền** giữ ảnh cuối; **Ẩn trên thiết bị này** xoá cả ảnh đang xem. Cả hai
+  đều ngắt luồng và dừng điều khiển đến khi bấm **Tiếp tục**. Việc ẩn ảnh chỉ
+  tác động đến thiết bị xem. Có thể tự tạm dừng khi ẩn thẻ hoặc giữ màn hình
+  sáng nếu trình duyệt hỗ trợ.
+- **Luồng hình:** chọn cấu hình nhanh, FPS, chất lượng, độ phân giải, tỷ lệ,
+  codec, encoder, preset và chế độ Nhanh hoặc Turbo.
+- **Màn hình:** chọn từ danh sách hoặc ảnh xem trước, chuyển màn hình trước/sau
+  và bấm ↻ để tìm lại. Mỗi trang có tối đa sáu ảnh, có thể làm mới mỗi 5 giây.
+- **Hiển thị:** chỉnh khung nhìn theo chiều rộng, chiều cao hoặc kích thước gốc,
+  tăng tương phản, tìm và theo con trỏ, đổi tốc độ rê và chiều cuộn. Mở
+  **Điều khiển cảm ứng** ở cuối mục này để xem hướng dẫn cử chỉ.
+- **Phím tắt:** bật/tắt hàng phím, dùng tổ hợp phím, F1–F12 hoặc gửi tối đa
+  4.096 byte văn bản.
+- **Chụp và ghi:** bật/tắt âm thanh, điều chỉnh âm lượng, lưu khung hình đang
+  xem dạng PNG/JPEG, sao chép ảnh hoặc mở Hình trong hình. Trình duyệt hỗ trợ
+  `OffscreenCanvas` nén ảnh trong Web Worker riêng, dùng `canvas.toBlob()`
+  dự phòng. Yêu cầu chụp hoặc sao
+  chép ảnh hết hạn sau 10 giây; đổi màn hình sẽ huỷ yêu cầu đang chờ.
+  Bản ghi chỉ có hình, lưu tại thiết bị xem dưới dạng
+  WebM hoặc MP4 tuỳ trình duyệt. Ghi tối đa 10 phút hoạt động; bắt đầu dừng
+  ở 126 MiB, bỏ bản ghi nếu phần cuối làm tổng vượt 128 MiB. Khi ẩn thẻ hoặc
+  mất kết nối, bản ghi tạm dừng. Bấm **Dừng và lưu** trước khi rời trang.
+  Nếu phiên đăng nhập đã hết hạn, chọn **Lưu bản ghi** trước khi đăng nhập lại.
+- **Khay nhớ tạm:** xem và gửi văn bản UTF-8 tối đa 4 MiB. Chọn riêng từng
+  chiều đồng bộ. Tuỳ chọn đồng bộ thay đổi trực tiếp chỉ gửi văn bản mới
+  khi thẻ đang được sử dụng; đổi màn hình hoặc ngắt kết nối sẽ tắt tuỳ chọn
+  này. Trình duyệt cần HTTPS hoặc localhost và quyền đọc/ghi clipboard để
+  truy cập khay nhớ của thiết bị xem.
+- **Tệp:** khi có File Manager, có thể tải một tệp về ngay cả ở chế độ Chỉ
+  xem. Để tải lên, bật điều khiển, chọn thư mục và xác nhận việc ghi đè nếu
+  trùng tên. Mỗi lượt tối đa 128 tệp, có tiến độ và nút huỷ. Đường dẫn và
+  quyền tệp theo tài khoản chạy manager, kể cả khi đang xem phiên Windows khác.
+- **Nguồn:** mặc định tắt. Để sử dụng, quản trị viên phải đặt
+  `remote_desktop.allow_power` thành `true` trong `config.json` và khởi động
+  lại manager. API cài đặt Remote không cho đổi cờ này. Cần đăng nhập, bật
+  điều khiển và gõ đúng từ xác nhận. Khóa/đăng xuất áp dụng cho phiên tương
+  tác đã xác minh. Tắt/khởi động lại ảnh hưởng **toàn máy** sau 60 giây;
+  có thể huỷ lịch do tiến trình manager hiện tại tạo khi còn thời gian.
+  Linux cần systemd-logind, đăng xuất cần một phiên GNOME duy nhất của tài
+  khoản chạy manager. Windows chỉ khóa được phiên tương tác của chính manager.
+
+#### Chất lượng và kết nối
+
+Trong **Công cụ → Luồng hình**, chọn **Tiết kiệm**, **Cân bằng** hoặc **Mượt**
+để đặt nhanh tốc độ, tỷ lệ và chất lượng. Có thể điều chỉnh từ 1 đến 120 FPS.
 Tốc độ thực tế phụ thuộc máy chủ, thiết bị xem và mạng. **Độ phân giải tối đa**
 giữ tỷ lệ màn hình gốc và không phóng lớn ảnh nguồn. Chọn **Tự động** để dùng
-thanh tỷ lệ. Nút ↻ tìm lại màn hình khi đổi thiết bị hiển thị.
+thanh tỷ lệ.
+
+Bật **Công cụ → Phiên → Hiện thống kê kết nối** để xem codec, FPS thực tế,
+tốc độ truyền và độ trễ ngay trên ảnh. Thống kê dùng chung dữ liệu với báo cáo
+trong **Phiên**, cập nhật mỗi giây. Nhiều vùng ảnh vẽ trong cùng một lần làm mới
+màn hình chỉ tính một lần. FPS về 0 khi không có khung mới. Thống kê ẩn khi mất
+kết nối hoặc ẩn thẻ. Trình duyệt giữ lựa chọn này riêng cho thiết bị xem; nếu
+trước đây đã bật hiện FPS, thống kê sẽ tự bật trừ khi bạn đã chọn tắt nó.
 
 Mặc định Remote truyền **JPEG**, nén bằng **libjpeg-turbo/TurboJPEG** liên kết
 tĩnh với SIMD. Máy chủ tái sử dụng bộ nén và đọc trực tiếp vùng ảnh BGRA,
 không truyền BGRA thô qua mạng. Máy chủ gửi
-ảnh đầy đủ khi kết nối, khi đổi kích thước và định kỳ mỗi 10 giây. Giữa các
-lần đó, máy chủ chỉ gửi vùng bao quanh phần màn hình thay đổi. Trình duyệt
-yêu cầu tối đa hai khung đang truyền hoặc chờ vẽ; API cho client khác thương
-lượng cửa sổ 1–8 khung. Khi nhận xác nhận, máy chủ chụp
-ảnh mới từ desktop hiện tại.
+ảnh đầy đủ khi kết nối, khi đổi kích thước và sau 10 giây chưa gửi ảnh đầy
+đủ. Giữa các lần đó, JPEG chỉ gửi vùng bao quanh phần thay đổi. Với cả hai
+codec, khi ảnh tĩnh trong 2 giây, tần suất kiểm tra giảm còn tối đa 12 lần/giây.
 
-Chọn **H.264**, encoder và preset trong phần cài đặt Remote. Trình duyệt dùng
+Máy chủ cho phép bốn luồng chụp đồng thời, kể cả yêu cầu ảnh xem trước.
+**Công cụ → Phiên → Số khung hình chờ xác nhận** cho chọn 1, 2, 4 hoặc tự
+động (2 thông thường, 4 khi bật Turbo). Giao thức hỗ trợ 1–8 khung, tối đa
+24 MiB mỗi khung và 48 MiB dữ liệu đã mã hoá đang xử lý cho mỗi người xem.
+Máy chủ chờ gửi khung tối đa 12 giây rồi cho trình duyệt 5 giây để xác nhận
+đã vẽ. Máy chủ thu hồi các bộ đệm ảnh quá lớn khi giảm kích thước hoặc đổi
+codec. Giới hạn 48 MiB chỉ tính dữ liệu đã mã hoá; bộ nhớ chụp và các ảnh
+tham chiếu phụ thuộc độ phân giải.
+
+Điều khiển dùng `/ws/rdp/input` riêng. Máy chủ kiểm tra mỗi 10 giây và đóng
+kết nối điều khiển sau khoảng 30 giây không phản hồi. Khi dùng HTTP dự phòng,
+trình duyệt giữ đúng thứ tự kéo/thả, thử nhả lại tại chỗ khi mất phản hồi và
+phân biệt từng lần kéo bằng `drag_id`. Máy chủ tự nhả khi hết phiên, thu hồi
+quyền hoặc sau 60 giây không di chuyển.
+
+Khi luồng video bị ngắt, trình duyệt thử nối lại sau 2 giây. Nếu máy chủ trả
+HTTP 401 xác nhận phiên đã kết thúc, trang dừng thử lại, xoá ảnh cuối và hiện
+**Đăng nhập lại**. Lỗi mạng tạm thời vẫn cho phép tự kết nối lại.
+
+Chọn **H.264**, encoder và preset trong **Công cụ → Luồng hình**. Trình duyệt dùng
 WebCodecs khi chạy qua HTTPS hoặc localhost; nếu không hỗ trợ sẽ báo và dùng
-JPEG mà không xoá lựa chọn đã lưu. Các lựa chọn codec/encoder/preset/Fast
+JPEG mà không xoá lựa chọn đã lưu. Các lựa chọn codec/encoder/preset/Fast/Turbo
 được lưu trên trình duyệt và qua `/api/rdp/settings` vào `config.json`.
 Lựa chọn hợp lệ đã lưu riêng ở trình duyệt được ưu tiên; trường chưa có dùng
-giá trị máy chủ. Fast mode dùng preset nhanh nhất, chất lượng 30 và mục tiêu
-120 FPS; không bảo đảm đạt 120 FPS. Kéo **Quality / Chất lượng** tự tắt Fast
-để mức vừa chọn có hiệu lực, kể cả H.264; các giá trị thủ công không bị mất.
+giá trị máy chủ. **Fast** nhắm tới 120 FPS, chất lượng 30. **Turbo** nhắm tới
+60 FPS, chất lượng 90. Cả hai yêu cầu preset `ultrafast`. Chỉnh FPS, chất
+lượng hoặc chọn cấu hình nhanh sẽ tắt cả Fast và Turbo.
 
 Client gửi `video_protocol: 1` có thể yêu cầu H.264 qua WebSocket `/ws/rdp`.
 H.264 CPU tích hợp dùng `oxideav-h264` 0.2.1 **thuần Rust**, không gọi FFmpeg
@@ -323,17 +403,25 @@ kết nhanh hơn libx264 hoặc đạt FPS mục tiêu ở mọi độ phân gi�
 
 Chỉ lựa chọn tường minh `"libx264"` hoặc GPU (`"gpu"`, `"h264_nvenc"`,
 `"h264_qsv"`, `"h264_amf"`, `"h264_vaapi"`) cần FFmpeg tùy chọn.
-`"gpu"` thử NVENC/QSV/AMF/VAAPI và không tự hạ xuống CPU. Mỗi khung là một
+`"gpu"` thử NVENC và QSV, sau đó AMF trên Windows hoặc VAAPI trên Linux, với
+tổng thời hạn khởi động 6 giây. Mỗi khung là một
 access unit Annex B đầy đủ sau header 16 byte `[0,0,width,height]`, có
 `desktop_format` ngay trước và SPS/PPS lặp lại cùng IDR. Nếu encoder không
 khởi động hoặc lỗi, máy chủ gửi `codec_fallback` rồi tiếp tục JPEG; không có
 cấu hình hay client cũ nào bị đổi giao thức. Chỉ bật FFmpeg tùy chọn bằng
-`WINMNG_FFMPEG=1` (có thể đặt `WINMNG_FFMPEG_PATH`); `WINMNG_H264_GPU_ENCODER`
-chọn encoder GPU khi muốn giới hạn thử nghiệm.
+`WINMNG_FFMPEG=1` (có thể đặt đường dẫn tuyệt đối `WINMNG_FFMPEG_PATH`);
+`WINMNG_H264_GPU_ENCODER` giới hạn encoder khi chọn `gpu`. Khả năng chạy
+thực tế còn phụ thuộc driver, thiết bị và bản FFmpeg.
 
 Khi cuộn nhanh hoặc xem nội dung chuyển động, JPEG có thể dùng nhiều băng
 thông. Nếu mạng chậm, chọn **Tiết kiệm**, giảm chất lượng hoặc giới hạn
 độ phân giải ở 1280×720.
+
+#### Hỗ trợ nền tảng
+
+Âm thanh dùng thiết bị thu `waveIn` trên Windows. Linux hiện chưa có luồng
+micro. Có thể chỉnh âm lượng trên thiết bị xem; khi đổi màn hình hoặc mất
+kết nối cần bật lại âm thanh.
 
 Trên Linux, Remote tự dò socket X11 ở `/tmp/.X11-unix`, socket Wayland
 trong `XDG_RUNTIME_DIR` và `/run/user/<uid>`, cùng thiết bị `/dev/dri/cardN`.
@@ -362,7 +450,9 @@ session, không chụp thay từ session của manager. Mỗi agent dùng cổng
 do manager cấp, không chiếm cố định một cổng. Android/Termux có thể hạn chế
 `/proc` và các thao tác hệ thống; bản Linux musl không thay bản Android.
 
-**Module:** manifest tự định nghĩa HTML/file phụ, input/toggle, nút hành
+### Module
+
+Manifest tự định nghĩa HTML/file phụ, input/toggle, nút hành
 động, args và tải binary theo `$os`, `$arch`, `$exe`; không có module mẫu hay
 nút start/stop chung. **Install package** nhận `.json` hoặc `.zip` tối đa
 128 MiB; ZIP chứa `manifest.json` ở gốc hoặc trong một thư mục bao ngoài.
@@ -488,6 +578,13 @@ Khung chung ở `src/ui/`; tài nguyên đi qua `src/assets.rs`. Giữ file clie
 nguồn và build lại sau khi sửa HTML/CSS. Hướng dẫn agent ở [AGENTS.md](AGENTS.md),
 nhật ký thay đổi ở [UPDATE.md](UPDATE.md).
 
+Trong bản debug, riêng `oxideav-h264` được biên dịch với `opt-level = 3` để
+giảm thời gian nén khi có nhiều người cùng xem. Trên Linux dùng glibc, nếu có
+Monitor, manager cố định ngưỡng `mmap` của glibc ở 128 KiB cho cả tiến trình để
+hạn chế giữ bộ nhớ sau các lần nối lại. Không áp dụng cho relay, lệnh quản trị
+chạy một lần, musl hay Windows. Nếu đã đặt `MALLOC_*` hoặc `GLIBC_TUNABLES`
+chứa `glibc.malloc.*`, manager giữ nguyên thiết lập đó.
+
 Các lệnh kiểm tra JavaScript/trình duyệt bên dưới dùng Node.js 22 trở lên.
 
 ```sh
@@ -500,20 +597,33 @@ node tests/standalone_smoke.cjs ./target/debug/winmng
 # Cần Chromium; đặt CHROMIUM nếu tên executable khác mặc định:
 node tests/browser_smoke.cjs ./target/debug/winmng
 node tests/remote_browser_smoke.cjs ./target/debug/winmng
-# Browser + capture thật, idle/reconnect 2 giây: Linux, Chromium, Xvfb, xsetroot:
-node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
-NATIVE_REMOTE_RELAY=1 node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
+node tests/remote_view_only_browser_smoke.cjs ./target/debug/winmng
+# Linux: chạy riêng Xvfb, clipboard và mạng thử. Cần bubblewrap, Xvfb, xsetroot.
+# Các bài này tự tạo manager, relay và thư mục dữ liệu tạm.
+rdp_test() {
+    bwrap --bind / / --dev /dev --unshare-net --tmpfs /tmp --dir /tmp/opencode \
+        --tmpfs /run/user node "tests/$1.cjs" ./target/debug/winmng
+}
+# Chromium: kết nối, đổi kích thước, nối lại và Công cụ với JPEG:
+rdp_test remote_connection_browser_smoke
+NATIVE_REMOTE_RELAY=1 rdp_test remote_connection_browser_smoke
+# Bốn luồng JPEG + H.264 Rust; cố ý ngừng xác nhận rồi nối lại.
+# SOAK_SECONDS: 60–1800 (mặc định 60); SOAK_SIZE: 192x128 (mặc định), 640x480, 1280x720.
+# So với mẫu đầu: RSS tăng tối đa 32 MiB, thêm tối đa 8 mô tả tệp và 8 luồng hệ điều hành.
+SOAK_SECONDS=600 SOAK_SIZE=1280x720 rdp_test remote_soak_smoke
 # Thử JPEG trên Linux với Xvfb, ss, trình biên dịch C và header Xlib, libjpeg
-node tests/native_remote_smoke.cjs ./target/debug/winmng
-NATIVE_REMOTE_RELAY=1 node tests/native_remote_smoke.cjs ./target/debug/winmng
-NATIVE_REMOTE_RESIZE=1 node tests/native_remote_smoke.cjs ./target/debug/winmng
+rdp_test native_remote_smoke
+NATIVE_REMOTE_RELAY=1 rdp_test native_remote_smoke
+NATIVE_REMOTE_RESIZE=1 rdp_test native_remote_smoke
 # H.264 Rust thực; FFmpeg chỉ làm oracle giải mã của test, không bật trên server:
-NATIVE_REMOTE_H264=1 node tests/native_remote_smoke.cjs ./target/debug/winmng
-NATIVE_REMOTE_H264=1 node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
-NATIVE_REMOTE_H264=1 NATIVE_REMOTE_RELAY=1 node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
+NATIVE_REMOTE_H264=1 rdp_test native_remote_smoke
+NATIVE_REMOTE_H264=1 rdp_test remote_connection_browser_smoke
+NATIVE_REMOTE_H264=1 NATIVE_REMOTE_RELAY=1 rdp_test remote_connection_browser_smoke
 # Kiểm tra riêng đường FFmpeg/libx264 tùy chọn:
-NATIVE_REMOTE_H264=ffmpeg node tests/native_remote_smoke.cjs ./target/debug/winmng
-# FPS/Quality với Chromium giải mã thật; peer HTTP/WebSocket giả, không test backend:
+NATIVE_REMOTE_H264=ffmpeg rdp_test native_remote_smoke
+# Công cụ, cử chỉ, chuột và thống kê kết nối với Chromium (giả lập HTTP/WebSocket):
+node tests/remote_controls_browser_smoke.cjs
+node tests/remote_pc_mouse_browser_smoke.cjs
 node tests/remote_fps_overlay_browser_smoke.cjs
 SHELL_FLOW_RELAY=1 node tests/shell_backpressure_smoke.cjs ./target/debug/winmng
 # Chạy trên Windows thật, không dùng cross-check thay runtime:

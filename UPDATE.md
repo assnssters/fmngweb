@@ -1,5 +1,173 @@
 # Nhật ký cập nhật
 
+## WinMNG v2.0.18 — 2026-12-27
+
+- Đồng bộ `Cargo.toml`, `Cargo.lock` và ví dụ cài đặt trong `README.md` với
+  [v2.0.18](https://github.com/assnssters/fmngweb/releases/tag/v2.0.18).
+  Bản này gom các thay đổi Remote Desktop dưới đây. Phân phối binary và bộ
+  cài cho Linux/Windows, mỗi hệ điều hành có x64 và ARM64.
+- GitHub bỏ qua bộ lọc đường dẫn khi đẩy tag. Giới hạn sự kiện `push` của
+  `native-client.yml` ở các nhánh có thay đổi mã hoặc script build client riêng
+  để tag của máy chủ không build workspace `client/` đã bỏ từ `04c6af2`.
+  Giữ nguyên kiểm tra pull request, chạy thủ công và hai workflow phân phối.
+
+## Remote Desktop: gộp cài đặt vào Công cụ — 2026-12-27
+
+- `src/features/monitor/monitor.html`, `remote_tools.html` và `static/remote-tools.js`:
+  nút ba thanh trượt đầu thanh bên mở **Công cụ**. Bỏ bánh răng riêng của
+  Remote, nút nổi trùng chức năng và hai hộp thoại cũ. **Chỉ xem** luôn ở đầu
+  bảng. Chuyển các thiết lập vào **Luồng hình**, **Màn hình**, **Phím tắt**,
+  **Chụp và ghi**, **Khay nhớ tạm** và hướng dẫn cảm ứng vào **Hiển thị**.
+  Giữ **Phiên** và **Nguồn**; mục **Tệp** hiện khi có File Manager. Cập nhật
+  [cách dùng trong README](README.md#remote-desktop-monitor).
+- Bỏ bộ đếm FPS cũ. **Phiên → Hiện thống kê kết nối** và báo cáo dùng chung
+  số liệu codec, FPS, tốc độ truyền và độ trễ. Gộp các lần vẽ trong cùng một
+  lần làm mới màn hình khi tính FPS, vẫn xác nhận ngay từng lần vẽ thành công.
+  Tận dụng bộ định thời một giây của kết nối, giữ tối đa 60 mẫu cho biểu đồ.
+  Ẩn thống kê trước khung đầu, khi ngắt kết nối và khi ẩn thẻ.
+- Chuyển lựa chọn `showFps: true` sang `winmng.remote.view.v1.hud` nếu chưa
+  có lựa chọn mới. Giữ tuỳ chọn cũ nếu trình duyệt từ chối ghi. HUD chỉ lưu
+  cục bộ. Bỏ bộ nhớ đệm quyền điều khiển và các hàm gọi API Remote trùng lặp
+  trong `static/settings.js`. Chỉ bật điều khiển khi manager xác nhận.
+- Sửa nhãn FPS, tỷ lệ, chất lượng khi đổi cấu hình, đổi ngôn ngữ hoặc khi
+  danh sách màn hình chưa tải xong. Giữ phím Tab trong bảng, trả tiêu điểm
+  khi đóng và bỏ qua Escape khi người dùng đang gõ bằng IME.
+- Kiểm tra cục bộ: `cargo build --locked`, định dạng, Clippy với `-D warnings`,
+  binary độc lập, **350** kiểm thử Rust và **465** kiểm thử Node đạt; bỏ qua
+  **2** kiểm thử công cụ build Windows. Chromium kiểm tra thao tác chạm, chuột,
+  bố cục dọc/ngang, đổi tiếng Việt/Anh, lưu trữ bị chặn hoặc chỉ đọc, hiển thị
+  FPS khi ảnh thay đổi, khi đứng yên và khi ẩn/hiện thẻ.
+- Chromium với `target/debug/winmng` và X11 tách biệt: JPEG và H.264 Rust
+  trực tiếp/qua relay đều đổi tỷ lệ, độ phân giải trên cùng kết nối và nối lại
+  sau 2.008–2.021 ms. Hai lượt JPEG kiểm tra thêm ảnh xem trước, PNG/JPEG,
+  ghi và đọc WebM, Chỉ xem, clipboard, truyền tệp, tạm dừng và hết phiên.
+  Các bài kiểm tra trình duyệt chung, Remote và Chỉ xem đều đạt.
+- Đã chạy lại bản debug ở cổng 8989 với dữ liệu thử cũ; cấu hình và mật khẩu
+  không đổi. Truy cập từ máy chủ qua địa chỉ LAN và Tailscale: `/monitor` trả
+  303 trước đăng nhập và 200 sau đăng nhập, đủ 9 mục, một bảng thống kê trên
+  ảnh, 4 màn hình và 5 tệp JavaScript nhúng khớp nguồn. Quyền nguồn vẫn tắt.
+  Chưa thử từ thiết bị di động thật, Internet, Windows hoặc GPU thật.
+
+## Remote Desktop: Công cụ trên điện thoại/PC và độ ổn định khi chạy lâu — 2026-12-27
+
+Giữ trang `/monitor`, thanh bên, bộ chụp theo nền tảng và giao thức hiện có.
+Tách phần truyền hình, quản lý kéo chuột và lệnh nguồn trong backend Rust.
+`monitor.html`, `remote_tools.html`, `static/remote-tools.js`, `static/remote-media.js`
+và `static/remote-snapshot.js` cung cấp bảng **Công cụ** tiếng Việt/Anh. Các tài
+nguyên được nhúng vào binary qua `src/assets.rs` và template của Monitor.
+Xem cách dùng trong [README](README.md#remote-desktop-monitor).
+
+### 46 tính năng và cải tiến trong sáu nhóm
+
+1. **Phiên và đường truyền (8):** tạm dừng/tiếp tục; tự dừng khi ẩn thẻ;
+   xoá ảnh trên thiết bị xem; lấy lại khung hình; kết nối lại thủ công; giữ
+   màn hình sáng; chọn số khung chờ xác nhận; lưu Turbo và giới hạn tốc độ.
+2. **Thống kê (7):** hiển thị thông số ngay trên ảnh; đo độ trễ khứ hồi;
+   biểu đồ lưu lượng 60 mẫu; tổng hợp dung lượng, thời gian, số khung và
+   lần nối lại; sao chép báo cáo; đặt lại bộ đếm; tra cứu encoder.
+3. **Hiển thị và nhiều màn hình (9):** vừa chiều rộng; vừa chiều cao; kích
+   thước gốc; căn giữa; hiện rõ điểm ảnh; tăng tương phản; lưới ảnh xem trước
+   phân trang; tự cập nhật ảnh mỗi 5 giây; chuyển màn hình trước/sau.
+4. **Chuột, cảm ứng và bàn phím (8):** phóng to con trỏ; tìm con trỏ; theo
+   con trỏ; đảo chiều cuộn; tuỳ chỉnh tốc độ rê; chọn thời gian chạm đúp/giữ
+   200/80 hoặc 420/120 ms; bảng tổ hợp phím và F1–F12; gửi đoạn văn bản UTF-8.
+5. **Hình và âm thanh (6):** lưu ảnh PNG/JPEG; sao chép ảnh; Hình trong hình;
+   ghi video cục bộ; tạm dừng, tiếp tục hoặc bỏ bản ghi; chỉnh âm lượng.
+6. **Trao đổi dữ liệu và quản lý máy (8):** xem và gửi clipboard thủ công;
+   đồng bộ văn bản mới khi đang dùng thẻ; chọn và tải tệp về; tải nhiều
+   tệp lên có xác nhận, tiến độ và huỷ; khóa phiên; đăng xuất; hẹn tắt hoặc
+   khởi động lại máy; huỷ lịch. `static/file-picker.js` hỗ trợ `readOnly`.
+
+### Các lỗi đã sửa
+
+- `backend.rs`, `remote_stream.rs`, `remote_h264.rs`: mỗi người xem giữ một
+  bộ mã hoá. Bỏ qua ảnh lặp và thay đổi byte đệm, giảm tần suất chụp khi ảnh
+  tĩnh. Mặc định 30 FPS, Fast 120 FPS/chất lượng 30, Turbo 60 FPS/chất lượng
+  90. Đổi FPS, chất lượng hoặc cấu hình nhanh sẽ tắt hai chế độ này.
+- Nhận ACK trong khi ghi WebSocket, xử lý cả ACK đến trước khi ghi xong;
+  tách hạn gửi 12 giây và chờ ACK 5 giây. Giới hạn 24 MiB/khung và 48 MiB
+  dữ liệu mã hoá đang xử lý/người xem. Tối đa bốn luồng chụp. Đổi encoder
+  H.264 tạo lại khung đầu độc lập. Các lựa chọn GPU chia sẻ thời hạn khởi
+  động 6 giây; dọn tiến trình lỗi và chuyển về JPEG khi cần.
+- `remote_stream.rs`, `Cargo.toml`, `src/main.rs`: giải phóng bộ đệm ảnh tham
+  chiếu và JPEG quá lớn khi thu nhỏ/đổi codec. Tối ưu riêng `oxideav-h264`
+  ở bản debug để tránh trễ xác nhận khi thử đồng thời nhiều luồng 720p.
+  Trên Linux glibc, manager có Monitor giữ ngưỡng `mmap` ở 128 KiB để giảm
+  lượng bộ nhớ bị giữ lại sau nhiều lần kết nối. Áp dụng cho cả tiến trình,
+  giữ nguyên `MALLOC_*` và `GLIBC_TUNABLES` có `glibc.malloc.*` do người dùng
+  đặt. Không thay đổi relay, lệnh chạy một lần, musl hoặc Windows.
+- `remote_input.rs`, `remote_x11.rs`, `monitor.html`: chờ vẽ thành công mới
+  cho điều khiển; loại bỏ phím và thao tác cũ khi chuyển màn hình. Duy trì
+  thứ tự khi dùng HTTP dự phòng. Nhả chuột tại vị trí hiện tại khi mất kết
+  nối, đăng xuất hoặc thu hồi quyền; tối đa 24 lần kéo HTTP đang mở, hết
+  hạn sau 60 giây bất động. Kênh điều khiển gửi ping mỗi 10 giây, đóng khi
+  mất phản hồi khoảng 30 giây. Video cục bộ vẫn chạy khi bị thu hồi quyền.
+  Mỗi lần kéo qua HTTP có `drag_id` riêng. Gộp yêu cầu nhả chuột lặp, thử
+  nhả lại tối đa ba lần và chờ xác nhận trước khi kéo tiếp. Gói nhả cũ tới
+  muộn không làm gián đoạn lần kéo mới. Đã thử gọi hàm nhả chuột 1.000 lần.
+- `src/auth.rs` và backend gắn luồng âm thanh với phiên đăng nhập, dừng khi
+  hết hạn hoặc tắc truyền. Giới hạn clipboard ở 4 MiB UTF-8. Bỏ kết quả xin
+  quyền cũ khi đổi màn hình, giới hạn chờ tạo/sao chép ảnh ở 10 giây và dọn
+  ảnh xem trước. Bản ghi chỉ có hình, tối đa 10 phút hoặc 128 MiB.
+- Nén ảnh trong Web Worker dùng `ImageBitmap` và `OffscreenCanvas`, giữ
+  `canvas.toBlob()` dự phòng. Dừng tác vụ và đóng worker khi xong, ngắt luồng
+  hoặc hết thời gian. Đóng Hình trong hình khi ẩn thẻ không còn mở thừa
+  một luồng hoặc ngắt quá trình tự kết nối lại.
+- `monitor.html`, `static/remote-tools.js`: khi WebSocket đóng ngoài dự kiến,
+  kiểm tra phiên bằng `HEAD /api/rdp/settings` trong lúc chờ nối lại. HTTP
+  401 dừng vòng lặp thử lại, xoá ảnh, đóng trình chọn tệp và cho phép lưu
+  bản ghi cục bộ trước khi đăng nhập lại. Lỗi mạng và HTTP 403 không buộc
+  đăng nhập. Huỷ kiểm tra cũ khi đổi luồng để tránh đóng nhầm luồng mới.
+- `remote_power.rs`, `src/config.rs`: `allow_power` mặc định tắt, chỉ nhận
+  từ cấu hình cục bộ khi khởi động. API yêu cầu đăng nhập, `allow_input`,
+  `allow_power`, đích tường minh và xác nhận. Tắt/khởi động lại sau 60 giây.
+
+### Kiểm chứng cục bộ
+
+- `cargo fmt --all -- --check`, Clippy với `-D warnings`, `cargo build --locked`
+  và kiểm tra binary độc lập đạt. Rust **350 đạt**; Node **471 đạt, 2 bỏ qua**
+  (công cụ build Windows). Đã kiểm tra kiểu với `cargo check` cho
+  `x86_64-pc-windows-gnu` và `x86_64-unknown-linux-musl`.
+- X11 tách biệt: JPEG trực tiếp/relay, đổi kích thước, kéo và nhả nhiều nút.
+  Khi chặn video hơn 6 giây, kênh điều khiển vẫn phản hồi trong 25–27 ms
+  ở hai lần đo trực tiếp và qua relay. Đã giải mã
+  H.264 Rust và FFmpeg/libx264, kiểm tra khung đầu, khung phụ thuộc và JPEG
+  dự phòng. Chromium kiểm tra JPEG và H.264 Rust trực tiếp/relay, nối lại
+  khoảng 2 giây, thao tác cảm ứng và chuột, giao diện tiếng Việt, ghi và
+  giải mã WebM, clipboard, truyền tệp Unicode và Chỉ xem.
+- `tests/remote_tools_browser.cjs`: đã tái hiện việc tự mở lại WebSocket
+  sau khi đăng xuất ở bản cũ. Bản sửa vượt qua kiểm tra trực tiếp và qua
+  relay: dừng nối lại, xoá ảnh, vẫn lưu được WebM, bấm **Đăng nhập lại**
+  về đúng trang của manager. Cả hai lượt nối lại do ngắt mạng mất 2.010 ms.
+  Ở 640×480, thời gian lưu PNG/JPEG đo trên Chromium là 140/96 ms trực tiếp
+  và 144/46 ms qua relay; đã kiểm tra dữ liệu ảnh từ worker và clipboard.
+- `tests/remote_encoder.test.cjs` và `tests/remote_tools_lifecycle.test.cjs`:
+  phản hồi 401 cũ khi tìm màn hình không đóng luồng thay thế. Sau khi kết
+  thúc phiên, quyền giữ màn hình sáng được trả lại dù cấp muộn, kết quả đọc
+  clipboard đến muộn bị bỏ qua và lịch làm mới ảnh xem trước đã dừng.
+- `tests/remote_soak_smoke.cjs`: chạy 4 luồng Xvfb, mỗi codec 2 luồng, thay
+  màu toàn màn hình và luân phiên ngừng ACK. `SOAK_SECONDS` nhận 60–1800,
+  `SOAK_SIZE` nhận `192x128`, `640x480` hoặc `1280x720`. Giới hạn mức tăng
+  so với lần đo đầu: RSS 32 MiB, 8 mô tả tệp, 8 luồng hệ điều hành. Kết quả
+  trên manager Linux glibc, không đặt biến môi trường tuỳ chỉnh bộ nhớ:
+  - 640×480 trong 180,02 giây: 1.451 khung mỗi codec, 1.385 khung H.264 phụ
+    thuộc, 64/64 kết nối khôi phục. RSS 44.748 → 48.380 KiB; mô tả tệp
+    21 → 20; luồng 8 → 8. Kết nối điều khiển im lặng hết hạn sau 30,04 giây.
+  - 1280×720 trong 600,28 giây: 2.234 khung mỗi codec, 2.131 khung H.264 phụ
+    thuộc, 202/202 kết nối khôi phục. RSS 69.324 → 73.384 KiB, đỉnh đo được
+    74.580 KiB; mô tả tệp 21 → 20; luồng 9 → 10. Ở các luồng vẫn xác nhận,
+    khung chờ ACK lâu nhất được quan sát là 2.460 ms. Kết nối điều khiển
+    im lặng hết hạn sau 30,03 giây. Chưa đo phiên nhiều giờ.
+- Cổng 8989 đang chạy đúng `target/debug/winmng` đã kiểm tra. Giữ nguyên
+  cấu hình và mật khẩu thử nghiệm. Từ máy chủ qua địa chỉ LAN và Tailscale:
+  `/login` trả 200; `/monitor` trả 303 trước đăng nhập, 200 sau đăng nhập;
+  `HEAD /api/rdp/settings` trả 401 rồi 200; API liệt kê 4 màn hình. Đối chiếu
+  nội dung 5 tệp nhúng với mã nguồn: `remote-tools.js`, `remote-media.js`,
+  `remote-snapshot.js`, `file-picker.js`, `settings.js`. Chưa thử từ Internet.
+- Chưa thử Android/iOS vật lý, Windows thực hoặc GPU thật. Linux chưa hỗ trợ
+  truyền micro. Chỉ kiểm tra điều kiện cho phép và xác nhận lệnh nguồn,
+  không thực hiện lệnh nguồn trên máy đang dùng.
+
 ## Sửa Remote Desktop FPS, direct touch/native mouse, module UI, Lua — 2026-12-24
 
 - `src/features/monitor/backend.rs`: tối ưu FPS Remote Desktop lên 30-50 FPS:

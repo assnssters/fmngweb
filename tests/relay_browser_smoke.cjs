@@ -153,7 +153,7 @@ async function main() {
         console.log('Relay browser smoke passed: web Connect, outbound-only login, embedded assets, metrics WebSocket, settings with relay admin entry, remote discovery without clipboard errors and absent virtual desktop creation routes.');
     } catch (error) {
         if (evaluateBrowser) {
-            console.error(await evaluateBrowser('({url:location.href,title:document.title,text:document.body?.innerText.slice(0,2500),scripts:[...document.scripts].map(x=>x.src),settings:!!window.WinMNGSettings,remoteStart:typeof startWebSocketRDP,loading:document.getElementById("loading-txt")?.textContent,loadingStyle:document.getElementById("loading-txt")?.style.display,displays:[...(document.getElementById("setting-monitor")?.options||[])].map(option=>({value:option.value,text:option.textContent})),remoteStatus:document.getElementById("rdp-settings-status")?.textContent})').catch(() => 'Browser unavailable'));
+            console.error(await evaluateBrowser('({url:location.href,title:document.title,text:document.body?.innerText.slice(0,2500),scripts:[...document.scripts].map(x=>x.src),settings:!!window.WinMNGSettings,remoteStart:typeof startWebSocketRDP,loading:document.getElementById("loading-txt")?.textContent,loadingStyle:document.getElementById("loading-txt")?.style.display,displays:[...(document.getElementById("setting-monitor")?.options||[])].map(option=>({value:option.value,text:option.textContent})),remoteStatus:document.getElementById("tool-status")?.textContent})').catch(() => 'Browser unavailable'));
         }
         console.error(outputs.map(log => log.text).join('\n'));
         throw error;

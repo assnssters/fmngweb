@@ -7,6 +7,7 @@ const templates = Object.freeze({
     'file_manager.html': 'src/features/files/file_manager.html',
     'shell.html': 'src/features/shell/shell.html',
     'monitor.html': 'src/features/monitor/monitor.html',
+    'remote_tools.html': 'src/features/monitor/remote_tools.html',
     'app_modules.html': 'src/features/modules/app_modules.html',
     'app_module_detail.html': 'src/features/modules/app_module_detail.html',
     'settings.html': 'src/features/settings/settings.html',

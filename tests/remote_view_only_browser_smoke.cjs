@@ -23,7 +23,7 @@ async function stop(child) {
     await until(() => child.exitCode !== null || child.signalCode !== null, 'child shutdown', 5000).catch(() => child.kill('SIGKILL'));
 }
 async function main() {
-    assert.ok(process.argv[2], 'provide the release binary path');
+    assert.ok(process.argv[2], 'provide the winmng binary path');
     const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'winmng-view-only-'));
     let server, chrome, socket;
     try {
@@ -39,7 +39,7 @@ async function main() {
         let logs = '';
         server.stdout.on('data', bytes => { logs += bytes; });
         server.stderr.on('data', bytes => { logs += bytes; });
-        await until(() => /listening on (http:\/\/[^\s]+)/.test(logs), 'temporary release server');
+        await until(() => /listening on (http:\/\/[^\s]+)/.test(logs), 'temporary server');
         const base = logs.match(/listening on (http:\/\/[^\s]+)/)[1];
         const login = await fetch(base + '/login', {
             method: 'POST', redirect: 'manual', headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -52,8 +52,8 @@ async function main() {
             return { status: response.status, body: await response.text() };
         }
         let html = (await request('/monitor')).body;
-        assert.match(html, /id="setting-view-only"/, 'new switch is embedded in the supplied release');
-        assert.doesNotMatch(html, /id="setting-allow-input"/, 'old switch is removed');
+        assert.match(html, /id="setting-view-only"/, 'View only is embedded in the supplied binary');
+        assert.doesNotMatch(html, /id="(?:setting-allow-input|remote-settings-btn|rdp-settings-modal|tutorial-modal)"/, 'old switch and separate settings dialogs are removed');
         for (const match of [...html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"[^>]*><\/script>/g)]) {
             const asset = await request(decodeAttribute(match[1]));
             assert.equal(asset.status, 200, match[1]);
@@ -138,19 +138,57 @@ async function main() {
             await until(async () => { await pump(); return evaluate(check); }, label);
         }
         await settled('typeof remoteKeyboard!=="undefined" && rdpSwitchToken>0 && !rdpRunning', 'complete embedded client initialization');
-        const state = () => evaluate('(()=>{const button=document.getElementById("setting-view-only"),cursor=document.getElementById("remote-cursor"),style=getComputedStyle(cursor),slash=getComputedStyle(cursor,"::after");return {checked:button.checked,disabled:button.disabled,role:button.getAttribute("role"),enabled:remoteInputEnabled,width:parseFloat(style.width),height:parseFloat(style.height),visibility:style.visibility,slash:{content:slash.content,width:parseFloat(slash.width),height:parseFloat(slash.height),top:parseFloat(slash.top),transform:slash.transform},status:document.getElementById("rdp-settings-status").textContent};})()');
+        const state = () => evaluate(`(() => {
+            const button = document.getElementById('setting-view-only'), cursor = document.getElementById('remote-cursor');
+            const style = getComputedStyle(cursor), slash = getComputedStyle(cursor,'::after');
+            const status = document.querySelector('#remote-tools-modal #tool-status');
+            return {
+                checked:button.checked, disabled:button.disabled, role:button.getAttribute('role'), enabled:remoteInputEnabled,
+                width:parseFloat(style.width), height:parseFloat(style.height), visibility:style.visibility,
+                slash:{content:slash.content,width:parseFloat(slash.width),height:parseFloat(slash.height),top:parseFloat(slash.top),transform:slash.transform},
+                status:status.textContent, statusVisible:!!status.getClientRects().length
+            };
+        })()`);
         let current = await state();
         assert.deepEqual([current.checked, current.enabled, current.role], [true, false, 'switch'], 'default config means View only enabled');
         assert.deepEqual([current.width, current.height], [12, 16], 'view-only cursor is smaller than control cursor');
         assert.notEqual(current.slash.content, 'none', 'view-only cursor contains a marker');
         assert.ok(current.slash.width > 0 && current.slash.height > 0 && current.slash.top >= current.height - 1 && current.slash.transform !== 'none', 'small diagonal slash sits below cursor');
+        const pointFor = selector => evaluate(`(() => {
+            const el = document.querySelector(${JSON.stringify(selector)});
+            if (!el || el.disabled) return null;
+            const r = el.getBoundingClientRect(), x = r.x+r.width/2, y = r.y+r.height/2;
+            return el.contains(document.elementFromPoint(x,y)) ? {x,y} : null;
+        })()`);
         const click = async selector => {
-            const point = await evaluate('(()=>{const r=document.querySelector(' + JSON.stringify(selector) + ').getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()');
+            // Changing panels can move the whole dialog as its height changes.
+            await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+            const point = await pointFor(selector);
+            assert.ok(point, `visible, enabled and reachable: ${selector}`);
             await call('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...point });
             await call('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...point });
         };
-        await evaluate('toggleSettingsModalRDP();true');
-        await settled('__fetches.length===0', 'settings dialog load');
+        async function openTools() {
+            const start = await evaluate('__fetchLog.length');
+            await click('#remote-tools-btn');
+            await settled('__fetches.length===0 && __fetchWaiters.size===0', 'Tools refresh');
+            assert.equal(await evaluate('document.activeElement.id'), 'tool-close', 'Tools focuses Close on open');
+            assert.deepEqual(await evaluate(`__fetchLog.slice(${start}).filter(r=>r.method==='GET').map(r=>r.url).sort()`),
+                ['/api/monitor/list','/api/rdp/settings'], 'each open refreshes displays and input permission once');
+        }
+        async function closeTools() {
+            await click('#tool-close');
+            assert.equal(await evaluate('document.getElementById("remote-tools-modal").getClientRects().length'), 0, 'Close dismisses Tools');
+        }
+        await openTools();
+        const panels = await evaluate('[...document.querySelectorAll("#tool-nav [data-panel]")].map(b=>b.dataset.panel)');
+        assert.ok(panels.includes('session') && panels.includes('stream') && panels.includes('clipboard'));
+        for (const panel of panels) {
+            await click(`#tool-nav [data-panel="${panel}"]`);
+            assert.equal(await evaluate('document.querySelector("#tool-nav [aria-pressed=true]").dataset.panel'), panel);
+            assert.ok(await pointFor('#remote-tools-modal .rdp-dialog-header #setting-view-only[role=switch]'), `View only is reachable from ${panel}`);
+        }
+        await click('#tool-nav [data-panel="stream"]');
         await click('#setting-view-only');
         current = await state();
         assert.equal(current.disabled, true, 'switch cannot submit twice during save');
@@ -160,19 +198,21 @@ async function main() {
         assert.deepEqual([current.checked, current.enabled], [false, true]);
         assert.deepEqual([current.width, current.height], [17, 23], 'control cursor returns to original dimensions');
         assert.equal(JSON.parse((await request('/api/rdp/settings')).body).allow_input, true, 'View only off persists allow_input:true');
-        await evaluate('showRemoteDialog("rdp-settings-modal",false);canvas.width=640;canvas.height=480;document.getElementById("loading-txt").style.display="none";setZoom(1);true');
+        await closeTools();
+        await evaluate('canvas.width=640;canvas.height=480;desktopFrameReady=true;document.getElementById("loading-txt").style.display="none";setZoom(1);true');
         const surface = await evaluate('(()=>{const r=interactionLayer.getBoundingClientRect();return {x:r.x+r.width*.4,y:r.y+r.height*.4};})()');
         await call('Input.dispatchMouseEvent', { type: 'mouseMoved', ...surface });
         assert.equal((await state()).visibility, 'hidden', 'desktop control mode uses the normal system cursor');
         await settled('__fetches.length===0', 'allowed pointer fixture');
-        await evaluate('toggleSettingsModalRDP();true');
-        await settled('__fetches.length===0', 'settings reload');
+        await openTools();
+        await click('#tool-nav [data-panel="clipboard"]');
         await click('#setting-view-only');
         assert.equal((await state()).enabled, false, 'View only immediately stops input before save response');
         await settled('!document.getElementById("setting-view-only").disabled', 'View only save');
         assert.equal(JSON.parse((await request('/api/rdp/settings')).body).allow_input, false, 'View only on persists allow_input:false');
         assert.equal((await request('/api/monitor/action', {method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'key',key:'Enter',monitor:1})})).status, 403, 'actual binary rejects remote input when View only is enabled');
-        await evaluate('showRemoteDialog("rdp-settings-modal",false);__fetchLog.length=0;true');
+        await closeTools();
+        await evaluate('desktopFrameReady=true;__fetchLog.length=0;true');
         await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: surface.x + 20, y: surface.y + 20 });
         current = await state();
         assert.deepEqual([current.visibility, current.width, current.height], ['visible', 12, 16], 'mouse displays the small slashed view-only cursor');
@@ -197,47 +237,59 @@ async function main() {
         await evaluate('setZoom(zoomLevel*1.25);true');
         assert.ok((await evaluate('zoomLevel')) > zoomBefore, 'View only retains local zoom controls');
         failSave = true;
-        await evaluate('toggleSettingsModalRDP();true');
-        await settled('__fetches.length===0', 'failure dialog load');
+        await openTools();
         await click('#setting-view-only');
         await settled('!document.getElementById("setting-view-only").disabled', 'failed save handled');
         current = await state();
         assert.deepEqual([current.checked, current.enabled], [true, false], 'failed save restores confirmed View only state');
+        assert.equal(current.statusVisible, true, 'save errors are visible in Tools');
         assert.match(current.status, /Injected settings failure/);
         assert.equal(JSON.parse((await request('/api/rdp/settings')).body).allow_input, false, 'failed save keeps persisted permission');
         failSave = false;
         await click('#setting-view-only');
         await settled('!document.getElementById("setting-view-only").disabled', 're-enable control for cleanup regression');
         const press = async () => {
-            await evaluate('sendAction("mousedown",{button:"left",x_percent:.4,y_percent:.4});true');
+            await evaluate('desktopFrameReady=true;sendAction("mousedown",{button:"left",x_percent:.4,y_percent:.4});true');
             await settled('desktopHttpPending===0', 'HTTP press finishes');
         };
         await press();
         failedReleases = 1;
         await evaluate('sendAction("mouseup",{button:"left",x_percent:.4,y_percent:.4});true');
-        await settled('desktopHttpPending===0', 'failed ordinary release');
-        assert.equal(await evaluate('desktopHttpButtons.size'), 1, 'failed ordinary release remains tracked in full client');
+        // Answer only the original request. Leave the automatic retry pending
+        // so that View only has to wait for it before changing the permission.
+        await pump();
+        const pendingRelease = '__fetches.some(r=>r.url==="/api/monitor/action" && JSON.parse(r.body).action==="mouseup")';
+        await until(() => evaluate(pendingRelease), 'automatic release retry');
+        assert.deepEqual(await evaluate('[desktopHttpButtons.size,desktopHttpPending]'), [1, 1], 'unconfirmed release remains tracked');
         failedReleases = 1;
         await click('#setting-view-only');
+        assert.equal(await evaluate('__fetches.some(r=>r.method==="PUT")'), false, 'permission save waits for release');
         await settled('!document.getElementById("setting-view-only").disabled', 'cleanup transient failure and retry');
+        const drag = await evaluate('__fetchLog.filter(r=>r.url==="/api/monitor/action").map(r=>JSON.parse(r.body)).slice(-4)');
+        assert.deepEqual(drag.map(item => item.action), ['mousedown', 'mouseup', 'mouseup', 'mouseup']);
+        assert.ok(Number.isSafeInteger(drag[0].drag_id) && drag.every(item => item.drag_id === drag[0].drag_id));
+        assert.ok(drag.slice(2).every(item => !('x_percent' in item || 'y_percent' in item)), 'retry releases in place');
         assert.equal(await evaluate('desktopHttpButtons.size'), 0, 'confirmed cleanup clears tracked press');
         assert.equal(JSON.parse((await request('/api/rdp/settings')).body).allow_input, false);
         await click('#setting-view-only');
         await settled('!document.getElementById("setting-view-only").disabled', 're-enable for persistent cleanup failure');
         await press();
         failedReleases = 3;
+        const writesBeforeFailure = await evaluate('__fetchLog.filter(r=>r.method==="PUT").length');
         await click('#setting-view-only');
         await settled('!document.getElementById("setting-view-only").disabled', 'persistent cleanup failure rollback');
         current = await state();
         assert.deepEqual([current.checked, current.enabled], [false, true], 'failed release restores confirmed control mode');
+        assert.equal(current.statusVisible, true, 'release errors are visible in Tools');
         assert.match(current.status, /release remote mouse/);
+        assert.equal(await evaluate('__fetchLog.filter(r=>r.method==="PUT").length'), writesBeforeFailure, 'failed cleanup prevents a permission write');
         assert.equal(JSON.parse((await request('/api/rdp/settings')).body).allow_input, true, 'failed cleanup never disables server input');
         await click('#setting-view-only');
         await settled('!document.getElementById("setting-view-only").disabled', 'cleanup retry after rollback');
         assert.equal(await evaluate('desktopHttpButtons.size'), 0);
         assert.equal(JSON.parse((await request('/api/rdp/settings')).body).allow_input, false);
         assert.deepEqual(errors, [], 'complete shipped client has no uncaught browser exception');
-        console.log('View only release Chromium passed: full embedded client, real persisted inverse settings, pending/failure states, slashed mouse/touch cursor and blocked pointer/keyboard input.');
+        console.log('View only Chromium passed: embedded Tools header, real persisted inverse settings, pending/failure states, slashed mouse/touch cursor and blocked pointer/keyboard input.');
     } finally {
         socket?.close();
         await stop(chrome);

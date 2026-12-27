@@ -1,8 +1,9 @@
 // Linux end-to-end Remote regression: embedded HTML, cookie login, real browser
 // WebSockets, native X11 capture and the page's real decoder. No fetch, socket,
 // display-list or renderer stubs. Requires Xvfb, xsetroot and Chromium (Node 22+).
-// node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
-// NATIVE_REMOTE_RELAY=1 runs the same browser checks through an outbound relay.
+// Both JPEG paths also test Remote Tools. Isolate X11 discovery and the clipboard:
+// bwrap --bind / / --dev /dev --unshare-net --tmpfs /tmp --dir /tmp/opencode --tmpfs /run/user node tests/remote_connection_browser_smoke.cjs ./target/debug/winmng
+// NATIVE_REMOTE_RELAY=1 runs the connection checks through an outbound relay.
 // NATIVE_REMOTE_H264=1 verifies the built-in Rust H.264 path without FFmpeg.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
@@ -56,6 +57,7 @@ async function main() {
     const nativeH264 = process.env.NATIVE_REMOTE_H264 === '1';
     const expectedCodec = nativeH264 ? 'h264' : 'jpeg';
     let xvfb, server, relay, chrome, socket, evaluate;
+    let settingsPuts = 0;
     let xvfbOutput = '', serverOutput = '', relayOutput = '', chromeOutput = '';
     const exceptions = [], consoleErrors = [], networkSockets = new Map(), pending = new Map();
     try {
@@ -111,11 +113,13 @@ async function main() {
             base = relayBase + machine.connect_url.replace(/\/$/, '');
         } else base = await until(() => serverOutput.match(/listening on (http:\/\/[^\s]+)/)?.[1], 'manager listen');
 
+        // Minimal build hosts can lack LANG. Chromium needs a UTF-8 filesystem
+        // locale for Vietnamese file chooser paths and downloaded names.
         chrome = spawn(process.env.CHROMIUM || 'google-chrome', [
             '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
             '--disable-dev-shm-usage', '--disable-background-timer-throttling',
             '--remote-debugging-port=0', `--user-data-dir=${path.join(temporary, 'profile')}`, 'about:blank'
-        ], { cwd: isolated, env, stdio: ['ignore', 'ignore', 'pipe'] });
+        ], { cwd: isolated, env: { ...env, LANG: 'C.UTF-8', LC_ALL: 'C.UTF-8' }, stdio: ['ignore', 'ignore', 'pipe'] });
         chrome.stderr.on('data', bytes => { chromeOutput += bytes; });
         chrome.on('error', error => { chromeOutput += error.stack; });
         const browserUrl = await until(() => chromeOutput.match(/DevTools listening on (ws:\/\/[^\s]+)/)?.[1], 'Chromium debugger');
@@ -149,7 +153,12 @@ async function main() {
                 exceptions.push(params.exceptionDetails.exception?.description || params.exceptionDetails.text);
             } else if (message.method === 'Runtime.consoleAPICalled' && params.type === 'error') {
                 consoleErrors.push(params.args.map(arg => arg.description || arg.value).join(' '));
+            } else if (message.method === 'Network.requestWillBeSent' && params.request.method === 'PUT'
+                && new URL(params.request.url).pathname.endsWith('/api/rdp/settings')) {
+                settingsPuts++;
             } else if (message.method === 'Network.webSocketCreated') {
+                // Ignore unrelated dashboard metrics from the login redirect.
+                if (!/\/ws\/rdp(?:\/input)?$/.test(new URL(params.url).pathname)) return;
                 networkSockets.set(params.requestId, { id: params.requestId, url: params.url,
                     created: null, received: [], sent: [], binary: [], errors: [] });
             } else if (message.method?.startsWith('Network.webSocket')) {
@@ -193,7 +202,7 @@ async function main() {
         await call('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
             window.__remoteConnectionEvents=[];
             const seen=new WeakSet(); let nextId=0;
-            setInterval(()=>{try {
+            window.__observeRemoteConnection=setInterval(()=>{try {
                 if(typeof wsConn==='undefined'||!wsConn||seen.has(wsConn))return;
                 const socket=wsConn,id=++nextId;seen.add(socket);
                 const log=(type,extra={})=>__remoteConnectionEvents.push({id,type,at:performance.now(),url:socket.url,...extra});
@@ -249,19 +258,41 @@ async function main() {
         assert.ok(!first.received.some(frame => frame.value.type === 'codec_fallback'), 'the requested encoder must work, not silently fall back');
         await until(() => first.sent.some(frame => frame.value.type === 'frame_ack'), 'browser acknowledges a successfully decoded image');
         await evaluate('window.__originalDesktopSocket=wsConn;true');
-        assert.deepEqual(await evaluate(`(() => {
-            const output=document.getElementById('remote-fps-overlay'),toggle=document.getElementById('setting-show-fps');
-            return [output.hidden,toggle.checked,output.textContent];
-        })()`), [true, false, '0 FPS'], 'small FPS display is opt-in, not the configured FPS');
-        await evaluate(`document.getElementById('setting-show-fps').checked=true;document.getElementById('setting-show-fps').dispatchEvent(new Event('change',{bubbles:true}));true`);
-        assert.deepEqual(await evaluate(`(() => {
-            const output=document.getElementById('remote-fps-overlay'),style=getComputedStyle(output);
-            return [output.hidden,style.pointerEvents,parseFloat(style.fontSize),JSON.parse(localStorage.getItem('rdp_config_v2')).showFps];
-        })()`), [false, 'none', 11, true], 'FPS preference persists locally and cannot intercept desktop input');
+        assert.equal(await evaluate('document.querySelectorAll("#remote-settings-btn,#rdp-settings-modal,#setting-show-fps,#remote-fps-overlay,#rdp-stream-stats").length'), 0, 'the embedded page has no legacy settings dialog or FPS badge');
+        assert.deepEqual(await evaluate('[...document.querySelectorAll("#floating-toolbar > button")].map(button=>button.id)'),
+            ['remote-tools-btn', 'keyboard-btn', 'view-controls-btn', 'fs-btn', 'toggle-keybar-btn']);
+        const hudState = () => evaluate('[document.getElementById("tool-hud").checked,document.getElementById("remote-hud").hidden]');
+        const hudFps = async () => {
+            const line = await evaluate('document.querySelector("#remote-hud:not([hidden])")?.textContent');
+            if (!line) return null;
+            const match = /^(JPEG|H\.264) · (\d+) FPS · \d+\.\d{2} Mb\/s · (?:—|\d+) ms$/.exec(line);
+            assert.ok(match, `complete connection statistics: ${line}`);
+            assert.equal(match[1], nativeH264 ? 'H.264' : 'JPEG');
+            return Number(match[2]);
+        };
+        async function toggleHud(enabled) {
+            const sent = () => videos().flatMap(video => video.sent).filter(frame => frame.value.type !== 'desktop_ping').length;
+            const before = [settingsPuts, sent()], config = await evaluate('localStorage.getItem("rdp_config_v2")');
+            await evaluate('document.getElementById("remote-tools-btn").click()');
+            assert.equal(await evaluate(`(() => {
+                const toggle=document.querySelector('#remote-tools-modal #tool-session #tool-hud');
+                return toggle.getClientRects().length && toggle.labels[0].textContent.trim();
+            })()`), 'Show connection stats', 'the Tools sidebar button opens Session');
+            await evaluate('document.getElementById("tool-hud").click();document.getElementById("tool-close").click()');
+            assert.deepEqual(await hudState(), [enabled, !enabled]);
+            assert.equal(await evaluate('document.getElementById("remote-tools-modal").getClientRects().length'), 0);
+            assert.equal(await evaluate('JSON.parse(localStorage.getItem("winmng.remote.view.v1")).hud'), enabled);
+            assert.equal(await evaluate('localStorage.getItem("rdp_config_v2")'), config, 'the HUD preserves existing stream choices');
+            assert.deepEqual([settingsPuts, sent()], before, 'the local switch sends no settings PUT or video socket message');
+        }
+        assert.deepEqual(await hudState(), [false, true], 'connection statistics are opt-in even after the first draw');
+        await toggleHud(true);
+        assert.equal(await evaluate('getComputedStyle(document.getElementById("remote-hud")).pointerEvents'), 'none', 'the HUD passes desktop input through');
         await paint('#0000ff');
         await visibleColor(2);
-        await until(() => first.binary.length >= 2, 'real changed blue frame');
-        await until(() => evaluate(`/^[1-9]\\d* FPS$/.test(document.getElementById('remote-fps-overlay').textContent)`), 'FPS counts a decoded, drawn changed frame');
+        await until(() => first.binary.length >= 2 && first.sent.filter(frame => frame.value.type === 'frame_ack').length >= 2, 'real changed blue frame and ACK');
+        const measured = await until(hudFps, 'HUD counts a decoded, drawn changed frame');
+        assert.ok(measured < 10, `sparse changes produce a measured rate below the configured 10 FPS: ${measured}`);
         const beforeIdle = first.binary.length;
         // Exceeds the five-second backend frame-stall threshold. An unchanged,
         // acknowledged desktop is idle, not broken, and must retain its socket.
@@ -271,7 +302,7 @@ async function main() {
         assert.equal(state.readyState, 1);
         assert.equal(videos().length, 1, 'idle desktop survives >5 seconds without reconnecting');
         assert.equal(first.binary.length, beforeIdle, 'idle capture does not manufacture repeat frames');
-        assert.equal(await evaluate('document.getElementById("remote-fps-overlay").textContent'), '0 FPS', 'idle FPS expires instead of showing the requested 10 FPS');
+        assert.equal(await hudFps(), 0, 'the visible HUD reports zero FPS while idle');
         assert.equal(await evaluate('wsConn===window.__originalDesktopSocket'), true);
 
         if (nativeH264) {
@@ -303,6 +334,7 @@ async function main() {
         // stale canvas contents cannot masquerade as a recovered first frame.
         await evaluate('wsConn.close(1000,"Connection browser smoke reconnect");true');
         await until(() => first.closed && evaluate('wsConn.readyState===3 && getComputedStyle(document.getElementById("loading-txt")).display!=="none"'), 'explicit disconnect shows reconnect status');
+        assert.deepEqual(await hudState(), [true, true], 'the HUD hides while disconnected');
         await paint('#00ff00');
         await until(() => videos().length === 2, 'automatic reconnect', 6000);
         const recovered = videos()[1];
@@ -315,21 +347,33 @@ async function main() {
         assert.equal(nativeH264 ? recovered.binary[0].annexb : recovered.binary[0].jpeg, true);
         assert.deepEqual([state.width, state.height], [640, 480]);
         assert.equal((await snapshot()).monitor, monitor);
-        assert.deepEqual(await evaluate(`[document.getElementById('setting-show-fps').checked,document.getElementById('remote-fps-overlay').hidden]`), [true, false], 'FPS setting survives stream reconnect');
+        await until(hudFps, 'the first presentation after reconnect contributes to the HUD', 4000);
+        assert.deepEqual(await hudState(), [true, false], 'the HUD returns with the first frame after reconnect');
         assert.equal(await evaluate('wsConn!==window.__originalDesktopSocket && getCurrentCfg().resolution==="854x480"'), true, 'reconnect retains stream settings');
+        // The shared Tools smoke exercises its own off → on → off sequence.
+        await toggleHud(false);
         await pause(2250);
         assert.equal(videos().length, 2, 'recovered first frame does not trigger another reconnect');
         assert.ok(isColor(await snapshot(), 1));
         assert.deepEqual(exceptions, [], exceptions.join('\n'));
         assert.deepEqual(videos().flatMap(record => record.errors), [], 'no native WebSocket transport errors');
-        const closeEvents = await evaluate('__remoteConnectionEvents.filter(event=>event.type==="close")');
+        const closeEvents = await evaluate('clearInterval(__observeRemoteConnection);__remoteConnectionEvents.filter(event=>event.type==="close")');
         assert.equal(closeEvents.length, 1, `only the explicit disconnect closes the viewer: ${JSON.stringify(closeEvents)}`);
         assert.ok(videos().every(record => !record.received.some(frame => frame.value.type === 'codec_fallback')), 'no codec fallback during scale/resolution/reconnect');
         console.log(`Remote connection Chromium smoke passed ${viaRelay ? 'through outbound relay' : 'directly'}: embedded cookie-authenticated /monitor, real X11 ${nativeH264 ? 'Rust H.264 without FFmpeg' : 'JPEG'} green→blue pixels, 6.25 s idle without reconnect, live scale/resolution on the same socket, and fresh green first frame after ${Math.round(reconnectMs)} ms reconnect. Close events: ${JSON.stringify(closeEvents)}`);
+        if (!nativeH264) {
+            await require('./remote_tools_browser.cjs')({ call, socket, evaluate, until, pause, videos, paint, visibleColor, snapshot, base, temporary, display });
+            assert.deepEqual(exceptions, [], exceptions.join('\n'));
+            assert.deepEqual(videos().flatMap(record => record.errors), [], 'no video socket errors during Tools checks');
+            console.log(`Remote Tools Chromium passed ${viaRelay ? 'through outbound relay' : 'directly'}: refresh, Vietnamese responsive layout, X11 preview, WebM recording and PNG, view-only revocation, manual and live clipboard with clipC2S off, upload/download, pause and privacy.`);
+        }
     } catch (error) {
         let page;
         if (evaluate) page = await evaluate(`({url:location.href,loading:document.getElementById('loading-txt')?.textContent,
-            stats:document.getElementById('rdp-stream-stats')?.textContent,events:window.__remoteConnectionEvents||[],
+            stats:document.getElementById('tool-report')?.textContent,events:window.__remoteConnectionEvents||[],
+            hud:document.getElementById('remote-hud')?.textContent,hidden:document.getElementById('remote-hud')?.hidden,enabled:document.getElementById('tool-hud')?.checked,
+            tools:['current','status','support','upload-status','clip-status'].map(id=>document.getElementById('tool-'+id)?.textContent),
+            picker:document.getElementById('wm-picker-status')?.textContent,
             canvas:{width:document.getElementById('screen-canvas')?.width,height:document.getElementById('screen-canvas')?.height}})`).catch(failure => ({ diagnosticError: failure.message }));
         throw new Error(`${error.stack || error}\nPage diagnostics: ${JSON.stringify(page)}\nJavaScript exceptions: ${JSON.stringify(exceptions)}\nConsole errors: ${JSON.stringify(consoleErrors)}\nNative WebSockets: ${JSON.stringify([...networkSockets.values()])}\nManager output:\n${serverOutput.slice(-16000)}\nRelay output:\n${relayOutput.slice(-8000)}\nXvfb output:\n${xvfbOutput.slice(-2000)}\nChromium output:\n${chromeOutput.slice(-4000)}`, { cause: error });
     } finally {

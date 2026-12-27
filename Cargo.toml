@@ -1,6 +1,6 @@
 [package]
 name = "winmng"
-version = "2.0.17"
+version = "2.0.18"
 edition = "2024"
 rust-version = "1.95"
 description = "Lightweight native Rust server manager and forwarding relay"
@@ -73,3 +73,8 @@ strip = "symbols"
 [profile.dev]
 debug = 0
 incremental = false
+
+# Keep CPU H.264 usable on the debug server when streaming multiple displays.
+# An unoptimized 720p encode can take seconds against a 5 s frame ACK deadline.
+[profile.dev.package.oxideav-h264]
+opt-level = 3

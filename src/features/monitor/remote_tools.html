@@ -1,0 +1,305 @@
+<style>
+    #tool-badge, #remote-hud, #remote-resume {
+        position: absolute; color: white; background: #101820df; z-index: 31;
+        border: 1px solid #ffffff40; border-radius: 9px; font: 13px/1.35 system-ui,sans-serif;
+        padding: 8px 12px; max-width: calc(100% - 32px); overflow-wrap: anywhere; box-sizing: border-box;
+    }
+    #remote-tools-btn svg { vertical-align: middle; pointer-events: none; }
+    #remote-tools-btn.attention { color: #dc4352; }
+    #tool-badge, #remote-resume { left: 50%; transform: translateX(-50%); }
+    #tool-badge, #remote-hud { pointer-events: none; user-select: none; font-variant-numeric: tabular-nums; }
+    #tool-badge { top: max(6px, env(safe-area-inset-top)); color: #ffb2b2; white-space: nowrap; }
+    #tool-badge:empty { display: none; }
+    #remote-hud {
+        left: max(8px, env(safe-area-inset-left)); bottom: calc(8px + var(--remote-keybar-height, 0px));
+        padding: 5px 8px; font-size: 11px; max-width: calc(100% - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    }
+    #remote-toolbar-dock[data-side="left"] ~ #remote-hud { left: auto; right: max(8px, env(safe-area-inset-right)); }
+    #remote-resume { top: 46%; z-index: 40; padding: 14px 20px; cursor: pointer; touch-action: manipulation; }
+    #monitor-wrapper[data-paused] #remote-viewport, #monitor-wrapper[data-paused] #remote-controls { pointer-events: none; }
+    #monitor-wrapper[data-paused] #remote-controls, #monitor-wrapper[data-paused] #remote-cursor-layer,
+    #monitor-wrapper[data-paused] #loading-txt { visibility: hidden; }
+    #monitor-wrapper[data-paused="private"] #screen-canvas { visibility: hidden; }
+    #monitor-wrapper[data-paused] #remote-toolbar-dock { display: none; }
+    #remote-tools-modal {
+        position: fixed; inset: 0; z-index: 1250; box-sizing: border-box; padding: 12px;
+        align-items: center; justify-content: center; background: #0008; backdrop-filter: blur(2px);
+    }
+    .rdp-dialog {
+        box-sizing: border-box; width: 526px; max-width: 100%; max-height: 100%; padding: 16px;
+        display: flex; flex-direction: column; overflow: hidden; font-size: 14px;
+        background: var(--card-bg); color: var(--text-color); border: 1px solid var(--card-border);
+        border-radius: 14px; box-shadow: 0 10px 25px #0003;
+    }
+    .rdp-dialog-header { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+    #tool-title { margin: 0 auto 0 0; font-size: 18px; font-weight: 600; }
+    .rdp-dialog-header .close-btn { flex: 0 0 auto; margin: -6px -8px -6px 0; }
+    #remote-tools-modal [hidden] { display: none !important; }
+    #tool-current, #tool-status, #tool-folder, #tool-encoders, #tool-report { overflow-wrap: anywhere; font-size: 13px; }
+    #tool-current { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin: 0 0 12px; flex-shrink: 0; }
+    #tool-body { overflow: auto; overscroll-behavior: contain; padding: 3px; margin: -3px; min-height: 0; }
+    #tool-nav, .rdp-profiles { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 5px; }
+    #tool-nav { margin-bottom: 14px; }
+    #remote-tools-modal button:not(.close-btn) { box-sizing: border-box; font: inherit; min-height: 40px; border-radius: 7px; padding: 8px 10px; touch-action: manipulation; overflow-wrap: anywhere; }
+    #remote-tools-modal #tool-nav button, #remote-tools-modal .rdp-profiles button { padding: 7px 4px; font-size: 13px; }
+    #tool-nav button[aria-pressed="true"] { background: var(--primary); border-color: transparent; color: white; }
+    .rdp-profiles button[aria-pressed="true"] { color: var(--primary); border-color: currentColor; background: color-mix(in srgb, var(--primary) 10%, var(--card-bg)); }
+    #remote-tools-modal button:disabled, #remote-tools-modal input:disabled { opacity: .48; cursor: default; }
+    #remote-tools-modal section { display: grid; grid-template-columns: minmax(0,1fr); gap: 10px; min-width: 0; }
+    #remote-tools-modal .tool-row, #tool-grid { display: grid; gap: 7px; grid-template-columns: repeat(auto-fit,minmax(min(132px,100%),1fr)); }
+    .rdp-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; cursor: pointer; }
+    .rdp-toggle input { flex: 0 0 auto; width: 18px; height: 18px; accent-color: var(--primary); }
+    .rdp-dialog input[type="range"] { width: 100%; margin: 0; min-height: 24px; accent-color: var(--primary); }
+    .rdp-field {
+        display: block; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 9px 10px;
+        border-radius: 4px; border: 1px solid var(--card-border); background: var(--bg-color);
+        color: var(--text-color); font: inherit; font-size: 16px;
+    }
+    .rdp-label { display: block; margin-bottom: 6px; }
+    .rdp-status { font-size: 13px; overflow-wrap: anywhere; }
+    .rdp-display-row { display: flex; gap: 8px; }
+    .rdp-display-row select { flex: 1; }
+    .rdp-display-row select:empty, .rdp-display-row select:not(:empty) + span { display: none; }
+    .rdp-display-row span { flex: 1; align-self: center; font-size: 13px; }
+    #remote-tools-modal #tool-rescan { font-size: 20px; min-width: 42px; padding: 4px; }
+    #tool-stream .tool-row > * { min-width: 0; }
+    #tool-stream .rdp-toggle { justify-content: flex-start; }
+    #tool-stream .rdp-toggle input { margin-left: auto; }
+    #tool-touch-help summary { color: var(--primary); cursor: pointer; padding: 8px 0; }
+    #remote-tools-modal p { margin: 0; line-height: 1.5; }
+    #remote-tools-modal h4 { margin: 6px 0 0; }
+    #remote-tools-modal progress { width: 100%; accent-color: var(--primary); }
+    #tool-report { line-height: 1.7; font-variant-numeric: tabular-nums; white-space: pre-line; }
+    #tool-history { width: 100%; height: 46px; background: var(--bg-color); border-radius: 6px; }
+    #tool-keys { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 5px; }
+    #tool-grid button[aria-current="true"] { border-color: var(--primary); }
+    #tool-grid img { width: 100%; aspect-ratio: 16/10; object-fit: contain; display: block; background: #000; margin-bottom: 6px; }
+    #tool-status:not(:empty) { margin-top: 12px; max-height: min(22%, 5em); overflow: auto; flex-shrink: 0; }
+    #remote-tools-modal .danger { color: #c53345; border-color: currentColor; }
+    .dark-theme #remote-tools-modal .danger { color: #ff8692; }
+    @media(max-height:420px) {
+        #remote-tools-modal .rdp-dialog { padding: 10px; }
+        #tool-current { display:none; }
+        #tool-nav { margin-bottom: 8px; }
+    }
+</style>
+<div id="tool-badge" aria-live="off"></div>
+<div id="remote-hud" hidden aria-live="off"></div>
+<button type="button" id="remote-resume" hidden></button>
+<div id="remote-tools-modal" role="dialog" aria-modal="true" aria-labelledby="tool-title" style="display:none">
+    <div class="rdp-dialog" tabindex="-1">
+        <div class="rdp-dialog-header">
+            <h3 id="tool-title" data-i18n="Tools">Tools</h3>
+            <label class="rdp-toggle">
+                <span>View only</span>
+                <input id="setting-view-only" type="checkbox" role="switch" checked onchange="toggleRemoteViewOnly().catch(() => {})">
+            </label>
+            <button type="button" class="close-btn" aria-label="Close" data-i18n-aria-label="Close" id="tool-close">&times;</button>
+        </div>
+        <div id="tool-current"></div>
+        <div id="tool-body">
+            <div id="tool-nav" role="group" aria-labelledby="tool-title">
+                <button data-panel="session">Session</button>
+                <button data-panel="stream">Stream</button>
+                <button data-panel="screens">Displays</button>
+                <button data-panel="view">View</button>
+                <button data-panel="quick">Shortcuts</button>
+                <button data-panel="media">Capture</button>
+                <button data-panel="clipboard">Clipboard</button>
+                {% if builtin_enabled('files') %}<button data-panel="files">Files</button>{% endif %}
+                <button data-panel="power">Power</button>
+            </div>
+            <section id="tool-session">
+                <div id="tool-report"></div>
+                <canvas id="tool-history" aria-label="Bitrate" data-i18n-aria-label="Bitrate" width="480" height="46"></canvas>
+                <div class="tool-row">
+                    <button id="tool-pause">Pause stream</button><button id="tool-privacy">Hide locally</button>
+                    <button id="tool-refresh">Refresh frame</button><button id="tool-reconnect">Reconnect</button>
+                    <button id="tool-copy-report">Copy report</button><button id="tool-reset">Reset counters</button>
+                    <button id="tool-probe">Check encoders</button>
+                </div>
+                <div id="tool-encoders"></div>
+                <label class="rdp-toggle"><span>Show connection stats</span><input type="checkbox" id="tool-hud" role="switch"></label>
+                <label class="rdp-toggle"><span>Pause when tab is hidden</span><input type="checkbox" id="tool-background"></label>
+                <label class="rdp-toggle"><span>Keep screen awake</span><input type="checkbox" id="tool-awake"></label>
+                <label for="tool-window">Frames in flight</label>
+                <select id="tool-window" class="rdp-field"><option value="0">Automatic</option><option>1</option><option>2</option><option>4</option></select>
+            </section>
+            <section id="tool-stream" hidden>
+                <div>
+                    <span id="rdp-profile-label" class="rdp-label" data-i18n="Stream profile">Stream profile</span>
+                    <div class="rdp-profiles" role="group" aria-labelledby="rdp-profile-label">
+                        <button data-profile="low" onclick="setStreamProfile('low')">Low data</button>
+                        <button data-profile="balanced" onclick="setStreamProfile('balanced')">Balanced</button>
+                        <button data-profile="smooth" onclick="setStreamProfile('smooth')">Smooth</button>
+                    </div>
+                </div>
+                <div class="tool-row">
+                    <label class="rdp-toggle">
+                        <span>Fast mode</span><input type="checkbox" id="setting-fast-mode" onchange="updateRDPConfig('fast_mode')">
+                        <span id="val-fast-mode">Off</span>
+                    </label>
+                    <label class="rdp-toggle">
+                        <span>Turbo mode</span><input type="checkbox" id="setting-turbo-mode" onchange="updateRDPConfig('turbo_mode')">
+                        <span id="val-turbo-mode">Off</span>
+                    </label>
+                </div>
+                <p id="rdp-quality-hint" class="rdp-status" hidden>Changing quality or FPS turns off Fast and Turbo.</p>
+                <div>
+                    <label for="setting-fps" class="rdp-label">FPS: <b id="val-fps">30</b></label>
+                    <input type="range" id="setting-fps" min="1" max="120" value="30" oninput="document.getElementById('val-fps').textContent=this.value" onchange="updateRDPQuality()">
+                </div>
+                <div>
+                    <label for="setting-quality" class="rdp-label"><span id="rdp-quality-label">JPEG quality</span>: <b id="val-quality">70</b>%</label>
+                    <input type="range" id="setting-quality" min="10" max="100" value="70" oninput="document.getElementById('val-quality').textContent=this.value" onchange="updateRDPQuality()">
+                </div>
+                <div class="tool-row">
+                    <div>
+                        <label for="setting-resolution" class="rdp-label">Stream limit</label>
+                        <select id="setting-resolution" class="rdp-field" onchange="updateRDPConfig('resolution')">
+                            <option value="auto" data-i18n="Auto (Scale)">Auto (Scale)</option>
+                            <option value="1920x1080">1920x1080</option><option value="1600x900">1600x900</option>
+                            <option value="1366x768">1366x768</option><option value="1280x720">1280x720</option><option value="854x480">854x480</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label for="setting-scale" class="rdp-label"><span>Scale</span>: <b id="val-scale">70</b>%</label>
+                        <input type="range" id="setting-scale" min="10" max="100" value="70" oninput="document.getElementById('val-scale').textContent=this.value" onchange="updateRDPConfig()">
+                    </div>
+                </div>
+                <div>
+                    <label for="setting-codec" class="rdp-label">Codec</label>
+                    <select id="setting-codec" class="rdp-field" onchange="updateRDPConfig('codec')">
+                        <option value="jpeg" data-i18n="JPEG (built-in)">JPEG (built-in)</option>
+                        <option value="h264">H.264</option>
+                    </select>
+                    <p id="rdp-codec-status" class="rdp-status" role="status" aria-live="polite"></p>
+                </div>
+                <div id="setting-encoder-group" style="display:none">
+                    <label for="setting-encoder" class="rdp-label">Encoder</label>
+                    <select id="setting-encoder" class="rdp-field" onchange="updateRDPConfig('encoder')">
+                        <option value="auto" data-i18n="Auto (Rust CPU, built-in)">Auto (Rust CPU, built-in)</option>
+                        <option value="cpu" data-i18n="CPU (Rust, built-in)">CPU (Rust, built-in)</option>
+                        <option value="rust" data-i18n="Rust (CPU, built-in)">Rust (CPU, built-in)</option>
+                        <option value="libx264" data-i18n="FFmpeg / libx264 (optional)">FFmpeg / libx264 (optional)</option>
+                        <option value="gpu" data-i18n="Auto GPU">Auto GPU</option>
+                        <option value="h264_nvenc">NVIDIA NVENC</option>
+                        <option value="h264_qsv">Intel QSV</option>
+                        <option value="h264_amf">AMD AMF</option>
+                        <option value="h264_vaapi">Intel/AMD VAAPI</option>
+                    </select>
+                </div>
+                <div id="setting-preset-group" style="display:none">
+                    <label for="setting-preset" class="rdp-label">Preset</label>
+                    <select id="setting-preset" class="rdp-field" onchange="updateRDPConfig('preset')">
+                        <option value="auto" data-i18n="Automatic">Automatic</option>
+                        <option value="low-latency" data-i18n="Low latency">Low latency</option>
+                        <option value="ultrafast">Ultrafast</option>
+                        <option value="superfast">Super fast</option>
+                        <option value="veryfast">Very fast</option>
+                        <option value="faster">Faster</option>
+                        <option value="fast">Fast</option>
+                        <option value="medium">Medium</option>
+                        <option value="slow">Slow</option>
+                        <option value="slower">Slower</option>
+                        <option value="veryslow">Very slow</option>
+                        <option value="fastest">Fastest</option>
+                        <option value="slowest">Slowest</option>
+                        <option value="speed">Speed</option>
+                        <option value="balanced" data-i18n="Balanced">Balanced</option>
+                        <option value="quality">Quality</option>
+                        <option value="p1">NVENC P1</option><option value="p2">NVENC P2</option>
+                        <option value="p3">NVENC P3</option><option value="p4">NVENC P4</option>
+                        <option value="p5">NVENC P5</option><option value="p6">NVENC P6</option><option value="p7">NVENC P7</option>
+                    </select>
+                </div>
+            </section>
+            <section id="tool-view" hidden>
+                <div class="tool-row">
+                    <button id="tool-fit">Fit screen</button><button id="tool-width">Fit width</button><button id="tool-height">Fit height</button>
+                    <button id="tool-native">Actual pixels</button><button id="tool-center">Center view</button><button id="tool-cursor">Find pointer</button>
+                </div>
+                <label class="rdp-toggle"><span>Sharp pixels</span><input type="checkbox" id="tool-sharp"></label>
+                <label class="rdp-toggle"><span>High contrast</span><input type="checkbox" id="tool-contrast"></label>
+                <label class="rdp-toggle"><span>Large touch pointer</span><input type="checkbox" id="tool-large"></label>
+                <label class="rdp-toggle"><span>Follow pointer</span><input type="checkbox" id="tool-follow" checked></label>
+                <label class="rdp-toggle"><span>Reverse scrolling</span><input type="checkbox" id="tool-reverse"></label>
+                <label class="rdp-toggle"><span>More time for double-tap (420 ms)</span><input type="checkbox" id="tool-relaxed"></label>
+                <label for="tool-speed">Touch speed</label><input type="range" min="25" max="250" step="5" value="100" id="tool-speed">
+                <button id="tool-default-view">Reset view</button>
+                <details id="tool-touch-help">
+                    <summary data-i18n="Touch controls">Touch controls</summary>
+                    <p>Slide one finger to move the pointer; tap to left-click. Tap with two fingers to right-click, or slide them up/down to scroll. Pinch to zoom. Double-tap and hold to drag. Use the sidebar to adjust zoom or fit the screen. Ctrl + mouse wheel also zooms.</p>
+                </details>
+            </section>
+            <section id="tool-screens" hidden>
+                <label for="setting-monitor">Monitor</label>
+                <div class="rdp-display-row">
+                    <select id="setting-monitor" class="rdp-field" onchange="updateRDPConfig('monitor')"></select>
+                    <span id="rdp-display-status"></span>
+                    <button id="tool-rescan" disabled title="Refresh displays" aria-label="Refresh displays" data-i18n-title="Refresh displays" data-i18n-aria-label="Refresh displays">↻</button>
+                </div>
+                <div class="tool-row" id="tool-cycle"><button id="tool-previous">Previous display</button><button id="tool-next">Next display</button></div>
+                <label class="rdp-toggle" id="tool-preview-options"><span>Refresh previews every 5 seconds</span><input type="checkbox" id="tool-preview-auto"></label>
+                <div id="tool-grid"></div>
+                <div class="tool-row" id="tool-pages" hidden><button id="tool-prev-page">Previous page</button><button id="tool-next-page">Next page</button></div>
+            </section>
+            <section id="tool-quick" hidden>
+                <label class="rdp-toggle"><span>Show shortcut keys</span><input id="setting-show-keybar" type="checkbox" checked></label>
+                <div class="tool-row" id="tool-shortcuts"></div>
+                <div id="tool-keys"></div>
+                <label for="tool-type">Type on the remote desktop</label>
+                <textarea id="tool-type" class="rdp-field" rows="3" autocomplete="off" spellcheck="false" maxlength="4096"></textarea>
+                <button id="tool-send-text" data-control>Send text</button>
+            </section>
+            <section id="tool-media" hidden>
+                <label class="rdp-toggle"><span>Toggle audio</span><input id="setting-audio" type="checkbox" disabled onchange="toggleAudio()"></label>
+                <label for="tool-volume">Audio volume</label><input type="range" min="0" max="100" value="100" id="tool-volume">
+                <div class="tool-row">
+                    <button id="tool-png">Save PNG</button><button id="tool-jpeg">Save JPEG</button><button id="tool-image">Copy image</button>
+                    <button id="tool-pip">Picture-in-Picture</button>
+                </div>
+                <h4>Screen recording</h4>
+                <p>Video only, saved here. Up to 10 minutes or 128 MiB. Save before leaving.</p>
+                <output id="tool-record-info"></output>
+                <div class="tool-row"><button id="tool-record">Record</button><button id="tool-record-pause">Pause recording</button><button id="tool-save">Stop and save</button><button id="tool-discard" class="danger">Discard</button></div>
+                <p id="tool-support"></p>
+            </section>
+            <section id="tool-clipboard" hidden>
+                <label for="tool-text">Text preview</label>
+                <textarea id="tool-text" class="rdp-field" rows="5" autocomplete="off" spellcheck="false" maxlength="4194304"></textarea>
+                <div class="tool-row"><button id="tool-local">Read local</button><button id="tool-fetch">Read remote</button><button id="tool-copy">Copy locally</button><button id="tool-send" data-control>Set remote clipboard</button><button id="tool-clear">Clear preview</button></div>
+                <label class="rdp-toggle"><span>Server → Client</span><input id="tool-receive" type="checkbox"></label>
+                <label class="rdp-toggle"><span>Client → Server</span><input id="tool-paste" type="checkbox" data-control></label>
+                <label class="rdp-toggle"><span>Sync local changes while focused</span><input id="tool-live" type="checkbox" data-control></label>
+                <p>Live sync sends new clipboard text to this desktop. It stops on disconnect or display change.</p>
+                <p id="tool-clip-status" class="rdp-status" role="status" aria-live="polite"></p>
+            </section>
+            {% if builtin_enabled('files') %}
+            <section id="tool-files" hidden>
+                <p>Files use the manager’s account on this host.</p>
+                <div class="tool-row"><button id="tool-folder-select" data-control>Choose folder</button><button id="tool-download">Download file</button></div>
+                <div id="tool-folder"></div>
+                <input type="file" id="tool-file" hidden multiple>
+                <div class="tool-row"><button id="tool-upload" data-control>Upload files</button><button id="tool-abort" hidden>Cancel upload</button></div>
+                <progress id="tool-progress" value="0" max="1" hidden></progress><div id="tool-upload-status" class="rdp-status" role="status"></div>
+            </section>
+            {% endif %}
+            <section id="tool-power" hidden>
+                <p id="tool-power-hint"></p>
+                <h4>Interactive session</h4>
+                <div class="tool-row"><button data-power="lock">Lock</button><button data-power="logoff" class="danger">Sign out</button></div>
+                <h4>Whole machine</h4>
+                <p>Shutdown and restart affect all users after 60 seconds. Unsaved work may be lost.</p>
+                <div class="tool-row"><button data-power="reboot" class="danger">Restart</button><button data-power="shutdown" class="danger">Shut down</button><button data-power="cancel">Cancel schedule</button></div>
+                <p id="tool-schedule"></p>
+                <div id="tool-confirm" hidden>
+                    <label for="tool-confirm-word" id="tool-prompt"></label>
+                    <input class="rdp-field" type="text" id="tool-confirm-word" autocapitalize="none" autocomplete="off" spellcheck="false">
+                    <div class="tool-row"><button id="tool-confirm-no">Back</button><button id="tool-confirm-yes" class="danger" disabled>Confirm</button></div>
+                </div>
+            </section>
+        </div>
+        <div id="tool-status" role="status" aria-live="polite"></div>
+    </div>
+</div>

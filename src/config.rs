@@ -69,8 +69,7 @@ pub struct RemoteDesktopConfig {
     pub fps: u32,
     /// JPEG quality, bounded to 10..=100.
     pub quality: u8,
-    /// Turbo mode: send every captured frame immediately, even unchanged
-    /// pixels, for maximum FPS on fast links at higher CPU cost.
+    /// Turbo mode: 60 FPS at high quality, with idle frame suppression.
     pub turbo_mode: bool,
     /// Capture scale, bounded to 0.1..=1.0.
     pub scale: f64,
@@ -84,6 +83,8 @@ pub struct RemoteDesktopConfig {
     pub fast_mode: bool,
     /// Input injection is opt-in because it grants control of the desktop.
     pub allow_input: bool,
+    /// Local operator opt-in only. The browser settings API cannot enable this.
+    pub allow_power: bool,
 }
 
 impl Default for RemoteDesktopConfig {
@@ -99,6 +100,7 @@ impl Default for RemoteDesktopConfig {
             fast_mode: false,
             turbo_mode: false,
             allow_input: false,
+            allow_power: false,
         }
     }
 }

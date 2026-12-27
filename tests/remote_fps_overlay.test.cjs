@@ -1,29 +1,25 @@
-require('./source_paths.cjs').withSourceTemplates(['monitor.html'], () => {
+require('./source_paths.cjs').withSourceTemplates(['monitor.html', 'remote_tools.html'], () => {
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const test = require('node:test');
 const { sourcePath } = require('./source_paths.cjs');
 const html = fs.readFileSync(sourcePath('monitor.html'), 'utf8');
-function section(start, end) {
-    const from = html.indexOf(start), to = html.indexOf(end, from);
-    assert.ok(from >= 0 && to > from, `client section exists: ${start}`);
-    return html.slice(from, to);
-}
+const tools = fs.readFileSync(require.resolve('../static/remote-tools.js'), 'utf8');
+const markup = fs.readFileSync(sourcePath('remote_tools.html'), 'utf8');
 const tick = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
-function fixture({ enabled = true, supported = true, drawError = false } = {}) {
+function fixture({ supported = true, drawError = false } = {}) {
     let now = 0, current = true, nextId = 0;
-    const intervals = new Map(), animations = new Map(), timers = new Map(), images = [], decoders = [], draws = [], failures = [], rendered = [];
-    const output = { hidden: !enabled, textContent: '0 FPS', set innerHTML(_) { assert.fail('FPS must use textContent'); } };
-    const document = { visibilityState: 'visible' };
+    const animations = new Map(), timers = new Map(), images = [], decoders = [], draws = [], failures = [], rendered = [];
+    const document = { hidden: false }, canvas = { width: 0, height: 0 };
     const sandbox = vm.createContext({
-        document, performance: { now: () => now }, ArrayBuffer, Blob,
-        URL: { createObjectURL: () => 'blob:fps-test', revokeObjectURL() {} },
+        window: {}, document, canvas, desktopFrameReady: false, loading: { textContent: 'Waiting' }, remoteText: k => k,
+        performance: { now: () => now }, ArrayBuffer, Blob,
+        URL: { createObjectURL: () => 'blob:stats-test', revokeObjectURL() {} },
         requestAnimationFrame(fn) { const id = ++nextId; animations.set(id, fn); return id; },
         cancelAnimationFrame(id) { animations.delete(id); },
-        setInterval(fn, delay) { const id = ++nextId; intervals.set(id, { fn, delay }); return id; },
-        clearInterval(id) { intervals.delete(id); },
+        setInterval() { assert.fail('statistics must share the existing connection tick'); },
         setTimeout(fn, delay) { const id = ++nextId; timers.set(id, { fn, delay }); return id; },
         clearTimeout(id) { timers.delete(id); },
         Image: class {
@@ -45,18 +41,17 @@ function fixture({ enabled = true, supported = true, drawError = false } = {}) {
             }
         }
     });
-    vm.runInContext(section('    function createDesktopFpsMeter(', '    function normalizeStreamChoices(')
-        + section('    function createDesktopFrameRenderer(', '    const AUDIO_SR ='), sandbox);
-    const meter = sandbox.createDesktopFpsMeter(output, () => current);
-    meter.sync();
-    const renderer = sandbox.createDesktopFrameRenderer({ width: 0, height: 0 },
+    vm.runInContext(tools, sandbox);
+    vm.runInContext(html.slice(html.indexOf('    function createDesktopFrameRenderer('), html.indexOf('    const AUDIO_SR =')), sandbox);
+    const stats = sandbox.createRemoteStatistics();
+    const renderer = sandbox.createDesktopFrameRenderer(canvas,
         { drawImage(image) { if (drawError) throw new Error('canvas draw failed'); draws.push(image); } }, () => current,
-        codec => { failures.push(codec); meter.reset(); }, codec => { rendered.push(codec); meter.rendered(codec); }, () => true, () => false);
-    return { sandbox, meter, renderer, output, document, intervals, animations, timers, images, decoders, draws, failures, rendered,
-        time(value) { now = value; },
-        refresh(value = now) { now = value; for (const { fn } of [...intervals.values()]) fn(); },
-        present(value = now) {
-            now = value;
+        codec => { failures.push(codec); stats.closed(); }, codec => {
+            rendered.push(codec); stats.rendered(codec, !sandbox.desktopFrameReady); sandbox.desktopFrameReady = true;
+        }, () => true, () => false);
+    return { stats, renderer, document, animations, timers, images, decoders, draws, failures, rendered,
+        sample(ms = 1000) { now += ms; stats.sample(now); return Number(/(\d+) FPS/.exec(stats.line())[1]); },
+        present() {
             const pending = [...animations.values()]; animations.clear();
             for (const fn of pending) fn(now);
         },
@@ -77,65 +72,57 @@ function h264(sequence = 1) {
         width: 17, height: 19, coded_width: 18, coded_height: 20, stream_id: 1, sequence, timestamp: sequence * 1000, key: true, packet_bytes: data.byteLength } };
 }
 
-test('FPS is a small, non-interactive, hidden-by-default wrapper overlay and an existing-dialog option', () => {
-    assert.match(html, /<div id="remote-fps-overlay" hidden[^>]*aria-live="off">0 FPS<\/div>/);
-    assert.match(html, /<input id="setting-show-fps" type="checkbox" role="switch" onchange="toggleDesktopFps\(\)">/);
-    const style = section('    #remote-fps-overlay {', '    #remote-controls {');
-    assert.match(style, /position: absolute/);
-    assert.match(style, /pointer-events: none/);
-    assert.match(style, /font: 11px/);
-    assert.match(style, /safe-area-inset-top/);
-    const markup = section('<div id="monitor-wrapper">', '    <div id="remote-viewport">');
-    assert.ok(markup.includes('id="remote-fps-overlay"'), 'a wrapper child stays visible when the desktop pans, zooms or goes fullscreen');
-    assert.match(html, /"Show FPS": "Hiện FPS"/);
+test('Tools owns the only settings dialog, statistics HUD and clipboard switches', () => {
+    const page = html.replace("{% include 'remote_tools.html' %}", markup);
+    assert.doesNotMatch(page + tools, /rdp-settings-modal|remote-settings-btn|remote-fps-overlay|setting-show-fps|[dD]esktopFps|rdp-stream-stats|toggleSettingsModalRDP|tool-settings|setting-clip-|tutorial-modal/);
+    assert.equal(page.match(/role="dialog"/g).length, 1);
+    for (const id of ['remote-tools-btn','remote-tools-modal','remote-hud','tool-hud','tool-paste','tool-receive','tool-status','setting-view-only']) {
+        assert.equal(page.split(`id="${id}"`).length, 2, id);
+    }
+    assert.match(markup, /<div id="remote-hud" hidden aria-live="off"><\/div>/);
+    assert.match(markup, /#remote-hud \{ pointer-events: none/);
+    assert.match(markup, /--remote-keybar-height/);
+    assert.match(html, /const DESKTOP_RECONNECT_MS = 2000/);
+    for (const name of ['saveRemoteControls','getCurrentCfg','saveRDPConfig']) {
+        const start = html.indexOf(`    function ${name}(`);
+        assert.ok(start > 0);
+        assert.doesNotMatch(html.slice(start, html.indexOf('\n    }', start)), /showFps|show_fps|\bhud\b/);
+    }
 });
 
-test('a hidden FPS overlay allocates no interval or presentation callback', () => {
-    const f = fixture({ enabled: false });
-    f.meter.rendered('jpeg'); f.meter.rendered('h264');
-    assert.equal(f.intervals.size, 0);
-    assert.equal(f.animations.size, 0);
-    assert.equal(f.output.textContent, '0 FPS');
-});
-
-test('JPEG receipt and per-tile ACKs do not inflate displayed FPS within one presentation', () => {
+test('JPEG tiles are acknowledged immediately; session and HUD count only one presentation', () => {
     const f = fixture();
     f.renderer.push(jpeg()); f.renderer.push(jpeg(1, 2, 3, 4));
-    f.refresh(100);
-    assert.equal(f.output.textContent, '0 FPS', 'receiving and queueing JPEGs is not a displayed frame');
+    assert.equal(f.sample(), 0);
     f.images[0].complete(17, 19); f.images[1].complete(3, 4);
     assert.equal(f.draws.length, 2);
-    assert.equal(f.rendered.length, 2, 'ACK callbacks still run immediately for both rectangles');
-    assert.equal(f.animations.size, 1, 'tiles share one pending browser presentation');
-    f.refresh(200); assert.equal(f.output.textContent, '0 FPS', 'a draw awaits its browser presentation');
-    f.present(210); f.refresh(250);
-    assert.equal(f.output.textContent, '1 FPS');
-    for (let tile = 0; tile < 8; tile++) f.meter.rendered('jpeg');
-    f.present(310); f.refresh(500);
-    assert.equal(f.output.textContent, '2 FPS', 'the next presentation contributes one, not eight tile acknowledgements');
+    assert.deepEqual(f.rendered, ['jpeg', 'jpeg']);
+    assert.equal(f.animations.size, 1);
+    assert.equal(f.sample(), 0, 'both draws are awaiting presentation');
+    f.present(); f.stats.received(250000); f.stats.format('builtin'); f.stats.pong(21.6);
+    assert.equal(f.sample(), 1);
+    assert.equal(f.stats.line(), 'JPEG · 1 FPS · 2.00 Mb/s · 22 ms');
+    assert.equal(f.stats.report().split('\n')[0], f.stats.line());
+    assert.match(f.stats.report(), /17×19 · builtin · 0.24 MiB\n00:00:03 · 2 frames/);
+    assert.equal(f.sample(), 0, 'static image');
 });
 
-test('H264 ACKs and decoder draining stay immediate while rapid draws count only one presentation', async () => {
+test('H264 decoder draining and ACKs stay immediate while rapid draws share a presentation', async () => {
     const f = fixture(), packet = h264();
     f.renderer.push(packet.meta); f.renderer.push(packet.data); await tick();
     const next = h264(2);
     f.renderer.push(next.meta); f.renderer.push(next.data);
-    f.refresh(100);
-    assert.equal(f.output.textContent, '0 FPS', 'metadata and decoder submission do not count');
-    const frame = f.decoders[0].emit();
-    assert.equal(frame.closed, true);
-    assert.equal(f.draws.length, 1);
-    assert.deepEqual(f.rendered, ['h264']);
+    assert.equal(f.sample(), 0);
+    assert.equal(f.decoders[0].emit().closed, true);
     assert.equal(f.decoders[0].chunks.length, 2, 'the next decode starts before the browser presentation');
-    const second = f.decoders[0].emit();
-    assert.equal(second.closed, true);
+    assert.equal(f.decoders[0].emit().closed, true);
     assert.equal(f.draws.length, 2);
-    assert.deepEqual(f.rendered, ['h264', 'h264'], 'both completion/ACK callbacks run before presentation');
-    assert.equal(f.animations.size, 1, 'overwritten H264 draws share one browser presentation');
-    f.refresh(200); assert.equal(f.output.textContent, '0 FPS', 'successful decode is not yet presentation');
-    f.present(210); f.refresh(250); assert.equal(f.output.textContent, '1 FPS');
-    f.renderer.stop(); f.meter.stop();
-    assert.equal(f.intervals.size, 0);
+    assert.deepEqual(f.rendered, ['h264', 'h264']);
+    assert.equal(f.animations.size, 1);
+    assert.equal(f.sample(), 0);
+    f.present(); assert.equal(f.sample(), 1);
+    assert.match(f.stats.line(), /^H\.264 · 1 FPS/);
+    f.renderer.stop(); f.stats.closed();
     assert.equal(f.timers.size, 0);
 });
 
@@ -152,164 +139,68 @@ test('H264 failures never schedule or count a presentation', async () => {
                 : failure === 'timestamp' ? { timestamp: -1 } : {});
             assert.equal(frame.closed, true);
         }
-        f.present(200); f.refresh(250);
-        assert.equal(f.output.textContent, '0 FPS', failure);
         assert.equal(f.animations.size, 0, failure);
+        assert.equal(f.sample(), 0, failure);
         assert.deepEqual(f.rendered, [], failure);
         assert.deepEqual(f.failures, ['h264'], failure);
         assert.ok(f.decoders.every(value => value.closed), failure);
         assert.equal(f.timers.size, 0, failure);
-        f.meter.stop();
     }
 });
 
-test('invalid JPEG decodes and stale asynchronous output never contribute FPS', () => {
-    const f = fixture(); f.renderer.push(jpeg()); f.images[0].complete(1, 1); f.refresh(250);
-    assert.equal(f.output.textContent, '0 FPS');
-    assert.equal(f.failures.length, 1);
-    const stale = fixture(); stale.renderer.push(jpeg()); stale.stale(); stale.images[0].complete(17, 19); stale.refresh(250);
-    assert.equal(stale.output.textContent, '0 FPS');
-    assert.equal(stale.animations.size, 0);
-    assert.equal(stale.intervals.size, 0);
+test('invalid JPEG decodes and stale asynchronous output cannot contribute to FPS', async () => {
+    const f = fixture(); f.renderer.push(jpeg()); f.images[0].complete(1, 1);
+    assert.equal(f.sample(), 0); assert.equal(f.failures.length, 1);
+    const stale = fixture(); stale.renderer.push(jpeg()); stale.stale(); stale.images[0].complete(17, 19);
+    assert.equal(stale.sample(), 0); assert.equal(stale.animations.size, 0);
+    const video = fixture(), packet = h264();
+    video.renderer.push(packet.meta); video.renderer.push(packet.data); await tick();
+    video.stale(); assert.equal(video.decoders[0].emit().closed, true);
+    assert.equal(video.draws.length, 0); assert.equal(video.sample(), 0); assert.equal(video.animations.size, 0);
+    video.renderer.stop();
 });
 
-test('rapid H264/JPEG bursts count presentation ticks, expire when idle and never reuse wrapped buckets', () => {
-    const f = fixture(); f.time(100);
-    for (const time of [100, 117, 134]) {
-        f.time(time);
-        for (let frame = 0; frame < 120; frame++) f.meter.rendered(frame % 2 ? 'jpeg' : 'h264');
-        assert.equal(f.animations.size, 1, 'both codecs share one presentation callback per burst');
-        f.present(time);
+test('rapid H264/JPEG bursts count presentation ticks and use the actual elapsed time', () => {
+    const f = fixture();
+    for (let repeat = 0; repeat < 6; repeat++) {
+        for (let frame = 0; frame < 120; frame++) f.stats.rendered(frame % 2 ? 'jpeg' : 'h264');
+        assert.equal(f.animations.size, 1); f.present();
     }
-    f.refresh(250); assert.equal(f.output.textContent, '3 FPS', '360 draws in three presentation ticks count only three');
-    f.refresh(1150); assert.equal(f.output.textContent, '0 FPS', 'an idle desktop must not retain its last active rate');
-    f.time(2150); f.meter.rendered('h264'); f.present(2160); f.refresh(2250);
-    assert.equal(f.output.textContent, '1 FPS', 'expired buckets cannot reappear after a clock/window rollover');
+    f.stats.received(1000000);
+    assert.equal(f.sample(2000), 3);
+    assert.equal(f.stats.line(), 'JPEG · 3 FPS · 4.00 Mb/s · — ms');
+    assert.equal(f.sample(), 0);
 });
 
-test('hiding and restoring the page cancels pending presentations and starts a fresh zero window', () => {
+test('hidden tabs cancel pending presentations and start a fresh sample on restore', () => {
     for (const codec of ['jpeg', 'h264']) {
-        const f = fixture(); f.meter.rendered(codec); f.present(100); f.refresh(250);
-        assert.equal(f.output.textContent, '1 FPS');
-        f.meter.rendered(codec);
-        assert.equal(f.animations.size, 1);
-        f.document.visibilityState = 'hidden'; f.meter.sync();
-        assert.equal(f.output.textContent, '0 FPS');
-        assert.equal(f.intervals.size, 0);
-        assert.equal(f.animations.size, 0);
-        f.meter.rendered(codec);
-        f.document.visibilityState = 'visible'; f.meter.sync(); f.refresh(300);
-        assert.equal(f.output.textContent, '0 FPS', 'hidden decodes are not displayed frames');
-        assert.equal(f.intervals.size, 1);
-        f.meter.rendered(codec); f.present(350); f.refresh(500);
-        assert.equal(f.output.textContent, '1 FPS');
-        f.meter.stop();
+        const f = fixture(); f.stats.rendered(codec); f.present(); assert.equal(f.sample(), 1);
+        f.stats.rendered(codec); assert.equal(f.animations.size, 1);
+        f.document.hidden = true; f.stats.resetSample(); assert.equal(f.animations.size, 0);
+        f.stats.rendered(codec); assert.equal(f.animations.size, 0);
+        f.document.hidden = false; f.stats.resetSample(); assert.equal(f.sample(), 0);
+        f.stats.rendered(codec); f.present(); assert.equal(f.sample(), 1);
     }
 });
 
-test('reset cancels pending H264 presentations and stale decoder output cannot count', async () => {
-    const f = fixture(); f.meter.rendered('h264');
-    assert.equal(f.animations.size, 1);
-    f.meter.reset(); f.present(100); f.refresh(250);
-    assert.equal(f.output.textContent, '0 FPS');
-    assert.equal(f.animations.size, 0);
-    const packet = h264(); f.renderer.push(packet.meta); f.renderer.push(packet.data); await tick();
-    f.stale(); const frame = f.decoders[0].emit(); f.present(300); f.refresh(500);
-    assert.equal(frame.closed, true);
-    assert.equal(f.draws.length, 0);
-    assert.deepEqual(f.rendered, []);
-    assert.equal(f.output.textContent, '0 FPS');
-    assert.equal(f.animations.size, 0);
-    assert.equal(f.intervals.size, 0);
-    f.renderer.stop();
+test('report history remains bounded, and reset drops all counts and unsampled traffic', () => {
+    const f = fixture();
+    for (let n = 1; n <= 150; n++) { f.stats.received(n * 125000); f.sample(); }
+    assert.equal(f.stats.history.length, 60);
+    assert.equal(f.stats.history[0], 91); assert.equal(f.stats.history.at(-1), 150);
+    f.stats.retry(); f.stats.received(250000); f.stats.rendered('jpeg');
+    f.stats.reset(); assert.equal(f.stats.history.length, 0); assert.equal(f.animations.size, 0);
+    assert.equal(f.sample(), 0); assert.match(f.stats.line(), /0\.00 Mb\/s/);
+    assert.match(f.stats.report(), /0\.00 MiB\n00:00:01 · 0 frames · 0 retries/);
 });
 
-test('toggle, disconnect and repeated cleanup never leak FPS timers or revive old frame callbacks', () => {
+test('repeated cleanup cancels pending callbacks without counting an obsolete display', () => {
     const f = fixture();
     for (let repeat = 0; repeat < 30; repeat++) {
-        f.meter.sync(); assert.equal(f.intervals.size, 1);
-        f.meter.rendered(repeat % 2 ? 'jpeg' : 'h264'); assert.equal(f.animations.size, 1);
-        f.output.hidden = true; f.meter.sync();
-        assert.equal(f.intervals.size, 0); assert.equal(f.animations.size, 0);
-        f.output.hidden = false;
+        f.stats.rendered('h264'); const late = [...f.animations.values()][0];
+        f.stats.closed(); f.stats.closed(); assert.equal(f.animations.size, 0);
+        f.stats.rendered('jpeg'); late(); assert.equal(f.sample(), 0);
+        f.present(); assert.equal(f.sample(), 1);
     }
-    f.meter.sync(); f.meter.rendered('h264');
-    const late = [...f.animations.values()][0];
-    f.meter.stop(); f.meter.stop(); late(); f.meter.sync();
-    assert.equal(f.output.textContent, '0 FPS');
-    assert.equal(f.intervals.size, 0);
-    assert.equal(f.animations.size, 0);
-});
-
-function settingsFixture(saved) {
-    let stored = saved === undefined ? null : JSON.stringify(saved);
-    const writes = [], fields = {
-        'setting-monitor': { value: 'local:1', selectedIndex: 0, options: [{ dataset: { key: 'local:1', sessionId: '', monitorIdx: '1' } }] },
-        'setting-codec': { value: 'jpeg' }, 'setting-encoder': { value: 'auto' }, 'setting-preset': { value: 'auto' },
-        'setting-fast-mode': { checked: false }, 'setting-show-fps': { checked: false },
-        'remote-fps-overlay': { hidden: true, textContent: '0 FPS' },
-        'setting-fps': { value: '25' }, 'setting-scale': { value: '70' }, 'setting-quality': { value: '70' },
-        'setting-resolution': { value: 'auto' }, 'setting-clip-c2s': { checked: false }, 'setting-clip-s2c': { checked: false },
-        'setting-encoder-group': { style: {} }, 'setting-preset-group': { style: {} },
-        'val-fps': {}, 'val-scale': {}, 'val-quality': {}, 'val-fast-mode': {}, 'rdp-codec-status': {}
-    };
-    const localStorage = { getItem: () => stored, setItem(key, value) { assert.equal(key, 'rdp_config_v2'); stored = value; writes.push(JSON.parse(value)); } };
-    const sandbox = vm.createContext({ document: { getElementById: id => fields[id] }, localStorage,
-        RDP_STORAGE_KEY: 'rdp_config_v2', remoteText: key => key, clipC2S: false, clipS2C: false });
-    vm.runInContext(section('    let desktopMonitorPreference =', '    const DESKTOP_RECONNECT_MS ='), sandbox);
-    sandbox.loadRDPConfig();
-    return { sandbox, fields, localStorage, writes, saved: () => stored && JSON.parse(stored) };
-}
-
-test('FPS toggles persist only the local preference, preserve unrelated choices and do not pin server defaults', () => {
-    const saved = { codec: 'h264', preset: 'p6', monitorKey: 'source:remote:monitor:1', clipC2S: true };
-    const f = settingsFixture(saved);
-    assert.equal(f.fields['remote-fps-overlay'].hidden, true);
-    assert.equal(f.writes.length, 0, 'loading old valid preferences adds no new defaults');
-    f.fields['setting-show-fps'].checked = true; f.sandbox.toggleDesktopFps();
-    assert.equal(f.fields['remote-fps-overlay'].hidden, false);
-    assert.deepEqual(f.saved(), { ...saved, showFps: true });
-    assert.equal('showFps' in f.sandbox.getCurrentCfg(), false, 'stream configs never contain this browser-only field');
-    assert.equal('show_fps' in f.sandbox.getCurrentCfg(), false);
-    const next = settingsFixture(f.saved());
-    assert.equal(next.fields['setting-show-fps'].checked, true);
-    assert.equal(next.fields['remote-fps-overlay'].hidden, false);
-    next.sandbox.saveRDPConfig(); assert.equal(next.saved().showFps, true, 'ordinary stream saves retain the enabled overlay');
-    f.fields['setting-show-fps'].checked = false; f.sandbox.toggleDesktopFps();
-    assert.deepEqual(f.saved(), saved, 'off is the default and does not invent absent FPS/encoder/Fast fields');
-    assert.equal(f.fields['remote-fps-overlay'].hidden, true);
-});
-
-test('migration keeps a valid FPS preference, removes malformed ones and defaults old browsers to hidden', () => {
-    const f = settingsFixture({ codec: 'raw', decoder: 'legacy', showFps: true, monitorKey: 'local:1' });
-    assert.deepEqual(f.saved(), { showFps: true, monitorKey: 'local:1' });
-    assert.equal(f.fields['remote-fps-overlay'].hidden, false);
-    for (const showFps of [undefined, false, 'true', 1, null, {}]) {
-        const next = settingsFixture(showFps === undefined ? {} : { showFps });
-        assert.equal(next.fields['setting-show-fps'].checked, false);
-        assert.equal(next.fields['remote-fps-overlay'].hidden, true);
-        assert.deepEqual(next.saved(), showFps === false ? { showFps: false } : {});
-    }
-});
-
-test('denied or malformed browser storage cannot prevent changing the visible FPS option', () => {
-    const f = settingsFixture();
-    f.localStorage.getItem = () => { throw new Error('storage unavailable'); };
-    f.localStorage.setItem = () => { throw new Error('storage unavailable'); };
-    f.fields['setting-show-fps'].checked = true;
-    assert.doesNotThrow(() => f.sandbox.toggleDesktopFps());
-    assert.equal(f.fields['remote-fps-overlay'].hidden, false);
-    const malformed = settingsFixture(['not a configuration']);
-    malformed.fields['setting-show-fps'].checked = true; malformed.sandbox.toggleDesktopFps();
-    assert.deepEqual(malformed.saved(), { showFps: true });
-});
-
-test('FPS lifecycle hooks are attached without changing ACK, reconnect or backend settings schemas', () => {
-    assert.match(html, /stopDesktopRenderer[\s\S]{0,200}renderer\.stop\(\);[\s\S]{0,200}fpsMeter\.stop\(\);/);
-    assert.match(section('        connection.onclose = () => reconnect();', '    function createDesktopControlSocket('), /reconnect\(\)/);
-    assert.match(html, /document\.addEventListener\('visibilitychange', \(\) => desktopFpsMeter\?\.sync\(\)\)/);
-    assert.match(html, /const DESKTOP_RECONNECT_MS = 2000/);
-    assert.doesNotMatch(section('    function saveRemoteControls(', '    let desktopMonitorPreference ='), /showFps|show_fps|setting-show-fps/);
-    assert.doesNotMatch(section('    function getCurrentCfg(', '    const streamProfiles ='), /showFps|show_fps|setting-show-fps/);
 });
 });

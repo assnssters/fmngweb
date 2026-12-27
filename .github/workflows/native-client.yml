@@ -2,10 +2,11 @@ name: Native Rust client
 
 on:
   push:
+    # GitHub ignores path filters on tags. Server releases have no client workspace.
+    branches: ['**']
     paths:
       - 'client/**'
       - 'scripts/build-native-client.*'
-      - '.github/workflows/native-client.yml'
   pull_request:
     paths:
       - 'client/**'
